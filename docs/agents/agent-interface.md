@@ -17,9 +17,13 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 | `configure` | Read and change the scope, the rate, the identities, the proxy rules |
 | `note` | Tag or comment an exchange |
 
-Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first.
+Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. A tool appears when it works: `sitemap` and `oob` are not there yet, nor the identities of `replay` and `configure`. The eight tools and the instructions take about 2,200 tokens, and a test bounds them.
 
-The official SDK is `github.com/modelcontextprotocol/go-sdk`. The CLI mirrors the tools with the same names and prints the same text, with `--json` for scripts. Both take it from `internal/text`.
+The official SDK is `github.com/modelcontextprotocol/go-sdk`. `voight mcp --agent NAME` serves one agent over stdio and passes each call to the daemon with the agent's token. It checks nothing itself: the daemon reads the arguments strictly, and its errors name the wrong field. The schemas are written by hand in `internal/mcp`, since generated ones are several times longer, and a test compares them with the types of the service.
+
+An answer tells how to read on as a command, `read e412 --body --from 6000`. The instructions of the server say how it maps to the arguments of the tool, so that both transports share one text.
+
+The CLI mirrors the tools with the same names and prints the same text, with `--json` for scripts. Both take it from `internal/text`.
 
 `read` also takes a sequence (`s7`) and gives its steps. Other parts of an exchange are read as bytes: its interim responses, the leftover that came after it, and what the browser had when a rule changed a message. A WebSocket gives its messages, numbered. A search covers them all. The answer to a send is read back from the store, so it is what a later `read` gives.
 
@@ -53,7 +57,7 @@ A refusal by the scope says that it is Voight's rule, or the agent takes it for 
 
 ## No permissions
 
-An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. A token identifies its holder and nothing more. A change made with `configure` is recorded with its [actor](store.md#actor).
+An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls: see [Masking](identities.md#masking). A change made with `configure` is recorded with its [actor](store.md#actor).
 
 An identity made from an exchange names that exchange and the fields to take, so that the agent creates it without reading the values.
 
@@ -67,4 +71,4 @@ The marker lowers the risk and does not remove it. What holds is that no tool re
 
 ## Concurrency
 
-Several agents may share a daemon. Each has its token and so its [actor](store.md#actor). They share the rate limit and the history, and nothing else: no "current exchange", no state kept between two calls.
+Several agents may share a daemon. Each has its token, made by `voight agents create`, and so its [actor](store.md#actor). They share the rate limit and the history, and nothing else: no "current exchange", no state kept between two calls.

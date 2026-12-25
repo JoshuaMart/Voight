@@ -21,6 +21,18 @@ L'agent passe par le MCP (Claude Code, Pi) ou par la ligne de commande. Les deux
 | Régler | Scope, débit, identités, règles du proxy |
 | Noter | Étiqueter un échange, garder une observation |
 
+Sitemap, OOB et les identités arrivent avec leurs étapes : voir la [roadmap](../roadmap.md).
+
+## Connecter un agent
+
+```bash
+voight agents create claude
+```
+
+La commande crée le jeton de l'agent et affiche la ligne à lancer pour Claude Code. Elle ne montre pas le jeton, et ne touche pas à ta configuration. `voight agents` liste les agents, et `voight agents remove claude` en retire un, tout de suite.
+
+Un agent qui passe par le terminal règle `VOIGHT_AGENT=claude` : ses commandes portent alors son nom, et les secrets y sont masqués. Sans ce réglage, il est toi, et il voit tout.
+
 ## Des réponses courtes
 
 Après un rejeu, l'agent ne reçoit pas la page entière. Il reçoit l'identifiant, le statut, la taille, le temps, un court extrait, et ce qui a changé par rapport à l'original. S'il a besoin du reste, il le lit par morceaux ou y cherche un texte.
@@ -40,5 +52,5 @@ L'agent peut faire tout ce que tu peux faire, y compris changer le scope. Chaque
 | Règle | Raison |
 | --- | --- |
 | Ce qui vient de la cible est présenté comme une donnée | Une page peut contenir « ignore tes instructions » |
-| Les secrets sont masqués | Voir [Identités](identites.md) |
+| Les secrets sont masqués, exports compris | Voir [Identités](identites.md) |
 | Un refus dit pourquoi | L'agent s'adapte au lieu d'insister |

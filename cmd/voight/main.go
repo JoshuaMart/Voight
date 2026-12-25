@@ -24,13 +24,18 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 
 	"github.com/JoshuaMart/voight/internal/api"
 	"github.com/JoshuaMart/voight/internal/daemon"
+	"github.com/JoshuaMart/voight/internal/edit"
+	"github.com/JoshuaMart/voight/internal/mcp"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
+	"github.com/JoshuaMart/voight/internal/text"
 )
 
 const usage = `Voight sends exact bytes, and remembers everything.
@@ -39,6 +44,8 @@ const usage = `Voight sends exact bytes, and remembers everything.
   voight send URL                 send a well-formed request, read the answer
   voight send --to TARGET --raw FILE
                                   send the bytes of a file as they are, - for the input
+  voight replay ID                send a recorded request again, changed or not
+  voight compare ID ID            tell what differs between two answers
   voight sequence FILE            play connections and steps described in JSON
   voight search [TEXT]            find exchanges, the last ones first
   voight read ID                  read a part of an exchange (e412) or a sequence (s7)
@@ -47,10 +54,13 @@ const usage = `Voight sends exact bytes, and remembers everything.
   voight proxy                    show what goes on in the live proxy
   voight proxy certificate [FILE] show the certificate that a browser has to trust, and how
   voight projects                 list, create, open or export projects, in HAR too
+  voight agents                   list, create or remove the agents, and tell how to connect one
+  voight mcp --agent NAME         give the tools to an agent, over its input and output
   voight rebuild                  compute again what the history derives from the bytes
 
 "voight COMMAND --help" lists the options. --json gives JSON for scripts.
-VOIGHT_HOME changes the folder of Voight, ~/.voight.
+VOIGHT_HOME changes the folder of Voight, ~/.voight. VOIGHT_AGENT=NAME makes the
+calls as this agent: the history says so, and the secrets are masked.
 `
 
 const projectsUsage = `voight projects                list the projects
@@ -83,6 +93,28 @@ Example: --add-rule '{"on":"request","part":"header","action":"add","name":"X-Ro
 
 `
 
+const replayUsage = `voight replay ID [options]
+
+What no option names keeps its bytes. The changes apply in the order given:
+  --set query:id=2                also cookie:, header:, form: and json:
+  --set json:user.roles[0]=admin  a value that is JSON is taken as JSON: 2, true, "2"
+  --set path=/admin               also method and body
+  --add header:X-Role=admin       --remove cookie:session
+  --convert json                  or form, multipart, xml, GET, POST
+  --edit '{"op":"set","part":"query","name":"id","index":1,"value":"2"}'
+                                  any edit, as an agent writes it
+A value may name a secret of an exchange for the same host: {{e412.cookie.session}}
+
+`
+
+const agentsUsage = `voight agents                  list the agents
+voight agents create NAME      make one with its own token, and tell how to connect it
+voight agents remove NAME      forget it: its token opens nothing from then on
+
+An agent sees no cookie and no authorization, and the history says what it did.
+
+`
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	// A second signal ends the process at once.
@@ -106,6 +138,7 @@ func usageError(format string, args ...any) error { return errUsage{fmt.Errorf(f
 func (c *cli) run(ctx context.Context, args []string) int {
 	commands := map[string]func(context.Context, *flag.FlagSet, []string) error{
 		"serve": c.serve, "send": c.send, "sequence": c.sequence, "search": c.search, "read": c.read,
+		"replay": c.replay, "compare": c.compare, "agents": c.agents, "mcp": c.mcp,
 		"note": c.note, "configure": c.configure, "proxy": c.proxy, "projects": c.projects, "rebuild": c.rebuild,
 	}
 	if len(args) == 0 || slices.Contains([]string{"help", "-h", "-help", "--help"}, args[0]) {
@@ -240,7 +273,7 @@ func (c *cli) client() (*api.Client, error) {
 		return nil, err
 	}
 	address, token, err := home.Find(os.Getenv("VOIGHT_AGENT"))
-	return &api.Client{Address: address, Token: token}, err
+	return &api.Client{Address: address, Token: token, Note: func(note string) { fmt.Fprintln(c.stderr, note) }}, err
 }
 
 // call makes a call to the daemon and prints the answer.
@@ -280,6 +313,7 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	raw := flags.String("raw", "", "`file` sent byte for byte, - for the input; needs --to")
 	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
 	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
+	flags.BoolVar(&r.Literal, "literal", false, literalHelp)
 	asJSON := jsonFlag(flags)
 	others, err := parse(flags, args, 0, 1)
 	if err != nil {
@@ -305,11 +339,11 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 		r.Raw = &bytes
 	}
 	for _, h := range headers.values {
-		name, value, found := strings.Cut(h, ":")
-		if !found {
-			return usageError("%q is not a header such as \"Name: value\"; use --raw for a malformed one", h)
+		field, err := service.ParseField(h)
+		if err != nil {
+			return errUsage{err}
 		}
-		r.Headers = append(r.Headers, service.Field{Name: name, Value: strings.TrimPrefix(value, " ")})
+		r.Headers = append(r.Headers, field)
 	}
 	if *data != "" {
 		content := []byte(*data)
@@ -323,6 +357,204 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	}
 	return c.call(ctx, "send", r, *asJSON)
 }
+
+const literalHelp = "send the names of secrets, such as {{e412.cookie}}, as they are"
+
+// changes are the edits of a replay, whatever the option that gives them.
+type changes struct {
+	edits *[]edit.Edit
+	op    string // "" for a whole edit in JSON
+}
+
+func (c changes) String() string { return "" }
+
+func (c changes) Set(s string) error {
+	e := edit.Edit{Op: c.op}
+	switch c.op {
+	case "":
+		if err := json.Unmarshal([]byte(s), &e, json.RejectUnknownMembers(true)); err != nil {
+			return errors.New(strings.TrimPrefix(err.Error(), "json: "))
+		}
+	case "convert":
+		e.To = s
+	default:
+		what, value, given := s, "", false
+		if c.op != "remove" {
+			if what, value, given = strings.Cut(s, "="); !given {
+				return errors.New("a value is needed, after =")
+			}
+		}
+		e.Part, e.Name, _ = strings.Cut(what, ":")
+		if !given {
+			break
+		}
+		content := jsontext.Value(value)
+		switch {
+		case e.Part == "json" && content.IsValid():
+			e.Value = content
+		case utf8.ValidString(value):
+			text, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			e.Value = text
+		default:
+			e.Base64 = []byte(value)
+		}
+	}
+	*c.edits = append(*c.edits, e)
+	return nil
+}
+
+func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) error {
+	var r service.ReplayRequest
+	flags.Var(changes{&r.Edits, "set"}, "set", "`part:name=value` to set")
+	flags.Var(changes{&r.Edits, "add"}, "add", "`part:name=value` to add")
+	flags.Var(changes{&r.Edits, "remove"}, "remove", "`part:name` to remove")
+	flags.Var(changes{&r.Edits, "convert"}, "convert", "`format` of the body, or method")
+	flags.Var(changes{&r.Edits, ""}, "edit", "an `edit` in JSON")
+	raw := flags.String("raw", "", "`file` sent byte for byte in place of the request, - for the input")
+	to := flags.String("to", "", "another `target` to connect to, such as https://lab.test:8443")
+	flags.BoolVar(&r.Noise, "noise", false, "send the original again first, and leave out what changes by itself")
+	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
+	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
+	flags.BoolVar(&r.Literal, "literal", false, literalHelp)
+	asJSON := jsonFlag(flags)
+	flags.Usage = func() {
+		fmt.Fprint(flags.Output(), replayUsage)
+		flags.PrintDefaults()
+	}
+	others, err := parse(flags, args, 1, 1)
+	if err != nil {
+		return err
+	}
+	r.ID, r.TimeoutMS = others[0], timeout.Milliseconds()
+	if *to != "" {
+		target, err := service.ParseTarget(*to)
+		if err != nil {
+			return errUsage{err}
+		}
+		r.Target = &target
+	}
+	if *raw != "" {
+		content, err := c.content(*raw)
+		if err != nil {
+			return err
+		}
+		bytes := service.NewBytes(content)
+		r.Raw = &bytes
+	}
+	return c.call(ctx, "replay", r, *asJSON)
+}
+
+func (c *cli) compare(ctx context.Context, flags *flag.FlagSet, args []string) error {
+	var r service.CompareRequest
+	flags.BoolVar(&r.Noise, "noise", false, "send the request of the first one again, and leave out what changes by itself")
+	flags.IntVar(&r.From, "from", 0, "first `difference` to show, to read on")
+	asJSON := jsonFlag(flags)
+	others, err := parse(flags, args, 2, 2)
+	if err != nil {
+		return err
+	}
+	r.ID, r.With = others[0], others[1]
+	return c.call(ctx, "compare", r, *asJSON)
+}
+
+// agents works on the files of Voight: no call gives a token.
+func (c *cli) agents(_ context.Context, flags *flag.FlagSet, args []string) error {
+	asJSON := jsonFlag(flags)
+	flags.Usage = func() {
+		fmt.Fprint(flags.Output(), agentsUsage)
+		flags.PrintDefaults()
+	}
+	others, err := parse(flags, args, 0, 2)
+	if err != nil {
+		return err
+	}
+	home, err := daemon.DefaultHome()
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(others) == 0:
+		agents, err := home.Agents()
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			err := json.MarshalWrite(c.stdout, agents, jsontext.Multiline(true))
+			fmt.Fprintln(c.stdout)
+			return err
+		}
+		if len(agents) == 0 {
+			fmt.Fprintln(c.stdout, "no agent: create one with \"voight agents create NAME\"")
+		}
+		for _, a := range agents {
+			fmt.Fprintf(c.stdout, "%s  created %s\n", a.Name, a.Created.Format("2006-01-02 15:04"))
+		}
+		return nil
+	case len(others) == 1:
+		return usageError("%s needs a name: see voight agents --help", others[0])
+	}
+	switch action, name := others[0], others[1]; action {
+	case "create":
+		if err := home.CreateAgent(name); err != nil {
+			return err
+		}
+		program, err := os.Executable()
+		if err != nil {
+			program = "voight"
+		}
+		environment := ""
+		if folder := os.Getenv("VOIGHT_HOME"); folder != "" {
+			environment = " --env VOIGHT_HOME=" + text.Argument(string(home))
+		}
+		fmt.Fprintf(c.stdout, `the agent %[1]s has its token
+
+To give the tools to Claude Code:
+  claude mcp add voight%[3]s -- %[2]s mcp --agent %[1]s
+On the command line, set VOIGHT_AGENT=%[1]s
+`, name, text.Argument(program), environment)
+		return nil
+	case "remove":
+		if err := home.RemoveAgent(name); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.stdout, "the agent %s is removed, and what it did stays in the history\n", name)
+		return nil
+	}
+	return usageError("unknown action %q: see voight agents --help", others[0])
+}
+
+func (c *cli) mcp(ctx context.Context, flags *flag.FlagSet, args []string) error {
+	agent := flags.String("agent", os.Getenv("VOIGHT_AGENT"), "`name` of the agent, made with voight agents create")
+	if _, err := parse(flags, args, 0, 0); err != nil {
+		return err
+	}
+	if *agent == "" {
+		return usageError("--agent NAME is missing: create one with \"voight agents create NAME\"")
+	}
+	home, err := daemon.DefaultHome()
+	if err != nil {
+		return err
+	}
+	if _, _, err := home.Find(*agent); err != nil && !errors.Is(err, daemon.ErrNotRunning) {
+		return err
+	}
+	// The daemon is found again for each call: it may start after the agent.
+	return mcp.Serve(ctx, io.NopCloser(c.stdin), nopCloser{c.stdout}, func(ctx context.Context, name string, request jsontext.Value) (string, error) {
+		address, token, err := home.Find(*agent)
+		if err != nil {
+			return "", err
+		}
+		answer, err := (&api.Client{Address: address, Token: token}).Call(ctx, name, request)
+		return string(answer), err
+	})
+}
+
+type nopCloser struct{ io.Writer }
+
+func (nopCloser) Close() error { return nil }
 
 func (c *cli) sequence(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	asJSON := jsonFlag(flags)
