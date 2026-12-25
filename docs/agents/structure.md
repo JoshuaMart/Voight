@@ -38,6 +38,7 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | Entry point | For | Contract |
 | --- | --- | --- |
 | Connection, `Dial` | The live proxy | Opened with the caller's dialer. Writes the bytes given as they come, and reads responses as a stream: head first, then the body as it arrives. The caller decides when it closes |
+| `NewRequestReader` | The live proxy, on the browser's side | Reads requests as a stream, head first, with the same scanners. It writes nothing |
 | Sequence, `Run` | Everything else | Built on connections. Runs the [steps](sequences.md#steps), then closes everything |
 
 Both share the parser, the notices, and the rule that nothing is fixed or retried. A sequence uses `Conn` only: one with a socket of its own would be a second engine.

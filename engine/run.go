@@ -47,7 +47,7 @@ func Run(ctx context.Context, dial DialFunc, sequence Sequence) (*Result, error)
 			number: i, observer: sequence.Observer,
 			inbox: inbox{limit: limit, changed: make(chan struct{})},
 		}
-		conn.received = p.received
+		conn.in.received = p.received
 		players[i] = p
 	}
 	if sequence.Observer != nil {
@@ -445,8 +445,8 @@ func (in *inbox) readAll(conn *Conn) error {
 		for err == nil && !stream.Complete() && !in.full {
 			if _, err = stream.Read(buf); err == io.EOF {
 				err = nil // the end of the body, not of the connection
-			} else if err != nil && conn.readErr != nil {
-				err = conn.readErr
+			} else if err != nil && conn.in.readErr != nil {
+				err = conn.in.readErr
 			}
 		}
 		switch {
@@ -456,7 +456,7 @@ func (in *inbox) readAll(conn *Conn) error {
 			return err
 		case !stream.Head.Interim():
 			// The sequence may close as soon as it knows of this response.
-			in.peerEnded = in.peerEnded || conn.readErr != nil && !in.closing.Load()
+			in.peerEnded = in.peerEnded || conn.in.readErr != nil && !in.closing.Load()
 			in.update(func() { in.complete++ })
 		}
 	}

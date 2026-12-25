@@ -10,7 +10,8 @@
 //   - [Run] plays a [Sequence]: one or several connections, each with its steps.
 //     A plain request is one connection with a [Send] and a [Read].
 //   - [Dial] opens a [Conn], for a caller that relays a stream it does not know
-//     in advance. Sequences are built on it.
+//     in advance. Sequences are built on it. [NewRequestReader] reads the other
+//     side of such a relay, the client.
 //
 // Both read messages with the same parser, also available on bytes alone:
 // [ParseRequest], [ParseRequests] and [ParseResponse]. A parsed message is an

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -143,16 +142,14 @@ type ConnInfo struct {
 }
 
 var (
-	// ErrHeadTooLarge is returned by [Conn.ReadResponse] when a head exceeds
-	// [MaxHead]. The bytes are still in [Conn.Buffered].
-	ErrHeadTooLarge = errors.New("engine: response head too large")
+	// ErrHeadTooLarge is returned by [Conn.ReadResponse] and
+	// [RequestReader.ReadRequest] when a head exceeds [MaxHead]. The bytes are
+	// still buffered.
+	ErrHeadTooLarge = errors.New("engine: message head too large")
 	// ErrUnreadBody is returned when a read is asked for while the body of the
-	// last response is not read to its end.
-	ErrUnreadBody = errors.New("engine: the body of the last response is not read")
+	// last message is not read to its end.
+	ErrUnreadBody = errors.New("engine: the body of the last message is not read")
 )
-
-// readSize is how much is asked of the connection at once.
-const readSize = 32 << 10
 
 // A Conn is one connection to a target. It writes the bytes given as they come
 // and reads responses as a stream. It never closes on its own.
@@ -164,22 +161,7 @@ type Conn struct {
 	stream    net.Conn // the same, or TLS over it
 	info      ConnInfo
 	requests  requestTracker
-	received  func(data []byte, at time.Time) // called with the bytes that come, if set
-
-	// The fields below belong to the reading side.
-	storage  []byte    // backs buf
-	buf      []byte    // received and not consumed yet
-	consumed int64     // bytes consumed since the start
-	arrivals []arrival // when the bytes in buf came
-	last     time.Time // when the last bytes came
-	readErr  error     // why nothing more will come
-	head     headScanner
-	current  *ResponseStream
-}
-
-type arrival struct {
-	end int64 // offset in the stream just after the bytes
-	at  time.Time
+	in        intake
 }
 
 // Dial opens a connection to the target with the caller's dialer, TLS included.
@@ -215,7 +197,7 @@ func Dial(ctx context.Context, dial DialFunc, target Target) (*Conn, error) {
 		info.TLS, stream = &state, secured
 	}
 	info.LocalAddr, info.RemoteAddr = transport.LocalAddr(), transport.RemoteAddr()
-	return &Conn{transport: transport, stream: stream, info: info}, nil
+	return &Conn{transport: transport, stream: stream, info: info, in: intake{source: stream}}, nil
 }
 
 // Info describes how the connection was opened.
@@ -236,65 +218,27 @@ func (c *Conn) Write(p []byte) (int, error) {
 // a head are in [Conn.Buffered]; after a timeout, a new call goes on from them.
 // The error is [io.EOF] when the peer closed the connection.
 func (c *Conn) ReadResponse() (*ResponseStream, error) {
-	if c.current != nil && !c.current.done {
-		return nil, ErrUnreadBody
+	head, at, err := c.in.readHead()
+	if err != nil {
+		return nil, err
 	}
-	for {
-		size := c.head.scan(c.buf)
-		if size > MaxHead || size == 0 && len(c.buf) > MaxHead {
-			return nil, ErrHeadTooLarge
-		}
-		if size > 0 {
-			return c.startResponse(size), nil
-		}
-		if err := c.fill(); err != nil {
-			return nil, err
-		}
-	}
-}
-
-func (c *Conn) startResponse(size int) *ResponseStream {
-	head := make([]byte, size)
-	copy(head, c.buf)
-	method := c.requests.method()
-	resp, body := parseResponseHead(head, method, true, new(maxListed))
-	resp.Offset = c.consumed
-	resp.Start, resp.End = c.arrivedAt(c.consumed), c.arrivedAt(c.consumed+int64(size)-1)
-	s := &ResponseStream{Head: resp, conn: c, method: method, body: body, done: body.done, notes: resp.Notices}
-	resp.Notices = resp.Notices[:len(resp.Notices):len(resp.Notices)]
-	s.end = resp.End
-	c.consume(size)
-	c.head = headScanner{}
-	c.current = s
-	if !resp.Interim() {
+	s := &ResponseStream{method: c.requests.method()}
+	var body bodyScanner
+	s.Head, body = parseResponseHead(head, s.method, true, new(maxListed))
+	s.bodyStream = c.in.startBody(&s.Head.Message, at, body)
+	if !s.Head.Interim() {
 		c.requests.answered()
 	}
-	return s
+	return s, nil
 }
 
 // Read reads the bytes that belong to no response, such as those of a tunnel
 // after a 101 or a CONNECT.
-func (c *Conn) Read(p []byte) (int, error) {
-	if c.current != nil && !c.current.done {
-		return 0, ErrUnreadBody
-	}
-	if len(p) == 0 {
-		return 0, nil
-	}
-	if len(c.buf) == 0 {
-		if err := c.fill(); err != nil {
-			return 0, err
-		}
-	}
-	n := copy(p, c.buf)
-	c.consume(n)
-	c.head = headScanner{}
-	return n, nil
-}
+func (c *Conn) Read(p []byte) (int, error) { return c.in.read(p) }
 
 // Buffered returns the bytes received that belong to no response read so far.
 // They are valid until the next read.
-func (c *Conn) Buffered() []byte { return c.buf }
+func (c *Conn) Buffered() []byte { return c.in.buf }
 
 // SetReadDeadline bounds the reads, those in progress included. A read past it
 // fails with [os.ErrDeadlineExceeded] and loses nothing.
@@ -312,130 +256,18 @@ func (c *Conn) Close() error { return c.stream.Close() }
 // block.
 func (c *Conn) abort() { c.transport.Close() }
 
-// fill waits for more bytes. It returns an error only when none came.
-func (c *Conn) fill() error {
-	if c.readErr != nil {
-		return c.readErr
-	}
-	if len(c.buf) == 0 {
-		c.buf = c.storage[:0]
-	}
-	if cap(c.buf)-len(c.buf) < readSize/2 {
-		c.storage = make([]byte, len(c.buf), 2*len(c.buf)+readSize)
-		copy(c.storage, c.buf)
-		c.buf = c.storage
-	}
-	for {
-		n, err := c.stream.Read(c.buf[len(c.buf):cap(c.buf)])
-		if n > 0 {
-			c.last = time.Now()
-			if c.received != nil {
-				c.received(c.buf[len(c.buf):len(c.buf)+n], c.last)
-			}
-			c.buf = c.buf[:len(c.buf)+n]
-			c.arrivals = append(c.arrivals, arrival{end: c.consumed + int64(len(c.buf)), at: c.last})
-		}
-		if err != nil && !isTimeout(err) {
-			c.readErr = err
-		}
-		if n > 0 {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
-}
-
-func (c *Conn) consume(n int) {
-	c.consumed += int64(n)
-	c.buf = c.buf[n:]
-	drop := 0
-	for drop < len(c.arrivals) && c.arrivals[drop].end <= c.consumed {
-		drop++
-	}
-	c.arrivals = c.arrivals[drop:]
-}
-
-// arrivedAt returns when a byte still in the buffer came.
-func (c *Conn) arrivedAt(offset int64) time.Time {
-	for _, a := range c.arrivals {
-		if a.end > offset {
-			return a.at
-		}
-	}
-	return c.last
-}
-
-func isTimeout(err error) bool {
-	var timeout net.Error
-	return errors.As(err, &timeout) && timeout.Timeout()
-}
-
 // A ResponseStream is a response whose body is read as it arrives.
 type ResponseStream struct {
 	// Head is the response without its body: Raw stops at the blank line.
 	Head *Response
+	*bodyStream
 
-	conn   *Conn
 	method string
-	body   bodyScanner
-	done   bool
-	end    time.Time
-	notes  notices
-}
-
-// Read reads the body as on the wire, chunk sizes included. It returns [io.EOF]
-// at the end of the body and [io.ErrUnexpectedEOF] when the connection was
-// closed before.
-func (s *ResponseStream) Read(p []byte) (int, error) {
-	if s.done {
-		return 0, io.EOF
-	}
-	if len(p) == 0 {
-		return 0, nil
-	}
-	c := s.conn
-	if len(c.buf) == 0 {
-		err := c.fill()
-		closed := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
-		switch {
-		case closed && s.body.framing == FramingClose:
-			s.done = true
-			return 0, io.EOF
-		case closed:
-			return 0, io.ErrUnexpectedEOF
-		case err != nil:
-			return 0, err
-		}
-	}
-	s.body.notices = &s.notes
-	n, limit := 0, min(len(p), len(c.buf))
-	for n < limit && !s.body.done {
-		size, _ := s.body.next(c.buf[n:limit])
-		n += size
-	}
-	copy(p, c.buf[:n])
-	s.end = c.arrivedAt(c.consumed + int64(n) - 1)
-	c.consume(n)
-	s.done = s.body.done
-	return n, nil
 }
 
 // Method is the method of the request this response was taken to answer, empty
 // when no request was found for it.
 func (s *ResponseStream) Method() string { return s.method }
-
-// Complete reports whether the body was read to its end.
-func (s *ResponseStream) Complete() bool { return s.done }
-
-// End is when the last byte read so far came.
-func (s *ResponseStream) End() time.Time { return s.end }
-
-// Notices returns the anomalies found so far, those of the head included.
-func (s *ResponseStream) Notices() []Notice {
-	return append([]Notice(nil), s.notes...)
-}
 
 // A requestTracker follows the requests in the bytes written, to know which one
 // a response answers. It keeps their methods only.
