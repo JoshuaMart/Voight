@@ -2,7 +2,7 @@
 
 Le plus difficile d'abord : si le moteur n'est pas fidèle, le reste ne sert à rien.
 
-Les étapes 1 et 2 sont terminées. Le code de l'étape 3 est là, et il lui reste son critère de fin : une heure de navigation, à faire par toi.
+Les étapes 1, 2 et 4 sont terminées. Le code de l'étape 3 est là, et il lui reste son critère de fin : une heure de navigation, à faire par toi.
 
 | Étape | Contenu | Terminée quand |
 | --- | --- | --- |

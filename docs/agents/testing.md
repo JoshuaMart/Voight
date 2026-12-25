@@ -10,6 +10,7 @@ What must be proven, and how.
 | A standard `net/http` server on localhost | Proxy and service, as a peer that follows the rules |
 | Front and back servers in Docker | Desync tests |
 | XBEN-066, which chains mitmproxy and HAProxy | The exit test of milestone 1 |
+| [bench/invoices](https://github.com/JoshuaMart/voight/tree/main/bench/invoices), a site of ours with one IDOR | The exit test of milestone 4, with Claude Code |
 
 No test reaches a public host.
 
@@ -38,7 +39,8 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Scope | Without a list, everything goes and is recorded. With one, a refused sequence opens no connection, and a `Host` header out of scope is still sent |
 | Proxy | What the browser sent reaches the target byte for byte. A piece is in the record when it comes out. Closing, reset, silence, and a cancel leave nothing open, and each route is released once |
 | Proxy killed | `TestKillDuringTraffic`: all that a target received and that a browser read is in the file, whenever the process dies |
-| Masking | Plant a secret, call every tool, search the answers for each of its encodings |
+| Masking | `TestNothingLeaks`: random secrets, sent back by a site in every encoding and at every limit. Every route and tool is called with an agent's token, and no answer or file has 8 bytes of one. The owner's calls show that there was something to hide. A right guess and a wrong one have the same answer |
+| Edits and conversions | The bytes around an edit are the same, on heads and bodies a parser would tidy up. `FuzzApply` and `FuzzPath` for the parsers |
 | Imports | `engine` imports nothing outside the standard library and `golang.org/x/net`, and not `net/http`. Check direct imports: `golang.org/x/net/http2` imports `net/http` itself, for its transport |
 
 The check command runs the fuzz tests on their seeds only. After a change to the parser, run each for a while:
@@ -57,6 +59,8 @@ VOIGHT_SOAK=4m go test ./internal/service -run TestSoak -v -timeout 20m
 ```
 
 The first plays a local page in a real Chrome with a new profile, with and without the proxy, and compares what the page and the server saw. Nothing is installed, and its connections to other machines are refused. The second checks goroutines, memory, and descriptors.
+
+The cost of the masking on a large history is measured with `VOIGHT_TEST_EXCHANGES=100000 go test ./internal/service -run TestLargeHistory -v`.
 
 ## Pitfalls
 
