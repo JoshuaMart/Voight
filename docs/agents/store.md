@@ -21,7 +21,7 @@ Connections, sends, responses, and messages are facts. A request is a range of t
 | Case | How it is stored |
 | --- | --- |
 | Browser traffic | A connection without a sequence, written [as it happens](proxy.md#recording) |
-| A request changed by a rule | The send holds the bytes that left. The bytes the browser sent are kept beside them, on the request |
+| A message changed by a rule | The send and the response hold what the target had. What the browser had is kept beside, on the request or the response |
 | A WebSocket | The handshake is an exchange; its messages hang from the connection, with a direction and a time |
 | A response nobody asked for | An exchange without a request |
 | Bytes after the last response expected | On the connection, and read with the last exchange answered before them |
@@ -45,11 +45,13 @@ At the opening of a file, whatever has no end is completed from the journal, wit
 | --- | --- |
 | A send in the journal | It left |
 | A send of a sequence that is not there | `written` is NULL: it may have left just before the crash. Its requests appear in the history, without a response |
-| A message cut at 10 MB | Its size, and no hash: nothing tells what the end was |
+| A message cut at 10 MB | Its size, and no hash: nothing tells what the end was. While it goes by, the size is noted every 4 MB |
 
 ## Full disk {#full-disk}
 
 SQLite then undoes the whole transaction, not the change that had no room. The changes of a group are made again one by one, so a change may run twice: it starts from nothing each time.
+
+The browser never waits for a disk that takes nothing. Its changes stay in memory, up to 64 MB, and are written once there is room. Past that, exchanges are counted and not kept, and a `gap` says when, how many, and why. Every search over that time says so, and so does the log of the daemon.
 
 Results without room stay in memory, and the sequence reads as `unwritten`. They are tried again in the background, before the next sequence, and at the closing. Nothing is sent meanwhile, which bounds that memory. A closing that fails says which results it loses; the next opening completes them from the journal.
 
@@ -59,7 +61,7 @@ Results without room stay in memory, and the sequence reads as `unwritten`. They
 | --- | --- |
 | Facts are never updated once complete. Tags and notes live apart | A replay and a report cite them |
 | A send is recorded before its first byte leaves | A crash must not leave traffic without a trace |
-| If the record fails, the send does not happen | Same reason. The browser's traffic goes on, and the gap is shown |
+| If the record fails, the send does not happen | Same reason. The browser's traffic [goes on](#full-disk) |
 | Method, host, path, status, and type are derived columns, rebuilt by a command | A better parser must be able to run on old projects |
 | Bodies and sends are stored once, by SHA-256 of the bytes on the wire | The same bundle is downloaded a hundred times |
 | A body is kept whole up to 10 MB, then cut. A cut body keeps its full size, its hash, and a flag | A comparison must not say that two cut bodies are equal |
@@ -69,9 +71,8 @@ Results without room stay in memory, and the sequence reads as `unwritten`. They
 
 - Driver `modernc.org/sqlite`: no cgo, so one static binary.
 - WAL mode, one writer goroutine that groups inserts, many readers.
-- The proxy hands over data and never waits on a query, except for the rule above on sends from the agent.
 - A change of format is a new entry of `migrations`, run in one transaction. Never edit one that was released. A file from a newer version, or from another program, is refused before SQLite opens it for writing.
-- `synchronous` is FULL. Grouping keeps it cheap.
+- `synchronous` is FULL for what Voight sends, and NORMAL for the browser's traffic: its record survives a killed process, but a power cut may take the last instants. FULL costs close to a millisecond for each piece of a page on Linux.
 - Text has no index. It would weigh more than the traffic, and a scan on several cores reads 10,000 pages of 90 KB in about two seconds. Filters on columns run first.
 - With WAL, copying the main file alone loses the latest writes. An export uses `VACUUM INTO`.
 

@@ -65,9 +65,19 @@ func (s *Store) whyUnwritten(id int64) error {
 	return s.pending.why[id]
 }
 
-// WritePending writes the results that wait, as many as it can. It returns why
-// one of them still cannot be written.
-func (s *Store) WritePending() (err error) {
+// WritePending writes what waits, of the sequences and of the browser, as much as
+// it can. It returns why something still cannot be written.
+func (s *Store) WritePending() error {
+	if err := s.writeResults(); err != nil {
+		return err
+	}
+	if err := s.browser.flush(); err != nil {
+		return fmt.Errorf("the traffic of the browser cannot be written: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) writeResults() (err error) {
 	p := s.pending
 	p.trying.Lock()
 	defer p.trying.Unlock()
@@ -101,7 +111,7 @@ func (s *Store) retry() {
 		for delay := retryDelay; len(s.Unwritten()) > 0; delay = min(2*delay, maxRetryDelay) {
 			select {
 			case <-time.After(delay):
-				s.WritePending()
+				s.writeResults()
 			case <-p.ending:
 				return
 			}
@@ -114,7 +124,7 @@ func (s *Store) lastRetry() error {
 	p := s.pending
 	close(p.ending)
 	<-p.ended
-	err := s.WritePending()
+	err := s.writeResults()
 	if err == nil {
 		return nil
 	}

@@ -206,4 +206,25 @@ CREATE TABLE journal (
 	ended_at      INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX journal_connection ON journal(connection_id);
+`, `
+-- What the rules of the proxy did on the exchange, one sentence each: a JSON
+-- array of strings, or nothing.
+ALTER TABLE exchange ADD COLUMN rules TEXT NOT NULL DEFAULT '';
+
+-- What the browser received when a rule changed it. As for a request, a head that
+-- announces a body and no body means that the body went on as it came.
+ALTER TABLE response ADD COLUMN changed_id INTEGER REFERENCES blob;
+
+-- Why the bytes of a message are not those that the peers read, or nothing.
+ALTER TABLE message ADD COLUMN problem TEXT NOT NULL DEFAULT '';
+
+-- The times when exchanges of the browser went on without being recorded, for lack
+-- of room on the disk.
+CREATE TABLE gap (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	started_at INTEGER NOT NULL,
+	ended_at   INTEGER NOT NULL,
+	exchanges  INTEGER NOT NULL,
+	reason     TEXT NOT NULL
+) STRICT;
 `}

@@ -31,7 +31,7 @@ func (s *Store) recover() (Recovered, error) {
 	for _, r := range browser {
 		id := r.id
 		r.id = 0 // it has no sequence
-		if err := s.update(func(tx *sql.Tx) error { return r.recoverBrowser(tx, id) }); err != nil {
+		if err := s.update(func(tx *sql.Tx) error { return r.recoverBrowser(tx, id, OutcomeInterrupted, interruptedReason) }); err != nil {
 			return done, err
 		}
 		done.Browser++
@@ -156,7 +156,7 @@ func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err err
 
 // recoverBrowser completes a connection of the browser. Its exchanges in progress
 // keep their identifiers.
-func (r *Recording) recoverBrowser(tx *sql.Tx, id int64) error {
+func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string) error {
 	journal, err := readJournal(tx, id)
 	if err != nil {
 		return err
@@ -234,14 +234,23 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64) error {
 		if i < len(open) {
 			known = open[i].id
 		}
-		exchange, err := r.savePair(tx, id, known, e, OutcomeInterrupted, past)
+		var changed sql.NullInt64 // what the browser received, if not the same
+		if err := tx.QueryRow("SELECT max(changed_id) FROM response WHERE exchange_id = ? AND interim = 0", known).Scan(&changed); err != nil {
+			return err
+		}
+		exchange, err := r.savePair(tx, id, known, e, outcome, past)
 		if err != nil {
 			return err
+		}
+		if changed.Valid {
+			if _, err := tx.Exec("UPDATE response SET changed_id = ? WHERE exchange_id = ? AND interim = 0", changed, exchange); err != nil {
+				return err
+			}
 		}
 		exchanges = append(exchanges, exchange)
 	}
 	for _, e := range open[min(len(exchanges), len(open)):] {
-		if _, err := tx.Exec("UPDATE exchange SET outcome = ? WHERE id = ?", OutcomeInterrupted, e.id); err != nil {
+		if _, err := tx.Exec("UPDATE exchange SET outcome = ? WHERE id = ?", outcome, e.id); err != nil {
 			return err
 		}
 	}
@@ -249,7 +258,7 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64) error {
 	if ended == 0 {
 		ended = time.Now().UnixNano() // nothing is dated
 	}
-	return r.saveEnd(tx, id, exchanges, reading, OutcomeInterrupted, interruptedReason, ended)
+	return r.saveEnd(tx, id, exchanges, reading, outcome, reason, ended)
 }
 
 // An openExchange is an exchange of the browser without an end.

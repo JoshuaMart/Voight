@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -92,7 +93,7 @@ type Recording struct {
 // disk: nothing may be sent before. It fails while the results of an earlier one
 // cannot be written. failed is called when what happens next cannot be recorded.
 func (s *Store) Begin(plan Plan, failed func(error)) (*Recording, error) {
-	if err := s.WritePending(); err != nil {
+	if err := s.writeResults(); err != nil {
 		return nil, err
 	}
 	r := &Recording{
@@ -229,16 +230,17 @@ func (r *Recording) write() error {
 }
 
 func (r *Recording) saveInfo(tx *sql.Tx, connection int64, info engine.ConnInfo) error {
-	var local, remote string
-	if info.LocalAddr != nil {
-		local = info.LocalAddr.String()
-	}
-	if info.RemoteAddr != nil {
-		remote = info.RemoteAddr.String()
-	}
 	_, err := tx.Exec("UPDATE connection SET local = ?, remote = ?, dialed_at = ?, connected_at = ?, ready_at = ?, tls = ? WHERE id = ?",
-		local, remote, r.clock.at(info.DialStart), r.clock.at(info.Connected), r.clock.at(info.Ready), describeTLS(info.TLS), connection)
+		address(info.LocalAddr), address(info.RemoteAddr), r.clock.at(info.DialStart), r.clock.at(info.Connected), r.clock.at(info.Ready),
+		newTLS(info.TLS).column(), connection)
 	return err
+}
+
+func address(a net.Addr) string {
+	if a == nil {
+		return ""
+	}
+	return a.String()
 }
 
 // TLS is what is kept of a TLS handshake.
@@ -253,13 +255,19 @@ type TLS struct {
 	NotBefore   time.Time `json:"not_before,omitzero"`
 	NotAfter    time.Time `json:"not_after,omitzero"`
 	Fingerprint string    `json:"sha256,omitempty"` // of the certificate
+	// Valid tells whether the system trusts the certificate for this name, and
+	// Problem why not. It is absent when nobody checked.
+	Valid   *bool  `json:"valid,omitempty"`
+	Problem string `json:"problem,omitempty"`
+	// Offered is the protocols that a browser proposed.
+	Offered []string `json:"offered,omitempty"`
 }
 
-func describeTLS(state *tls.ConnectionState) any {
+func newTLS(state *tls.ConnectionState) *TLS {
 	if state == nil {
 		return nil
 	}
-	t := TLS{
+	t := &TLS{
 		Version: tls.VersionName(state.Version), Cipher: tls.CipherSuiteName(state.CipherSuite),
 		Protocol: state.NegotiatedProtocol, ServerName: state.ServerName,
 	}
@@ -272,6 +280,14 @@ func describeTLS(state *tls.ConnectionState) any {
 		for _, ip := range c.IPAddresses {
 			t.Names = append(t.Names, ip.String())
 		}
+	}
+	return t
+}
+
+// column is the JSON of a handshake, NULL without one.
+func (t *TLS) column() any {
+	if t == nil {
+		return nil
 	}
 	text, err := json.Marshal(t)
 	if err != nil {
@@ -584,8 +600,8 @@ func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engi
 		_, err := tx.Exec(`UPDATE exchange SET assumed = ?, outcome = ?, request_size = ?, response_size = ?, wait = ?, method = ?, path = ?, status = ?, type = ? WHERE id = ?`,
 			e.Assumed, outcome, requestSize, responseSize, wait, d.method, d.path, d.status, d.contentType, known)
 		if err == nil {
-			// Its responses are written again, now that all is known of them.
-			_, err = tx.Exec("DELETE FROM response WHERE exchange_id = ?", known)
+			// Its response is written again, now that all is known of it.
+			_, err = tx.Exec("DELETE FROM response WHERE exchange_id = ? AND interim = 0", known)
 		}
 		return known, err
 	}

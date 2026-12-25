@@ -37,11 +37,14 @@ type Store struct {
 	reads *sql.DB
 	write *sql.DB // one connection, used by the writer goroutine only
 
-	jobs    chan job
-	once    sync.Once
-	closing chan struct{}
-	closed  chan struct{} // the writer is over
-	pending *pending
+	jobs        chan job
+	browserJobs chan job // see change
+	synchronous string   // the mode in force, known to the writer goroutine only
+	once        sync.Once
+	closing     chan struct{}
+	closed      chan struct{} // the writer is over
+	pending     *pending
+	browser     *queue
 
 	recovered Recovered
 }
@@ -96,7 +99,11 @@ func open(path string, create bool, migrations []string) (*Store, error) {
 	if err := inspect(path); err != nil {
 		return nil, err
 	}
-	s := &Store{path: path, jobs: make(chan job), closing: make(chan struct{}), closed: make(chan struct{}), pending: newPending()}
+	s := &Store{
+		path: path, jobs: make(chan job), browserJobs: make(chan job), synchronous: "FULL",
+		closing: make(chan struct{}), closed: make(chan struct{}), pending: newPending(),
+	}
+	s.browser = newQueue(s)
 	if s.write, err = connect(path, "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(ON)"); err != nil {
 		return nil, err
 	}
@@ -112,6 +119,7 @@ func open(path string, create bool, migrations []string) (*Store, error) {
 	s.reads.SetMaxOpenConns(8)
 	go s.run()
 	go s.retry()
+	go s.browser.run()
 	if s.recovered, err = s.recover(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("recovering what a crash interrupted: %w", err)
@@ -214,11 +222,11 @@ func (s *Store) Path() string { return s.path }
 
 // Close waits for the changes in progress and closes the file, which then holds
 // everything. Results that still cannot be written are lost, and the error says
-// so. The next opening completes their sequences with what the journal has.
+// so. The next opening completes with what the journal has.
 func (s *Store) Close() error {
 	var err error
 	s.once.Do(func() {
-		err = s.lastRetry()
+		err = errors.Join(s.lastRetry(), s.browser.close())
 		close(s.closing)
 		<-s.closed
 		err = errors.Join(err, s.reads.Close(), s.write.Close())
@@ -228,10 +236,16 @@ func (s *Store) Close() error {
 
 // update runs a change in the writer and returns once it is on disk. A change
 // that fails leaves no trace.
-func (s *Store) update(change func(*sql.Tx) error) error {
+func (s *Store) update(change func(*sql.Tx) error) error { return s.change(s.jobs, change) }
+
+// change runs a change given through one of the two channels of the writer. Those
+// of browserJobs are in the file when it returns, and survive the death of Voight,
+// but the disk may not have them yet: a power cut can take the last ones. This is
+// what lets the browser wait for each.
+func (s *Store) change(jobs chan job, change func(*sql.Tx) error) error {
 	j := job{change: change, done: make(chan error, 1)}
 	select {
-	case s.jobs <- j:
+	case jobs <- j:
 		return <-j.done
 	case <-s.closing:
 		return errClosed
@@ -245,14 +259,23 @@ func (s *Store) run() {
 	for {
 		select {
 		case first := <-s.jobs:
-			s.commit(first)
+			s.commit(first, s.jobs, "FULL")
+		case first := <-s.browserJobs:
+			s.commit(first, s.browserJobs, "NORMAL")
 		case <-s.closing:
 			return
 		}
 	}
 }
 
-func (s *Store) commit(first job) {
+func (s *Store) commit(first job, jobs chan job, synchronous string) {
+	if s.synchronous != synchronous {
+		if _, err := s.write.Exec("PRAGMA synchronous = " + synchronous); err != nil {
+			first.done <- err
+			return
+		}
+		s.synchronous = synchronous
+	}
 	tx, err := s.write.Begin()
 	if err != nil {
 		first.done <- err
@@ -273,7 +296,7 @@ func (s *Store) commit(first job) {
 		more = false
 		if len(made) < maxGroup {
 			select {
-			case j = <-s.jobs:
+			case j = <-jobs:
 				more = true
 			default:
 			}

@@ -37,23 +37,30 @@ type Exchange struct {
 	// unknown.
 	Wait time.Duration
 	Tags []string
+	// Rules is what the rules of the proxy did, one sentence each.
+	Rules []string
 }
 
 const exchangeColumns = `e.id, coalesce(e.sequence_id, 0), coalesce(e.connection_id, 0), coalesce(e.base_id, 0), e.actor, e.at,
 	e.scheme, e.host, e.port, e.method, e.path, e.status, e.type, e.assumed, e.unsent, coalesce(e.outcome, ''),
 	e.request_size, e.response_size, coalesce(e.wait, -1),
-	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name))`
+	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name)), e.rules`
 
 func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
 	var e Exchange
 	var at, wait int64
-	var tags string
+	var tags, rules string
 	err := row.Scan(&e.ID, &e.Sequence, &e.Connection, &e.Base, &e.Actor, &at, &e.Scheme, &e.Host, &e.Port, &e.Method, &e.Path,
-		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &tags)
+		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &tags, &rules)
 	if err != nil {
 		return e, err
 	}
 	e.At, e.Wait = time.Unix(0, at), time.Duration(wait)
+	if rules != "" {
+		if err := json.Unmarshal([]byte(rules), &e.Rules); err != nil {
+			return e, err
+		}
+	}
 	return e, json.Unmarshal([]byte(tags), &e.Tags)
 }
 
@@ -167,9 +174,43 @@ type Request struct {
 	Start, End time.Time
 }
 
-// Request returns the request of an exchange.
-func (s *Store) Request(ctx context.Context, exchange int64) (*Request, error) {
-	return request(ctx, s.reads, exchange)
+// Request returns the request of an exchange, as it left.
+func (s *Store) Request(ctx context.Context, exchange int64) (r *Request, err error) {
+	err = s.snapshot(ctx, func(tx *sql.Tx) (err error) {
+		r, err = request(ctx, tx, exchange)
+		return err
+	})
+	return r, err
+}
+
+// snapshot runs reads that see the same state of the file: a message in progress
+// moves from the journal to its place when it ends.
+func (s *Store) snapshot(ctx context.Context, read func(*sql.Tx) error) error {
+	tx, err := s.reads.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return read(tx)
+}
+
+// arriving returns the bytes of a message still in the journal, from its first
+// one, and how many there are.
+func arriving(ctx context.Context, db reader, connection int64, outgoing bool, start int64) (data []byte, size int64, err error) {
+	rows, err := db.QueryContext(ctx, "SELECT size, data FROM journal WHERE connection_id = ? AND outgoing = ? AND start >= ? ORDER BY id", connection, outgoing, start)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n int64
+		var piece []byte
+		if err := rows.Scan(&n, &piece); err != nil {
+			return nil, 0, err
+		}
+		data, size = append(data, piece...), size+n
+	}
+	return data, size, rows.Err()
 }
 
 func request(ctx context.Context, db reader, exchange int64) (*Request, error) {
@@ -186,7 +227,32 @@ func request(ctx context.Context, db reader, exchange int64) (*Request, error) {
 		return &r, err
 	}
 	r.Bytes, err = sentBytes(ctx, db, connection.Int64, start.Int64, start.Int64+r.Size)
+	if err == nil && len(r.Bytes) == 0 && !endedAt.Valid {
+		var size int64
+		if r.Bytes, size, err = arriving(ctx, db, connection.Int64, true, start.Int64); size > 0 {
+			r.Size = size
+		}
+	}
 	return &r, err
+}
+
+// BrowserSide returns what the browser sent, when a rule changed the request, and what
+// it received, when one changed the response. A head that announces a body and
+// has none means that the body went on unchanged. Both are nil without a change.
+func (s *Store) BrowserSide(ctx context.Context, exchange int64) (sent, received *Request, err error) {
+	read := func(query string) (*Request, error) {
+		var r Request
+		err := s.reads.QueryRowContext(ctx, query, exchange).Scan(&r.Bytes, &r.Size)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return &r, err
+	}
+	if sent, err = read("SELECT b.data, b.size FROM request q JOIN blob b ON b.id = q.blob_id WHERE q.exchange_id = ? AND q.start IS NOT NULL"); err != nil {
+		return nil, nil, err
+	}
+	received, err = read("SELECT b.data, b.size FROM response r JOIN blob b ON b.id = r.changed_id WHERE r.exchange_id = ? ORDER BY r.id DESC LIMIT 1")
+	return sent, received, err
 }
 
 // maxNext is how far [Store.Next] looks.
@@ -277,27 +343,110 @@ type Response struct {
 // Raw returns the head and the body in one piece.
 func (r *Response) Raw() []byte { return append(r.Head[:len(r.Head):len(r.Head)], r.Body...) }
 
-// Responses returns the responses of an exchange, the interim ones first.
-func (s *Store) Responses(ctx context.Context, exchange int64) ([]Response, error) {
-	return responses(ctx, s.reads, exchange)
+// Responses returns the responses of an exchange, the interim ones first. The one
+// in progress is there with what came of it.
+func (s *Store) Responses(ctx context.Context, exchange int64) (all []Response, err error) {
+	err = s.snapshot(ctx, func(tx *sql.Tx) (err error) {
+		all, err = responses(ctx, tx, exchange)
+		return err
+	})
+	return all, err
 }
 
 func responses(ctx context.Context, db reader, exchange int64) ([]Response, error) {
-	rows, err := db.QueryContext(ctx, `SELECT r.head, b.data, coalesce(b.id, 0), coalesce(b.size, 0), r.method, r.interim, r.complete, r.started_at, r.ended_at
-		FROM response r LEFT JOIN blob b ON b.id = r.blob_id WHERE r.exchange_id = ? ORDER BY r.id`, exchange)
+	rows, err := db.QueryContext(ctx, `SELECT r.head, b.data, coalesce(b.id, 0), coalesce(b.size, 0), r.method, r.interim, r.complete, r.started_at, r.ended_at,
+		r.connection_id, r.start, e.outcome IS NULL
+		FROM response r JOIN exchange e ON e.id = r.exchange_id LEFT JOIN blob b ON b.id = r.blob_id WHERE r.exchange_id = ? ORDER BY r.id`, exchange)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var all []Response
+	var open bool
+	var connection, at int64
 	for rows.Next() {
 		var r Response
 		var start, end sql.NullInt64
-		if err := rows.Scan(&r.Head, &r.Body, &r.Blob, &r.BodySize, &r.Method, &r.Interim, &r.Complete, &start, &end); err != nil {
+		if err := rows.Scan(&r.Head, &r.Body, &r.Blob, &r.BodySize, &r.Method, &r.Interim, &r.Complete, &start, &end,
+			&connection, &at, &open); err != nil {
 			return nil, err
 		}
 		r.Start, r.End = toTime(start), toTime(end)
 		all = append(all, r)
+	}
+	if err := rows.Err(); err != nil || !open || all[len(all)-1].Complete {
+		return all, err
+	}
+	rows.Close()
+	last := &all[len(all)-1]
+	data, size, err := arriving(ctx, db, connection, false, at)
+	if head := len(last.Head); len(data) > head {
+		last.Body, last.BodySize = data[head:], size-int64(head)
+	}
+	return all, err
+}
+
+// A Message is a WebSocket message.
+type Message struct {
+	Number   int // from 1, in the exchange
+	At       time.Time
+	Outgoing bool // towards the target
+	Opcode   int
+	Data     []byte
+	Size     int64  // larger than Data when the end was not kept
+	Problem  string // why Data is not what the peers read
+}
+
+// Messages gives to yield the messages of the WebSocket that an exchange opened,
+// from a number, until it returns false.
+func (s *Store) Messages(ctx context.Context, exchange int64, from int, yield func(Message) bool) error {
+	rows, err := s.reads.QueryContext(ctx, `SELECT m.at, m.outgoing, m.opcode, b.data, b.size, m.problem FROM exchange e
+		JOIN message m ON m.connection_id = e.connection_id JOIN blob b ON b.id = m.blob_id
+		WHERE e.id = ? AND e.status = 101 ORDER BY m.id LIMIT -1 OFFSET ?`, exchange, max(from-1, 0))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for number := max(from, 1); rows.Next(); number++ {
+		m := Message{Number: number}
+		var at int64
+		if err := rows.Scan(&at, &m.Outgoing, &m.Opcode, &m.Data, &m.Size, &m.Problem); err != nil {
+			return err
+		}
+		if m.At = time.Unix(0, at); !yield(m) {
+			break
+		}
+	}
+	return rows.Err()
+}
+
+// CountMessages returns how many messages the WebSocket of an exchange carried.
+func (s *Store) CountMessages(ctx context.Context, exchange int64) (n int, err error) {
+	err = s.reads.QueryRowContext(ctx, `SELECT count(*) FROM exchange e JOIN message m ON m.connection_id = e.connection_id WHERE e.id = ? AND e.status = 101`, exchange).Scan(&n)
+	return n, err
+}
+
+// Gaps returns the times when exchanges of the browser were not recorded, the last
+// ones first, among those that ended after a time.
+func (s *Store) Gaps(ctx context.Context, after time.Time, limit int) ([]Gap, error) {
+	since := int64(0)
+	if !after.IsZero() {
+		since = after.UnixNano()
+	}
+	rows, err := s.reads.QueryContext(ctx, "SELECT started_at, ended_at, exchanges, reason FROM gap WHERE ended_at >= ? ORDER BY id DESC LIMIT ?", since, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []Gap
+	for rows.Next() {
+		var g Gap
+		var from, to int64
+		if err := rows.Scan(&from, &to, &g.Exchanges, &g.Reason); err != nil {
+			return nil, err
+		}
+		g.From, g.To = time.Unix(0, from), time.Unix(0, to)
+		all = append(all, g)
 	}
 	return all, rows.Err()
 }
@@ -577,6 +726,26 @@ func (s *Store) Setting(ctx context.Context, name string, value any) error {
 		return err
 	}
 	return json.Unmarshal([]byte(text), value)
+}
+
+// Settings returns the values in force of the settings whose name starts with a
+// prefix. One that was removed is there, with the value null.
+func (s *Store) Settings(ctx context.Context, prefix string) (map[string]json.RawMessage, error) {
+	rows, err := s.reads.QueryContext(ctx, `SELECT name, value FROM setting WHERE id IN
+		(SELECT max(id) FROM setting WHERE substr(name, 1, length(?1)) = ?1 GROUP BY name)`, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := map[string]json.RawMessage{}
+	for rows.Next() {
+		var name, value string
+		if err := rows.Scan(&name, &value); err != nil {
+			return nil, err
+		}
+		all[name] = json.RawMessage(value)
+	}
+	return all, rows.Err()
 }
 
 // Changes returns the last changes of settings, the most recent first, at most
