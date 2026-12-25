@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -41,11 +42,20 @@ const usage = `Voight sends exact bytes, and remembers everything.
   voight read ID                  read a part of an exchange (e412) or a sequence (s7)
   voight note ID [TEXT]           comment or tag an exchange
   voight configure                show or change the scope and the rate
-  voight projects                 list, create, open or export projects
+  voight projects                 list, create, open or export projects, in HAR too
   voight rebuild                  compute again what the history derives from the bytes
 
 "voight COMMAND --help" lists the options. --json gives JSON for scripts.
 VOIGHT_HOME changes the folder of Voight, ~/.voight.
+`
+
+const projectsUsage = `voight projects                list the projects
+voight projects create NAME    create a project and open it
+voight projects open NAME      open a project, and close the current one
+voight projects export FILE    copy the open project to a new file
+voight projects export FILE --har [TEXT]
+                               write exchanges to a new HAR file
+
 `
 
 func main() {
@@ -300,7 +310,9 @@ func (c *cli) sequence(ctx context.Context, flags *flag.FlagSet, args []string) 
 	return c.call(ctx, "sequence", r, *asJSON)
 }
 
-func (c *cli) search(ctx context.Context, flags *flag.FlagSet, args []string) error {
+// filters defines the options that select exchanges. The function returned reads
+// them once the command line is parsed.
+func filters(flags *flag.FlagSet) func() service.SearchRequest {
 	var r service.SearchRequest
 	status := &list{commas: true}
 	flags.StringVar(&r.Host, "host", "", "`host`, or *.lab.test for its subdomains")
@@ -317,23 +329,32 @@ func (c *cli) search(ctx context.Context, flags *flag.FlagSet, args []string) er
 	flags.StringVar(&r.In, "in", "", "look for the text in the `side` \"request\" or \"response\" only")
 	flags.BoolVar(&r.Exact, "exact", false, "respect the case of the text")
 	flags.StringVar(&r.Before, "before", "", "only exchanges older than this `ID`, to read on")
-	flags.IntVar(&r.Limit, "limit", 30, "`number` of exchanges")
+	return func() service.SearchRequest {
+		r.Status = status.values
+		flags.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "min-size":
+				r.Min = low
+			case "max-size":
+				r.Max = high
+			case "not-sent":
+				r.NotSent = notSent
+			}
+		})
+		return r
+	}
+}
+
+func (c *cli) search(ctx context.Context, flags *flag.FlagSet, args []string) error {
+	selected := filters(flags)
+	limit := flags.Int("limit", 30, "`number` of exchanges")
 	asJSON := jsonFlag(flags)
 	others, err := parse(flags, args, 0, 1)
 	if err != nil {
 		return err
 	}
-	r.Status = status.values
-	flags.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "min-size":
-			r.Min = low
-		case "max-size":
-			r.Max = high
-		case "not-sent":
-			r.NotSent = notSent
-		}
-	})
+	r := selected()
+	r.Limit = *limit
 	if len(others) > 0 {
 		r.Text = others[0]
 	}
@@ -418,14 +439,26 @@ func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string)
 }
 
 func (c *cli) projects(ctx context.Context, flags *flag.FlagSet, args []string) error {
+	har := flags.Bool("har", false, "export in the HAR format, for another tool, the exchanges that the other options select")
+	selected := filters(flags)
 	asJSON := jsonFlag(flags)
 	flags.Usage = func() {
-		fmt.Fprint(flags.Output(), "voight projects                list the projects\nvoight projects create NAME    create a project and open it\nvoight projects open NAME      open a project, and close the current one\nvoight projects export FILE    copy the open project to a new file\n")
+		fmt.Fprint(flags.Output(), projectsUsage)
 		flags.PrintDefaults()
 	}
-	others, err := parse(flags, args, 0, 2)
+	others, err := parse(flags, args, 0, 3)
 	if err != nil {
 		return err
+	}
+	r := service.HARRequest{SearchRequest: selected()}
+	if len(others) == 3 {
+		r.Text = others[2]
+	}
+	if *har && (len(others) < 2 || others[0] != "export") {
+		return usageError("--har goes with voight projects export FILE")
+	}
+	if !*har && (len(others) == 3 || !reflect.DeepEqual(r, service.HARRequest{})) {
+		return usageError("only an export with --har selects exchanges: see voight projects --help")
 	}
 	switch {
 	case len(others) == 0:
@@ -440,6 +473,9 @@ func (c *cli) projects(ctx context.Context, flags *flag.FlagSet, args []string) 
 		path, err := filepath.Abs(name) // the daemon runs in another folder
 		if err != nil {
 			return err
+		}
+		if r.File = path; *har {
+			return c.call(ctx, "projects/export-har", r, *asJSON)
 		}
 		return c.call(ctx, "projects/export", api.ExportRequest{Path: path}, *asJSON)
 	}

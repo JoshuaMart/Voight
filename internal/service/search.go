@@ -142,10 +142,7 @@ func (s *Service) Search(ctx context.Context, r SearchRequest) (*SearchResult, e
 	unwritten := p.store.Unwritten()
 	found, err := p.search(ctx, filter, r, limit+1)
 	if err != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			err = cause
-		}
-		return nil, wrap(err, "")
+		return nil, p.failure(ctx, err)
 	}
 	result := &SearchResult{Exchanges: []Exchange{}}
 	for _, id := range unwritten {

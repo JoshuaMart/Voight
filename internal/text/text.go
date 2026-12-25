@@ -457,6 +457,19 @@ func Project(p *service.Project) string {
 	return line
 }
 
+// HAR writes what became of an export, and what the file lacks.
+func HAR(e *service.HARExport) string {
+	w := newWriter()
+	w.line("%d exchanges exported to %s, with their secrets in clear", e.Exchanges, e.File)
+	for _, l := range e.Lost {
+		w.line("missing from %d of them: %s", l.Exchanges, l.What)
+	}
+	if len(e.Unwritten) > 0 {
+		w.line("not there: the exchanges of %s, which cannot be written yet", strings.Join(e.Unwritten, ", "))
+	}
+	return w.String()
+}
+
 // Error writes an error of the service.
 func Error(e *service.Error) string {
 	line := e.Message

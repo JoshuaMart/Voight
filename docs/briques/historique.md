@@ -30,7 +30,9 @@ Par hôte, chemin, méthode, statut, type, taille, auteur, identité, étiquette
 
 ## Projets
 
-Un projet est un fichier unique sur ton disque : tu peux le copier, l'archiver ou le supprimer. Voight en ouvre un seul à la fois. L'export au format HAR permet d'ouvrir un échange dans un autre outil.
+Un projet est un fichier unique sur ton disque : tu peux le copier, l'archiver ou le supprimer. Voight en ouvre un seul à la fois.
+
+L'export au format HAR (`voight projects export FICHIER --har`) ouvre des échanges dans un autre outil. Il accepte les mêmes filtres que la recherche. Ce format décrit des échanges bien formés : Voight dit ce qui manque au fichier, et le note sur chaque échange. Le fichier contient des secrets en clair, et n'est lisible que par toi.
 
 ## Garde-fous
 

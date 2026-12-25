@@ -442,3 +442,23 @@ func TestHistoryIsCut(t *testing.T) {
 	}
 	d.voight(1, "", "configure", "--before", "4")
 }
+
+func TestExportHAR(t *testing.T) {
+	d := start(t, t.TempDir())
+	url, _ := lab(t, found)
+	d.voight(0, "", "send", url+"/a")
+	d.voight(0, "", "send", url+"/b")
+	path := filepath.Join(t.TempDir(), "b.har")
+	out, _ := d.voight(0, "", "projects", "export", path, "needle", "--har", "--path", "/b")
+	contains(t, out, "1 exchanges exported to "+path)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, string(content), url+"/b", "the needle!")
+	_, failure := d.voight(1, "", "projects", "export", path, "--har")
+	contains(t, failure, "already exists")
+	d.voight(2, "", "projects", "--har")
+	d.voight(2, "", "projects", "export", path+"2", "--path", "/b")
+	d.voight(2, "", "projects", "export", path+"2", "needle")
+}

@@ -2,7 +2,7 @@
 
 Le plus difficile d'abord : si le moteur n'est pas fidèle, le reste ne sert à rien.
 
-Les étapes 1 et 2 sont terminées, sauf l'export HAR de l'historique, qui reste à faire. La prochaine est la 3.
+Les étapes 1 et 2 sont terminées. La prochaine est la 3.
 
 | Étape | Contenu | Terminée quand |
 | --- | --- | --- |

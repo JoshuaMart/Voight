@@ -45,6 +45,7 @@ func New(s *service.Service, port int, actors Actors) http.Handler {
 	routes.Handle("POST /api/projects", handle(func(context.Context, string, struct{}) ([]service.Project, error) { return s.Projects() }, text.Projects))
 	routes.Handle("POST /api/projects/open", handle(open(s), text.Project))
 	routes.Handle("POST /api/projects/export", handle(export(s), func(e exported) string { return "exported to " + e.Path + "\n" }))
+	routes.Handle("POST /api/projects/export-har", handle(reading(s.ExportHAR), text.HAR))
 	routes.Handle("POST /api/rebuild", handle(rebuild(s), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
 	routes.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, &service.Error{Kind: service.KindNotFound, Message: "no such call: " + r.Method + " " + r.URL.Path})

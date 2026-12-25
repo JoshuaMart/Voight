@@ -390,29 +390,7 @@ func (s *Store) Sequence(ctx context.Context, id int64) (*Sequence, error) {
 		q.Outcome = OutcomeUnwritten
 		q.Error = "it is over, and its results cannot be written yet: " + unwritten.Error()
 	}
-	rows, err := s.reads.QueryContext(ctx, `SELECT c.id, c.name, c.local, c.remote, c.dialed_at, c.connected_at, c.ready_at, c.ended_at, c.tls,
-		coalesce(c.outcome, ''), c.error, c.unparsed, coalesce(c.leftover_exchange_id, 0) FROM connection c WHERE c.sequence_id = ? ORDER BY c.position`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var c Connection
-		var dialed, connected, ready, end sql.NullInt64
-		var secured sql.NullString
-		if err := rows.Scan(&c.ID, &c.Name, &c.Local, &c.Remote, &dialed, &connected, &ready, &end, &secured,
-			&c.Outcome, &c.Error, &c.Unparsed, &c.Leftover); err != nil {
-			return nil, err
-		}
-		c.Dialed, c.Connected, c.Ready, c.End = toTime(dialed), toTime(connected), toTime(ready), toTime(end)
-		if secured.Valid {
-			if err := json.Unmarshal([]byte(secured.String), &c.TLS); err != nil {
-				return nil, err
-			}
-		}
-		q.Connections = append(q.Connections, c)
-	}
-	if err := rows.Err(); err != nil {
+	if q.Connections, err = s.connections(ctx, "c.sequence_id = ? ORDER BY c.position", id); err != nil {
 		return nil, err
 	}
 	for i := range q.Connections {
@@ -433,6 +411,45 @@ func (s *Store) Sequence(ctx context.Context, id int64) (*Sequence, error) {
 		q.Exchanges = append(q.Exchanges, e)
 	}
 	return &q, list.Err()
+}
+
+// Connection returns one connection, without its steps.
+func (s *Store) Connection(ctx context.Context, id int64) (*Connection, error) {
+	all, err := s.connections(ctx, "c.id = ?", id)
+	if err == nil && len(all) == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &all[0], nil
+}
+
+func (s *Store) connections(ctx context.Context, where string, args ...any) ([]Connection, error) {
+	rows, err := s.reads.QueryContext(ctx, `SELECT c.id, c.name, c.local, c.remote, c.dialed_at, c.connected_at, c.ready_at, c.ended_at, c.tls,
+		coalesce(c.outcome, ''), c.error, c.unparsed, coalesce(c.leftover_exchange_id, 0) FROM connection c WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []Connection
+	for rows.Next() {
+		var c Connection
+		var dialed, connected, ready, end sql.NullInt64
+		var secured sql.NullString
+		if err := rows.Scan(&c.ID, &c.Name, &c.Local, &c.Remote, &dialed, &connected, &ready, &end, &secured,
+			&c.Outcome, &c.Error, &c.Unparsed, &c.Leftover); err != nil {
+			return nil, err
+		}
+		c.Dialed, c.Connected, c.Ready, c.End = toTime(dialed), toTime(connected), toTime(ready), toTime(end)
+		if secured.Valid {
+			if err := json.Unmarshal([]byte(secured.String), &c.TLS); err != nil {
+				return nil, err
+			}
+		}
+		all = append(all, c)
+	}
+	return all, rows.Err()
 }
 
 func (s *Store) steps(ctx context.Context, connection int64) ([]Step, error) {
