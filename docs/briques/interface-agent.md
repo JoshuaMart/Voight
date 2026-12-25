@@ -26,6 +26,10 @@ Sitemap, OOB et les identités arrivent avec leurs étapes : voir la [roadmap](.
 ## Connecter un agent
 
 ```bash
+go install ./cmd/voight
+```
+
+```bash
 voight agents create claude
 ```
 

@@ -47,7 +47,7 @@ func TestAgents(t *testing.T) {
 	out, _ := d.voight(0, "", "agents")
 	contains(t, out, "no agent")
 	out, _ = d.voight(0, "", "agents", "create", "bob")
-	contains(t, out, "claude mcp add voight --env VOIGHT_HOME="+d.home+" -- ", " mcp --agent bob", "VOIGHT_AGENT=bob")
+	contains(t, out, "claude mcp add voight --env VOIGHT_HOME="+d.home, " -- voight mcp --agent bob", "VOIGHT_AGENT=bob")
 	file := filepath.Join(d.home, "agents", "bob")
 	token, err := os.ReadFile(file)
 	if err != nil || strings.Contains(out, strings.TrimSpace(string(token))) {

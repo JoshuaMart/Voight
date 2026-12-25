@@ -505,6 +505,10 @@ func (c *cli) agents(_ context.Context, flags *flag.FlagSet, args []string) erro
 		if err != nil {
 			program = "voight"
 		}
+		if strings.Contains(program, "go-build") { // that of go run does not last
+			fmt.Fprintln(c.stderr, "this program is a temporary one: install Voight first, with \"go install ./cmd/voight\"")
+			program = "voight"
+		}
 		environment := ""
 		if folder := os.Getenv("VOIGHT_HOME"); folder != "" {
 			environment = " --env VOIGHT_HOME=" + text.Argument(string(home))
