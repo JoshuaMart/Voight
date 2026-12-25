@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -237,5 +238,30 @@ func TestTargetAddress(t *testing.T) {
 		"[::1]:81": {Scheme: "http", Host: "::1", Port: 81},
 	} {
 		equal(t, "address", target.Address(), want)
+	}
+}
+
+// A name that is not ASCII goes to the dialer and in the SNI in the form that DNS
+// knows. The other names stay as typed.
+func TestUnicodeHost(t *testing.T) {
+	for host, want := range map[string]string{"BÜCHER.test": "xn--bcher-kva.test", "Lab.Test": "Lab.Test"} {
+		client, server := net.Pipe()
+		var asked string
+		dial := func(_ context.Context, _, address string) (net.Conn, error) {
+			asked = address
+			return client, nil
+		}
+		names := make(chan string, 1)
+		go func() {
+			config := &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+				names <- hello.ServerName
+				return nil, errors.New("seen")
+			}}
+			tls.Server(server, config).Handshake()
+			server.Close()
+		}()
+		engine.Dial(context.Background(), dial, engine.Target{Scheme: "https", Host: host})
+		equal(t, "address", asked, want+":443")
+		equal(t, "SNI", strings.ToLower(<-names), strings.ToLower(want))
 	}
 }

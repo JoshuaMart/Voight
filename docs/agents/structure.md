@@ -40,17 +40,19 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | Connection, `Dial` | The live proxy | Opened with the caller's dialer. Writes the bytes given as they come, and reads responses as a stream: head first, then the body as it arrives. The caller decides when it closes |
 | Sequence, `Run` | Everything else | Built on connections. Runs the [steps](sequences.md#steps), then closes everything |
 
-Both share the parser, the notices, and the rule that nothing is fixed or retried. A sequence writes and reads through `Conn` only: one that used a socket on its own would be a second engine.
+Both share the parser, the notices, and the rule that nothing is fixed or retried. A sequence uses `Conn` only: one with a socket of its own would be a second engine.
 
-The parser also works on bytes alone (`ParseRequest`, `ParseRequests`, `ParseResponse`), for a caller that reads stored traffic or counts the requests of a send before it leaves.
+The parser also works on bytes alone, for stored traffic.
 
-Without a TLS configuration, `TLSConfig` accepts any certificate and any version. One given by the caller is used as it is: an empty server name stays empty.
+Without a TLS configuration, `TLSConfig` accepts any certificate and any version. One given by the caller is used as it is.
+
+A host that is not ASCII is dialed, and sent as SNI, in Punycode. The bytes of the request do not change.
 
 A caller that must survive its own crash gives an `Observer`: the engine reports each write and each byte received as they happen. It then reads what it kept with a `Transcript`, which `Run` uses too, so that a recovered sequence is paired by the same code.
 
 ## Local API
 
-Any page open in the owner's browser can send requests to `127.0.0.1`. The API therefore needs all three:
+Any page open in the owner's browser can reach `127.0.0.1`. The API therefore needs all three:
 
 1. A bearer token. The owner's is made at first start, in a file only the owner can read; each agent gets its own. Any valid token gives full access.
 2. A `Host` header check against the listening address, which stops DNS rebinding.

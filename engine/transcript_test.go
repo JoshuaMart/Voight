@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -88,4 +90,76 @@ func TestTranscriptWithoutTimes(t *testing.T) {
 		t.Fatalf("got %d exchanges", len(reading.Exchanges))
 	}
 	equal(t, "leftover", reading.Leftover, "\r\n")
+}
+
+// A request ends when its last byte is written, however long that takes.
+func TestSlowWrite(t *testing.T) {
+	body := strings.Repeat("x", 30<<20)
+	upload := fmt.Sprintf("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n", len(body)) + body
+	p := newPeer(t, func(c *peerConn) {
+		time.Sleep(200 * time.Millisecond)
+		c.expect(len(upload))
+		c.say(ok)
+		c.drain()
+	})
+	c := one(t, p.target, send(upload), read(1))
+	req, w := c.Exchanges[0].Request, c.Steps[0].Writes[0]
+	if !req.Start.Equal(w.Start) || !req.End.Equal(w.End) || !w.End.After(w.Start) {
+		t.Errorf("a write from %v to %v gives a request from %v to %v", w.Start, w.End, req.Start, req.End)
+	}
+
+	// An answer that comes during the write comes before the end of the request.
+	answered := make(chan struct{})
+	p = newPeer(t, func(c *peerConn) {
+		c.say("HTTP/1.1 413 No\r\nContent-Length: 0\r\n\r\n")
+		<-answered
+		c.drain()
+	})
+	seen := &closer{first: answered}
+	result := run(t, engine.Sequence{Target: p.target, Observer: seen, Connections: []engine.Connection{{Steps: []engine.Step{send(upload), read(1)}}}})
+	e := result.Connections[0].Exchanges[0]
+	if !e.Response.Start.Before(e.Request.End) {
+		t.Errorf("the response came at %v, the request ended at %v", e.Response.Start, e.Request.End)
+	}
+}
+
+// A closer closes a channel when the first bytes come.
+type closer struct {
+	once  sync.Once
+	first chan struct{}
+}
+
+func (c *closer) Opened(int, engine.ConnInfo)           {}
+func (c *closer) Wrote(int, int, engine.Write)          {}
+func (c *closer) Received(_ int, _ []byte, _ time.Time) { c.once.Do(func() { close(c.first) }) }
+
+// An interim response to a request sent through a CONNECT is not dropped when
+// nothing follows it.
+func TestInterimInATunnel(t *testing.T) {
+	const connect = "CONNECT b:80 HTTP/1.1\r\nHost: b:80\r\n\r\n"
+	const post = "POST / HTTP/1.1\r\nHost: b\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n"
+	const interim = "HTTP/1.1 100 Continue\r\n\r\n"
+	p := newPeer(t, func(c *peerConn) {
+		c.expect(len(connect))
+		c.say("HTTP/1.1 200 OK\r\n\r\n")
+		c.expect(len(post))
+		c.say(interim)
+		c.drain()
+	})
+	c := one(t, p.target, send(connect), read(1), send(post), engine.Read{Responses: 1, Timeout: 300 * time.Millisecond})
+	if len(c.Exchanges) != 2 || len(c.Exchanges[1].Interim) != 1 {
+		t.Fatalf("got %d exchanges, leftover %q, unparsed %q", len(c.Exchanges), c.Leftover, c.Unparsed)
+	}
+	equal(t, "interim", c.Exchanges[1].Interim[0].Raw, interim)
+	equal(t, "request", c.Exchanges[1].Request.Raw, post)
+
+	// Without a request that is read as such, the bytes are there all the same.
+	alone := engine.Transcript{Sent: []byte(connect), Received: []byte("HTTP/1.1 200 OK\r\n\r\n" + interim), Expected: 2}
+	reading := alone.Read()
+	if len(reading.Exchanges) != 2 || reading.Exchanges[1].Request != nil || len(reading.Exchanges[1].Interim) != 1 {
+		t.Errorf("got %+v", reading)
+	}
+	// What went in a tunnel that says nothing in HTTP is no request.
+	silent := engine.Transcript{Sent: []byte(connect + post), Received: []byte("HTTP/1.1 200 OK\r\n\r\n"), Expected: 2}
+	equal(t, "unparsed", silent.Read().Unparsed, post)
 }

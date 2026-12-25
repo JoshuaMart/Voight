@@ -58,7 +58,7 @@ func (m *Message) Patch() *Patch { return &Patch{message: m} }
 // bytes remove it: the Line of a [Header] removes the header.
 func (p *Patch) Replace(part Part, with []byte) *Patch {
 	p.edits = append(p.edits, edit{start: part.Offset, end: part.End(), with: with})
-	for _, h := range p.message.Headers {
+	for h := range p.message.each {
 		if isFramingName(h.Name.Bytes) && part.Offset < h.Line.End() && part.End() > h.Line.Offset {
 			p.framing = true
 		}
@@ -68,7 +68,7 @@ func (p *Patch) Replace(part Part, with []byte) *Patch {
 
 // AddHeader adds a header after the others, with its line ending.
 func (p *Patch) AddHeader(name, value string) *Patch {
-	end := p.message.headersEnd()
+	end := p.message.headersTo
 	p.edits = append(p.edits, edit{start: end, end: end, with: []byte(name + ": " + value + "\r\n")})
 	p.framing = p.framing || isFramingName([]byte(name))
 	return p
@@ -151,21 +151,6 @@ func (p *Patch) bodyEdits() ([]edit, error) {
 	if len(p.content) == 0 || m.Framing == FramingClose {
 		return []edit{body}, nil
 	}
-	end := m.headersEnd()
+	end := m.headersTo
 	return []edit{{start: end, end: end, with: []byte("Content-Length: " + length + "\r\n")}, body}, nil
-}
-
-// headersEnd is the offset just after the last header line.
-func (m *Message) headersEnd() int {
-	if n := len(m.Headers); n > 0 {
-		return m.Headers[n-1].Line.End()
-	}
-	start := 0
-	for {
-		content, next := lineEnd(m.Raw, start)
-		if content > start || next == content {
-			return next
-		}
-		start = next
-	}
 }

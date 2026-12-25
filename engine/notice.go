@@ -35,6 +35,11 @@ const (
 	NoticeFolded NoticeKind = "folded-header"
 	// NoticeIncomplete is a message whose head or chunks stop before their end.
 	NoticeIncomplete NoticeKind = "incomplete"
+	// NoticeUnlisted is a header past [MaxHeaders], or past what is listed for a
+	// connection. It is in the bytes, and [Message.Lookup] finds it.
+	NoticeUnlisted NoticeKind = "unlisted-headers"
+	// NoticeUnread is what follows [MaxRequests] requests.
+	NoticeUnread NoticeKind = "unread-requests"
 
 	// NoticeLengthMismatch is a declared length that differs from the body.
 	NoticeLengthMismatch NoticeKind = "length-mismatch"
@@ -42,7 +47,7 @@ const (
 	NoticeInvalidLength NoticeKind = "invalid-content-length"
 	// NoticeAmbiguousFraming is a message whose end depends on the parser: both a
 	// length and chunks, several lengths, an obfuscated or unknown
-	// Transfer-Encoding.
+	// Transfer-Encoding, one that does not end a request.
 	NoticeAmbiguousFraming NoticeKind = "ambiguous-framing"
 	// NoticeInvalidChunk is a chunked body that breaks the format. What follows
 	// cannot be delimited and is counted in the body.
@@ -81,10 +86,14 @@ func (n Notice) String() string {
 	return s
 }
 
-// notices collects the notices of one message, one per kind.
+// notices collects the notices of one message, one per kind. A nil pointer
+// drops them, for bytes read a second time.
 type notices []Notice
 
 func (ns *notices) add(kind NoticeKind, offset int, format string, args ...any) {
+	if ns == nil {
+		return
+	}
 	for i := range *ns {
 		if (*ns)[i].Kind == kind {
 			(*ns)[i].Count++

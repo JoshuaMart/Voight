@@ -11,19 +11,39 @@ import (
 // head parsed from bytes alone has no limit, since its bytes are already there.
 const MaxHead = 256 << 10
 
+// A parsed message costs more than its bytes, up to a hundred times for lines of
+// one letter. These limits bound what is parsed, never what is sent or kept: the
+// bytes are all there, a notice says what was not listed, and the end of a
+// message is found from all its headers.
+const (
+	// MaxHeaders is how many headers of a message are in [Message.Headers], and
+	// how many trailers in [Message.Trailers].
+	MaxHeaders = 2_000
+	// MaxRequests is how many requests are read in the bytes of a connection.
+	MaxRequests = 10_000
+	// maxListed bounds the headers listed for all the messages of a connection, in
+	// each direction.
+	maxListed = 200_000
+)
+
 // ParseRequest reads the first request of raw. It never fails: what it could not
 // understand is in the notices. The bytes after the request are returned as
 // they are; those of the request and rest together are always raw.
 func ParseRequest(raw []byte) (req *Request, rest []byte) {
+	return parseRequest(raw, new(maxListed))
+}
+
+// parseRequest takes the headers it lists from room.
+func parseRequest(raw []byte, room *int) (req *Request, rest []byte) {
 	var scanner headScanner
 	end := scanner.scan(raw)
 	whole := end > 0
 	if !whole {
 		end = len(raw)
 	}
-	req, body := parseRequestHead(raw[:end:end], whole)
+	req, body := parseRequestHead(raw[:end:end], whole, room)
 	ns := notices(req.Notices)
-	req.readBody(raw, end, whole, body, &ns)
+	req.readBody(raw, end, whole, body, &ns, room)
 	if body.framing == FramingLength && whole && !req.Complete {
 		ns.add(NoticeLengthMismatch, end, "Content-Length announces %d bytes, %d are there", body.length, len(req.Body.Bytes))
 	}
@@ -33,52 +53,82 @@ func ParseRequest(raw []byte) (req *Request, rest []byte) {
 
 // ParseRequests reads all the requests of a stream, delimited by their declared
 // framing. Blank lines after the last one are not a request: they come back in
-// rest.
+// rest, as does what follows [MaxRequests] requests.
 func ParseRequests(stream []byte) (requests []*Request, rest []byte) {
 	rest = stream
+	room := maxListed
 	for len(rest) > 0 {
-		var previous *Request
-		if len(requests) > 0 {
-			previous = requests[len(requests)-1]
-		}
-		if len(bytes.Trim(rest, "\r\n")) == 0 {
-			if previous != nil {
-				previous.addTrailing(len(rest))
+		if n := len(requests); n > 0 {
+			requests[n-1].CheckNext(rest, int64(len(rest)))
+			if n == MaxRequests && !isBlankLines(rest) {
+				ns := notices(requests[n-1].Notices)
+				ns.add(NoticeUnread, len(requests[n-1].Raw), "%d bytes after %d requests are not read", len(rest), n)
+				requests[n-1].Notices = ns
+				break
 			}
+		}
+		if isBlankLines(rest) {
 			break
 		}
-		offset, size := int64(len(stream)-len(rest)), len(rest)
+		offset := int64(len(stream) - len(rest))
 		var req *Request
-		req, rest = ParseRequest(rest)
+		req, rest = parseRequest(rest, &room)
 		req.Offset = offset
-		if previous != nil && len(req.Version.Bytes) == 0 {
-			previous.addTrailing(size)
-		}
 		requests = append(requests, req)
 	}
 	return requests, rest
 }
 
-func (r *Request) addTrailing(size int) {
+// CheckNext adds a notice when what was sent after the request does not start
+// another one, which means that the request does not stop where it says. next is
+// the start of these bytes, and size their number. [ParseRequests] does it; it is
+// for a caller that reads one request of a connection. When next stops before
+// the end of a line, nothing is concluded.
+func (r *Request) CheckNext(next []byte, size int64) {
+	if size == 0 {
+		return
+	}
+	at := skipBlankLines(next, nil)
+	content, end := lineEnd(next, at)
+	if whole := int64(len(next)) == size; !whole && (at == len(next) || end == content) {
+		return
+	}
+	if at < len(next) && !isBlankLines(next[at:]) {
+		var other Request
+		other.Raw = next
+		other.parseRequestLine(other.part(at, content), nil)
+		if len(other.Version.Bytes) > 0 {
+			return
+		}
+	}
 	ns := notices(r.Notices)
 	ns.add(NoticeLengthMismatch, len(r.Raw), "%d bytes after the end of the request do not start another one", size)
 	r.Notices = ns
 }
+
+// isBlankLines reports whether there is nothing but line endings in b. It stops
+// at the first other byte: callers ask before each message of a stream, where
+// reading to the end each time would be quadratic.
+func isBlankLines(b []byte) bool { return len(bytes.TrimLeft(b, "\r\n")) == 0 }
 
 // ParseResponse reads the first response of raw, as an answer to a request with
 // this method: the framing of a response depends on it. It never fails, and
 // returns the bytes after the response as they are. A body that runs until the
 // connection closes is taken to end with raw.
 func ParseResponse(raw []byte, method string) (resp *Response, rest []byte) {
+	return parseResponse(raw, method, new(maxListed))
+}
+
+func parseResponse(raw []byte, method string, room *int) (resp *Response, rest []byte) {
 	var scanner headScanner
 	end := scanner.scan(raw)
 	whole := end > 0
 	if !whole {
 		end = len(raw)
 	}
-	resp, body := parseResponseHead(raw[:end:end], method, whole)
+	resp, body := parseResponseHead(raw[:end:end], method, whole, room)
 	ns := notices(resp.Notices)
-	resp.readBody(raw, end, whole, body, &ns)
+	resp.readBody(raw, end, whole, body, &ns, room)
 	if body.framing == FramingClose && whole {
 		resp.Complete = true
 	}
@@ -90,7 +140,7 @@ func ParseResponse(raw []byte, method string) (resp *Response, rest []byte) {
 }
 
 // readBody delimits the body that follows a head of headEnd bytes.
-func (m *Message) readBody(raw []byte, headEnd int, whole bool, body bodyScanner, ns *notices) {
+func (m *Message) readBody(raw []byte, headEnd int, whole bool, body bodyScanner, ns *notices, room *int) {
 	end := headEnd
 	if whole {
 		body.notices = ns
@@ -107,7 +157,7 @@ func (m *Message) readBody(raw []byte, headEnd int, whole bool, body bodyScanner
 	m.Body = m.part(headEnd, end)
 	m.lastChunk = body.lastChunk
 	if body.trailers > 0 && body.state != chunkLost {
-		m.Trailers, _, _ = m.parseHeaders(body.trailers, end, ns)
+		m.Trailers = m.parseHeaders(body.trailers, end, ns, room).listed
 	}
 }
 
@@ -157,29 +207,35 @@ func lineEnd(raw []byte, start int) (content, next int) {
 	return content, next
 }
 
-// parseLines reads what requests and responses share in a head: the start line,
-// which it returns, and the headers. mixed reports whether some lines end with
-// LF alone and others do not.
-func (m *Message) parseLines(ns *notices) (start Part, mixed bool) {
-	at := 0
-	for at < len(m.Raw) {
-		content, next := lineEnd(m.Raw, at)
+// skipBlankLines returns the offset of the first line that is not blank.
+func skipBlankLines(raw []byte, ns *notices) (at int) {
+	for at < len(raw) {
+		content, next := lineEnd(raw, at)
 		if content > at || next == content {
 			break
 		}
 		ns.add(NoticeLeadingBlankLine, at, "blank line before the start line")
 		at = next
 	}
+	return at
+}
+
+// parseLines reads what requests and responses share in a head: the start line,
+// which it returns, and the headers. mixed reports whether some lines end with
+// LF alone and others do not.
+func (m *Message) parseLines(ns *notices, room *int) (start Part, mixed bool) {
+	at := skipBlankLines(m.Raw, ns)
 	if i := bytes.IndexByte(m.Raw, 0); i >= 0 {
 		ns.add(NoticeNUL, i, "NUL byte in the head")
 	}
 	content, next := lineEnd(m.Raw, at)
 	start = m.part(at, content)
 	lines, bare := 1, m.checkLine(at, content, next, ns)
-	headers, headerLines, headerBare := m.parseHeaders(next, len(m.Raw), ns)
-	m.Headers = headers
-	lines += headerLines
-	bare += headerBare
+	headers := m.parseHeaders(next, len(m.Raw), ns, room)
+	m.Headers = headers.listed
+	m.headersAt, m.headersTo, m.unlisted = next, headers.end, headers.unlisted
+	lines += headers.lines
+	bare += headers.bare
 	mixed = bare > 0 && bare < lines
 	if mixed && bytes.HasSuffix(m.Raw, []byte("\n\n")) {
 		ns.add(NoticeAmbiguousFraming, len(m.Raw)-1, "head that ends with LF alone")
@@ -190,6 +246,9 @@ func (m *Message) parseLines(ns *notices) (start Part, mixed bool) {
 // checkLine reports the line ending anomalies of a line and returns 1 when it
 // ends with LF alone.
 func (m *Message) checkLine(start, content, next int, ns *notices) (bare int) {
+	if ns == nil {
+		return 0
+	}
 	line := m.Raw[start:content]
 	for i := bytes.IndexByte(line, '\r'); i >= 0; {
 		ns.add(NoticeBareCR, start+i, "CR without LF")
@@ -206,10 +265,51 @@ func (m *Message) checkLine(start, content, next int, ns *notices) (bare int) {
 	return 0
 }
 
+// headers is what parseHeaders found.
+type headers struct {
+	listed   []Header
+	unlisted int // those past the limits
+	end      int // offset just after the last one
+	lines    int // the blank one included
+	bare     int // lines that end with LF alone
+}
+
 // parseHeaders reads the header lines from start, up to a blank line or end. It
-// also returns the number of lines, that one included, and of those that end
-// with LF alone.
-func (m *Message) parseHeaders(start, end int, ns *notices) (headers []Header, lines, bare int) {
+// lists as many as the limits allow, and takes them from room.
+func (m *Message) parseHeaders(start, end int, ns *notices, room *int) headers {
+	var all headers
+	all.lines, all.bare, all.end = m.walkHeaders(start, end, ns, func(h Header) bool {
+		if len(all.listed) == MaxHeaders || *room == 0 {
+			ns.add(NoticeUnlisted, h.Line.Offset, "header past those listed")
+			all.unlisted++
+			return true
+		}
+		*room--
+		all.listed = append(all.listed, h)
+		return true
+	})
+	return all
+}
+
+// each calls yield with every header of the head, listed or not.
+func (m *Message) each(yield func(Header) bool) {
+	for _, h := range m.Headers {
+		if !yield(h) {
+			return
+		}
+	}
+	if m.unlisted == 0 {
+		return
+	}
+	start := m.headersAt
+	if n := len(m.Headers); n > 0 {
+		start = m.Headers[n-1].Line.End()
+	}
+	m.walkHeaders(start, m.headersTo, nil, yield)
+}
+
+// walkHeaders reads the header lines without keeping any.
+func (m *Message) walkHeaders(start, end int, ns *notices, yield func(Header) bool) (lines, bare, last int) {
 	raw := m.Raw[:end]
 	for start < end {
 		content, next := lineEnd(raw, start)
@@ -226,10 +326,13 @@ func (m *Message) parseHeaders(start, end int, ns *notices) (headers []Header, l
 			lines++
 			bare += m.checkLine(line, content, next, ns)
 		}
-		headers = append(headers, m.parseHeader(start, content, next, ns))
+		h := m.parseHeader(start, content, next, ns)
 		start = next
+		if !yield(h) {
+			break
+		}
 	}
-	return headers, lines, bare
+	return lines, bare, start
 }
 
 func (m *Message) parseHeader(start, content, next int, ns *notices) Header {
@@ -292,10 +395,10 @@ func isDigit(b byte) bool { return '0' <= b && b <= '9' }
 
 // parseRequestHead reads a head and prepares the reading of the body after it.
 // whole is false when the head stops before its blank line.
-func parseRequestHead(head []byte, whole bool) (*Request, bodyScanner) {
+func parseRequestHead(head []byte, whole bool, room *int) (*Request, bodyScanner) {
 	req := &Request{Message: Message{Raw: head, Framing: FramingNone}}
 	var ns notices
-	line, mixed := req.parseLines(&ns)
+	line, mixed := req.parseLines(&ns, room)
 	req.parseRequestLine(line, &ns)
 	if !whole {
 		ns.add(NoticeIncomplete, len(head), "the head has no end")
@@ -303,15 +406,28 @@ func parseRequestHead(head []byte, whole bool) (*Request, bodyScanner) {
 		return req, bodyScanner{framing: FramingNone}
 	}
 	if len(req.Version.Bytes) > 0 && req.Version.String() != "HTTP/1.0" {
-		switch hosts := req.Lookup("Host"); len(hosts) {
+		hosts, second := 0, 0
+		for h := range req.each {
+			if bytes.EqualFold(h.Name.Bytes, []byte("Host")) {
+				if hosts++; hosts == 2 {
+					second = h.Line.Offset
+				}
+			}
+		}
+		switch hosts {
 		case 0:
 			ns.add(NoticeNoHost, line.Offset, "no Host header")
 		case 1:
 		default:
-			ns.add(NoticeSeveralHosts, hosts[1].Line.Offset, "%d Host headers", len(hosts))
+			ns.add(NoticeSeveralHosts, second, "%d Host headers", hosts)
 		}
 	}
 	d := req.readDeclaredFraming(mixed, req.Version, &ns)
+	if d.encoded && !d.chunked {
+		// A response would run until the close. A request has no such end: each
+		// server has its own idea, or refuses it.
+		ns.add(NoticeAmbiguousFraming, line.Offset, "Transfer-Encoding that does not end with chunked")
+	}
 	body := bodyScanner{framing: FramingNone}
 	switch {
 	case d.chunked:
@@ -359,10 +475,10 @@ func (r *Request) parseRequestLine(line Part, ns *notices) {
 
 // parseResponseHead is parseRequestHead for the response to a request with this
 // method.
-func parseResponseHead(head []byte, method string, whole bool) (*Response, bodyScanner) {
+func parseResponseHead(head []byte, method string, whole bool, room *int) (*Response, bodyScanner) {
 	resp := &Response{Message: Message{Raw: head, Framing: FramingNone}}
 	var ns notices
-	line, mixed := resp.parseLines(&ns)
+	line, mixed := resp.parseLines(&ns, room)
 	resp.parseStatusLine(line, &ns)
 	body := bodyScanner{framing: FramingNone}
 	switch {
@@ -437,7 +553,7 @@ func (m *Message) readDeclaredFraming(mixed bool, version Part, ns *notices) dec
 	var encodings, lengths int
 	var last []byte // last transfer coding
 	var at int      // offset of the last framing header
-	for _, h := range m.Headers {
+	for h := range m.each {
 		isEncoding := bytes.EqualFold(h.Name.Bytes, []byte("Transfer-Encoding"))
 		isLength := bytes.EqualFold(h.Name.Bytes, []byte("Content-Length"))
 		if !isEncoding && !isLength {
@@ -446,11 +562,11 @@ func (m *Message) readDeclaredFraming(mixed bool, version Part, ns *notices) dec
 		}
 		at = h.Line.Offset
 		m.checkFramingLine(h, mixed, ns)
-		values := bytes.Split(unfold(h.Value.Bytes), []byte(","))
+		values := bytes.SplitSeq(unfold(h.Value.Bytes), []byte(","))
 		if isEncoding {
 			encodings++
 			d.encoded = true
-			for _, v := range values {
+			for v := range values {
 				coding := bytes.Trim(v, " \t")
 				if isChunked(last) || !isCoding(coding) {
 					ns.add(NoticeAmbiguousFraming, h.Line.Offset, "Transfer-Encoding %s", quote(h.Value.Bytes))
@@ -461,8 +577,8 @@ func (m *Message) readDeclaredFraming(mixed bool, version Part, ns *notices) dec
 			}
 			continue
 		}
-		lengths += len(values)
-		for _, v := range values {
+		for v := range values {
+			lengths++
 			n, ok := parseLength(bytes.Trim(v, " \t"))
 			if !ok {
 				ns.add(NoticeInvalidLength, h.Line.Offset, "Content-Length %s", quote(h.Value.Bytes))

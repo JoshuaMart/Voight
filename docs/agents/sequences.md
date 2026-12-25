@@ -24,13 +24,9 @@ A sequence has a target and connections. Each connection has ordered steps and r
 }
 ```
 
-A plain request is one connection, one `send`, one `read`. There is no second code path for it.
-
-This JSON is the form of the API. In Go, see `engine/sequence.go`.
+This JSON is the form of the API. In Go, see `engine/sequence.go`. A plain request is one connection, one `send`, one `read`, without a code path of its own.
 
 ## Steps
-
-This list is the reference; the owner's page follows it.
 
 | Step | Effect |
 | --- | --- |
@@ -58,17 +54,18 @@ This list is the reference; the owner's page follows it.
 | A connection closes at the end and is never pooled or reused | The next test starts clean |
 | Nothing is retried | See [Wire format](wire.md#why-not-net-http) |
 
-`split` cuts the send into several writes. The kernel may still merge them without a gap, and behind a TLS terminator the back end sees other boundaries. Report writes, never claim packets.
+`split` cuts the send into several writes. The kernel may merge them, and a TLS terminator changes the boundaries. Report writes, never claim packets.
 
 ## Reading a response
 
 - Its framing depends on the request: a response to `HEAD`, a 204, or a 304 has no body whatever its headers say, and a 2xx to `CONNECT` starts a tunnel.
 - 1xx responses are interim. Record them, and do not count them in `responses`.
-- A 101 is not interim, although it is a 1xx: it is the last response before the connection changes protocol. It starts a tunnel too.
-- After a tunnel starts, bytes are `leftover` unless another `read` asks for a response: a request sent through a `CONNECT` is paired as usual.
+- A 101 is not interim: it is the last response before the connection changes protocol. It starts a tunnel too.
+- After a tunnel starts, bytes are `leftover` unless another `read` asks for a response: a request sent through a `CONNECT` is paired as usual, even when a 100 is all that answers it.
 - With neither a length nor chunks, the body runs until the close.
 - Bytes after the last expected response are returned as `leftover`, never dropped. Only what came before the close is there: end with a `sleep` to wait for late bytes.
 - What a connection keeps is bounded, in bytes and in responses. Past it, reading stops with `limit`.
+- A request ends with the end of the write that has its last byte. A response that starts before it came early, and its wait is 0.
 - How the read ended is a value: `complete`, `timeout`, `closed`, `reset`, and the rest of `Outcome`. A timeout is the signal of several detection techniques, not a Go error.
 
 ## Pairing
@@ -89,4 +86,4 @@ The tool answer uses these terms, so that the agent does not report the first tw
 
 ## Races on HTTP/1.1
 
-Last-byte sync, one request per connection: `send` everything but the last byte, `barrier`, `send` the last byte. A `sleep` before the barrier leaves the first part time to arrive. The barrier releases goroutines already blocked on one channel, so that their writes start together. For HTTP/2 use the [single-packet attack](http2.md#single-packet-attack), which is far more precise.
+Last-byte sync, one request per connection: `send` everything but the last byte, `barrier`, `send` the last byte. A `sleep` before the barrier leaves the first part time to arrive. For HTTP/2 use the [single-packet attack](http2.md#single-packet-attack), which is far more precise.

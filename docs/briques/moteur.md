@@ -39,6 +39,7 @@ Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne conna
 | Délai maximum d'une lecture ou d'une attente | Celui de la séquence |
 | Délai maximum de la séquence, ouverture comprise | 30 secondes |
 | Octets gardés par connexion | 64 Mo, puis la lecture s'arrête et le dit |
+| En-têtes détaillés | 2 000 par message. Le reste est compté, et ses octets sont gardés |
 | TLS | Tout est accepté, même un certificat invalide. Il est dans le résultat |
 
 ## Ce qu'il renvoie

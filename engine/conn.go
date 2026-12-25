@@ -8,8 +8,12 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
 
 // A DialFunc opens the transport connections of the engine, always with the
@@ -27,7 +31,8 @@ const (
 type Target struct {
 	// Scheme is [SchemeHTTP] for TCP alone or [SchemeHTTPS] for TLS.
 	Scheme string
-	// Host is a name or an IP address, without brackets.
+	// Host is a name or an IP address, without brackets. A name that is not ASCII
+	// is resolved, and sent as SNI, in Punycode. No other name is changed.
 	Host string
 	// Port is the TCP port. Zero stands for the default of the scheme.
 	Port int
@@ -45,7 +50,18 @@ func (t Target) Address() string {
 			port = 443
 		}
 	}
-	return net.JoinHostPort(t.Host, strconv.Itoa(port))
+	return net.JoinHostPort(asciiHost(t.Host), strconv.Itoa(port))
+}
+
+// asciiHost writes a name as DNS and TLS do.
+func asciiHost(host string) string {
+	if strings.IndexFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+		return host
+	}
+	if ascii, err := idna.Punycode.ToASCII(strings.ToLower(host)); err == nil {
+		return ascii
+	}
+	return host
 }
 
 // problem says why no connection can go to the target, or nothing.
@@ -64,7 +80,15 @@ func (t Target) problem() string {
 // TLSConfig returns the TLS configuration used when a [Target] has none. It
 // accepts any certificate, from TLS 1.0 on and with any cipher suite, since
 // targets are often labs or old servers: [ConnInfo] holds the certificates for a
-// caller that wants to check them. One write makes one record, up to the size
+// caller that wants to check them. The standard library still refuses a few
+// unless the program that imports the engine says otherwise, with these lines in
+// its main package:
+//
+//	//go:debug x509negativeserial=1
+//	//go:debug rsa1024min=0
+//	//go:debug tlssha1=1
+//
+// One write makes one record, up to the size
 // limit of a record and except with TLS 1.0, which splits it.
 func TLSConfig(host string) *tls.Config {
 	var suites []uint16
@@ -72,7 +96,7 @@ func TLSConfig(host string) *tls.Config {
 		suites = append(suites, s.ID)
 	}
 	return &tls.Config{
-		ServerName:                  host,
+		ServerName:                  asciiHost(host),
 		NextProtos:                  []string{"http/1.1"},
 		InsecureSkipVerify:          true,
 		MinVersion:                  tls.VersionTLS10,
@@ -233,7 +257,7 @@ func (c *Conn) startResponse(size int) *ResponseStream {
 	head := make([]byte, size)
 	copy(head, c.buf)
 	method := c.requests.method()
-	resp, body := parseResponseHead(head, method, true)
+	resp, body := parseResponseHead(head, method, true, new(maxListed))
 	resp.Offset = c.consumed
 	resp.Start, resp.End = c.arrivedAt(c.consumed), c.arrivedAt(c.consumed+int64(size)-1)
 	s := &ResponseStream{Head: resp, conn: c, method: method, body: body, done: body.done, notes: resp.Notices}
@@ -449,7 +473,7 @@ func (t *requestTracker) write(p []byte) {
 			t.lost = len(t.head) > MaxHead
 			return
 		}
-		req, body := parseRequestHead(message[:size], true)
+		req, body := parseRequestHead(message[:size], true, new(maxListed))
 		if t.early > 0 {
 			t.early--
 		} else {
@@ -472,7 +496,12 @@ func (t *requestTracker) method() string {
 	if len(t.head) == 0 || t.early > 0 {
 		return ""
 	}
-	req, _ := parseRequestHead(t.head, false)
+	// The request line is enough, and the peer may ask often.
+	at := skipBlankLines(t.head, nil)
+	end, _ := lineEnd(t.head, at)
+	var req Request
+	req.Raw = t.head
+	req.parseRequestLine(req.part(at, end), nil)
 	return req.Method.String()
 }
 

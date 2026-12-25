@@ -72,6 +72,14 @@ func TestPatchErrors(t *testing.T) {
 	if _, err := req.Patch().SetBody([]byte("a")).Bytes(); !errors.Is(err, engine.ErrAmbiguousBody) {
 		t.Errorf("got %v, want ErrAmbiguousBody", err)
 	}
+	// A transfer coding without chunks: no length can stand beside it.
+	coded, _ := engine.ParseRequest([]byte("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n"))
+	if out, err := coded.Patch().SetBody([]byte("abc")).Bytes(); !errors.Is(err, engine.ErrAmbiguousBody) {
+		t.Errorf("got %q, %v, want ErrAmbiguousBody", out, err)
+	}
+	if !coded.AmbiguousFraming() {
+		t.Error("a request with a transfer coding and no chunks is not reported")
+	}
 	if _, err := req.Patch().Replace(req.Headers[0].Line, nil).Replace(req.Headers[0].Value, nil).Bytes(); err == nil {
 		t.Error("two changes overlap without an error")
 	}

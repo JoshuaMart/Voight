@@ -62,10 +62,13 @@ type Message struct {
 	// Offset is the place of the message in the bytes its connection carried in
 	// that direction.
 	Offset int64
-	// Start and End are when the first and last bytes were sent or received.
-	// They are zero for a message parsed from bytes alone.
+	// Start and End are when the first and last bytes were sent or received: for a
+	// request, the start of the write that has the first one, and the end of the
+	// write that has the last one. They are zero for a message parsed from bytes
+	// alone.
 	Start, End time.Time
-	// Headers are the header lines in their order, duplicates included.
+	// Headers are the header lines in their order, duplicates included, up to
+	// [MaxHeaders]. A [NoticeUnlisted] says when there are more.
 	Headers []Header
 	// Body is the body as on the wire: a chunked one keeps its chunk sizes and its
 	// trailers. See [Message.Content].
@@ -80,14 +83,20 @@ type Message struct {
 	Notices []Notice
 
 	lastChunk int // offset of the last chunk's size line, 0 when there is none
+	headersAt int // offset of the first header line
+	headersTo int // offset just after the last one
+	unlisted  int // headers that are not in Headers
 }
 
-// Lookup returns every header with this name, ignoring case, in their order.
+// Lookup returns every header with this name, ignoring case, in their order. It
+// also finds those that Headers does not list, up to [MaxHeaders] in all.
 func (m *Message) Lookup(name string) []Header {
 	var found []Header
-	for _, h := range m.Headers {
+	for h := range m.each {
 		if bytes.EqualFold(h.Name.Bytes, []byte(name)) {
-			found = append(found, h)
+			if found = append(found, h); len(found) == MaxHeaders {
+				break
+			}
 		}
 	}
 	return found

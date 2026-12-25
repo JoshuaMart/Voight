@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"bytes"
+	"sort"
 	"time"
 )
 
@@ -36,7 +36,8 @@ type Reading struct {
 	// Exchanges pairs the nth request with the nth response.
 	Exchanges []Exchange
 	// Unparsed is the end of the bytes sent that belongs to no request: blank
-	// lines, or what went in a tunnel without a response.
+	// lines, what went in a tunnel without a response, or what follows
+	// [MaxRequests] requests.
 	Unparsed []byte
 	// Leftover is what came after the last response expected, and LeftoverAt when
 	// it started to come.
@@ -50,20 +51,21 @@ func (t *Transcript) Read() Reading {
 	requests, rest := ParseRequests(t.Sent)
 	r.Unparsed = rest
 	for _, req := range requests {
-		req.Start, req.End = t.sentAt(int(req.Offset)), t.sentAt(int(req.Offset)+len(req.Raw)-1)
+		req.Start, req.End = t.write(int(req.Offset)).Start, t.write(int(req.Offset)+len(req.Raw)-1).End
 		r.Exchanges = append(r.Exchanges, Exchange{Request: req})
 	}
 	final, at := 0, 0
 	tunnel, doubt := false, false
+	room := maxListed
 	for read := 0; read < MaxResponses && (t.Expected < 0 || final < t.Expected); read++ {
-		if len(bytes.Trim(t.Received[at:], "\r\n")) == 0 {
+		if isBlankLines(t.Received[at:]) {
 			break
 		}
 		method := ""
 		if final < len(requests) {
 			method = requests[final].Method.String()
 		}
-		resp, _ := ParseResponse(t.Received[at:], method)
+		resp, _ := parseResponse(t.Received[at:], method, &room)
 		resp.Offset = int64(at)
 		resp.Start, resp.End = t.receivedAt(at), t.receivedAt(at+len(resp.Raw)-1)
 		if resp.Framing == FramingClose {
@@ -85,7 +87,9 @@ func (t *Transcript) Read() Reading {
 	if at < len(t.Received) {
 		r.Leftover, r.LeftoverAt = t.Received[at:], t.receivedAt(at)
 	}
-	if tunnel && len(requests) >= final {
+	// An interim response that came in the tunnel shows that it carries HTTP.
+	carriesHTTP := len(r.Exchanges) > final && len(r.Exchanges[final].Interim) > 0
+	if tunnel && len(requests) >= final && !carriesHTTP {
 		// What was sent after the last request answered went in the tunnel. Read
 		// alone, that request is not judged on the bytes that follow.
 		request := r.Exchanges[final-1].Request
@@ -94,7 +98,7 @@ func (t *Transcript) Read() Reading {
 		request.Notices = alone.Notices
 		r.Exchanges, requests, r.Unparsed = r.Exchanges[:final], requests[:final], t.Sent[end:]
 	}
-	doubt = doubt || len(requests) != final || len(r.Leftover) > 0 && !tunnel
+	doubt = doubt || len(requests) != final || !tunnel && !isBlankLines(r.Unparsed) || len(r.Leftover) > 0 && !tunnel
 	for _, req := range requests {
 		doubt = doubt || req.AmbiguousFraming()
 	}
@@ -107,30 +111,23 @@ func (t *Transcript) Read() Reading {
 	return r
 }
 
-// sentAt returns when the byte at offset was written.
-func (t *Transcript) sentAt(offset int) time.Time {
-	for _, w := range t.Writes {
-		if offset < w.Offset+w.Len {
-			return w.Start
-		}
+// write returns the write that sent the byte at offset, the zero one when it is
+// unknown.
+func (t *Transcript) write(offset int) Write {
+	i := sort.Search(len(t.Writes), func(i int) bool { return t.Writes[i].Offset+t.Writes[i].Len > offset })
+	if i == len(t.Writes) {
+		return Write{}
 	}
-	return time.Time{}
+	return t.Writes[i]
 }
 
 // receivedAt returns when the byte at offset came.
 func (t *Transcript) receivedAt(offset int) time.Time {
-	low, high := 0, len(t.Arrivals)
-	for low < high {
-		if middle := (low + high) / 2; t.Arrivals[middle].End > offset {
-			high = middle
-		} else {
-			low = middle + 1
-		}
-	}
-	if low == len(t.Arrivals) {
+	i := sort.Search(len(t.Arrivals), func(i int) bool { return t.Arrivals[i].End > offset })
+	if i == len(t.Arrivals) {
 		return time.Time{}
 	}
-	return t.Arrivals[low].At
+	return t.Arrivals[i].At
 }
 
 // An Observer follows a [Sequence] while it runs, for a caller that must not

@@ -33,7 +33,7 @@ The parser accepts anything and never fails on malformed input: it returns what 
 | --- | --- |
 | Bare LF, bare CR | A line that ends with `\n` alone |
 | Length mismatch | `Content-Length: 10` with 7 body bytes |
-| Ambiguous framing | Both `Content-Length` and `Transfer-Encoding`, or two lengths |
+| Ambiguous framing | Both `Content-Length` and `Transfer-Encoding`, two lengths, or a request whose `Transfer-Encoding` does not end with `chunked` |
 | Odd header | Space before the colon, folded line, NUL, empty name |
 | No `Host`, or several | |
 
@@ -44,6 +44,8 @@ Notices are information. They never block a send.
 | Number | One notice per kind, with the first offset and a count. A list with one entry per line would let a peer fill the memory |
 | Framing kinds | `NoticeKind.Framing` tells which ones put the end of the message in doubt. The [pairing](sequences.md#pairing) depends on it, so a new trick against `Transfer-Encoding` belongs there |
 | Line endings | A line ends at LF, with or without CR. A CR alone ends nothing and is reported |
+| Limits | A parsed header costs up to a hundred times its bytes. The headers listed are bounded per message and per connection, the requests per connection (`engine/parse.go`). A notice counts the rest, `Lookup` and the framing still read every header, and the bytes stay whole |
+| One pass | A step done for each message must not look at the rest of the stream: ten thousand small messages would make it quadratic |
 | Broken chunks | Nothing delimits what follows, so the rest of the stream is the body |
 | One scanner | `bodyScanner` reads bodies from bytes, from a connection, and in what is written. A second one would disagree on a malformed body |
 
