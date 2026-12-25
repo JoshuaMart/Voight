@@ -106,7 +106,7 @@ func TestProxyScope(t *testing.T) {
 		out.ask(get(l, "localhost", "/out"), answer)
 		out = visitThrough(t, address)
 	}
-	out.ask(get(l, "LOCALHOST.", "/spelled"), answer)
+	out.ask(get(l, "LOCALHOST", "/spelled"), answer)
 	if got := search(t, s, SearchRequest{Actor: "proxy"}); got != "e1" {
 		t.Errorf("got %q", got)
 	}

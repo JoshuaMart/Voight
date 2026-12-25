@@ -108,8 +108,9 @@ func TestRequestAndResponse(t *testing.T) {
 		equal(t, "assumed", e.Assumed, false)
 		equal(t, "outcome", c.Outcome, engine.OutcomeComplete)
 		equal(t, "read", c.Steps[1].Outcome, engine.OutcomeComplete)
-		if e.Request.Start.IsZero() || e.Response.Start.Before(e.Request.End) || e.Response.End.Before(e.Response.Start) {
-			t.Errorf("times out of order: %v %v %v", e.Request.End, e.Response.Start, e.Response.End)
+		// The end of the request is when the write returned: an answer may come before.
+		if e.Request.Start.IsZero() || e.Response.Start.Before(e.Request.Start) || e.Response.End.Before(e.Response.Start) {
+			t.Errorf("times out of order: %v %v %v", e.Request.Start, e.Response.Start, e.Response.End)
 		}
 		if secured := c.Info.TLS != nil; secured != (scheme == engine.SchemeHTTPS) {
 			t.Errorf("TLS state for %s: %v", scheme, c.Info.TLS)

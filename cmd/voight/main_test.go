@@ -16,11 +16,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/JoshuaMart/voight/internal/daemon"
 )
 
 // The test binary is voight itself when asked, so that a real process can be
@@ -67,7 +70,11 @@ func start(t *testing.T, home string, args ...string) *daemonProcess {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { d.process.Process.Kill(); d.process.Wait() })
-	waitFor(t, "the daemon", func() bool { return strings.Contains(d.log.String(), "listens on") })
+	last := "the live proxy listens on" // what a crash left comes before
+	if slices.Contains(args, daemon.NoProxy) {
+		last = "Voight listens on"
+	}
+	waitFor(t, "the daemon", func() bool { return strings.Contains(d.log.String(), last) })
 	return d
 }
 

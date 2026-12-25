@@ -619,7 +619,8 @@ It stays in the folder of Voight. Use a browser profile made for tests, and Voig
 
 Save the certificate:  voight proxy certificate voight.pem
 
-One run of Chrome, with its own profile and nothing to install:
+One run of Chrome, with its own profile and nothing to install (on macOS, chrome is
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"):
   chrome --user-data-dir=/tmp/voight-chrome --proxy-server=http://%[1]s \
     --proxy-bypass-list='<-loopback>' --ignore-certificate-errors-spki-list=%[2]s
 Firefox, in a profile for tests: Settings, Certificates, View Certificates, Authorities, Import, trust it for websites.

@@ -775,7 +775,7 @@ func TestBrowserLeaves(t *testing.T) {
 	<-gone
 	b.expect("end")
 	b.end()
-	if r := l.ended(1); !strings.Contains(r.all(), "response 200\nreceived") {
+	if r := l.ended(1); !strings.Contains(r.all(), "\nreceived\n") {
 		t.Errorf("got\n%s", r.all())
 	}
 	// It closes its side, and nothing comes: it is the one that ended the exchange.

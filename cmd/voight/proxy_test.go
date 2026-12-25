@@ -32,8 +32,7 @@ func (d *daemonProcess) proxyAddress() string {
 	d.t.Helper()
 	found := regexp.MustCompile(`live proxy listens on (\S+):`).FindStringSubmatch(d.log.String())
 	if found == nil {
-		waitFor(d.t, "the proxy", func() bool { return strings.Contains(d.log.String(), "live proxy listens on") })
-		return d.proxyAddress()
+		d.t.Fatalf("no proxy in\n%s", d.log)
 	}
 	return found[1]
 }
@@ -319,7 +318,14 @@ func killDuringTraffic(t *testing.T, home string, round int) {
 			}
 		})
 	}
-	time.Sleep(time.Duration(150+rand.IntN(400)) * time.Millisecond)
+	for _, w := range []*witness{plain, hidden} {
+		requests := 1 + rand.IntN(40)
+		waitFor(t, "the traffic", func() bool {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return len(w.received) >= requests
+		})
+	}
 	d.process.Process.Kill()
 	d.process.Wait()
 	time.Sleep(50 * time.Millisecond) // the last bytes reach the target
