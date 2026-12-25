@@ -13,6 +13,12 @@ An edit is a list of operations on a base exchange, applied in order: set, add, 
 | A JSON edit replaces the value's bytes in place | Decoding then encoding loses key order, duplicate keys, spacing, and integers above 2^53 |
 | A value is encoded for its place, with an option to send it as given | `'` or `%00` must be possible unencoded |
 | An operation that matches nothing is an error | A silent no-op makes the agent believe the target ignored its change |
+| The lengths follow the body, unless an edit names them. Those edits run last | A wrong length would hide a part of the body from the other edits |
+| A chunked body that changes becomes one chunk. A compressed one is only changed as a whole | There is no neutral way to compress again |
+
+`find` keeps a change to one text of a path, a header, or a body. For an agent it never matches inside a secret, and the error is the same whether the guess was right or not.
+
+`Edit` in `internal/edit` has every field. A replay takes edits or raw bytes, never both. It starts from the request the target had, after the rules of the proxy.
 
 ## Between methods
 
@@ -38,12 +44,16 @@ Every body is read into an ordered list of (path, value, type), then written.
 | Any body to multipart | A random boundary, absent from the body | No |
 | Body that does not parse | An error with the offset; the request is not sent | |
 
+An XML element with both a text and children keeps the text as `#text`. A name that XML does not allow has its other characters replaced by `_`, and is reported. A name that cannot be read as a path, such as `a[b`, stays a literal key.
+
 "Reported" is a list of losses in the answer, each with the field and what happened to it. Never expand an XML entity while reading: the body may be the agent's own XXE payload.
 
 ## Comparing
 
 1. Status, headers, size, time.
-2. For JSON, the paths added, removed, or changed. For HTML, the text. Otherwise lines.
+2. For JSON, the paths added, removed, or changed. For HTML, the text, or the tags when only they differ. Otherwise lines, unless nothing is common.
 3. Noise is what differs between two sends of the original. It is masked only when the second send was asked for, and the answer says what was masked. Never guess noise by name: a field called `token` can be the finding.
+
+Values are compared in clear and shown masked. Two arrays are aligned on their equal ends, so that one more item is one difference.
 
 Time is one sample. The answer shows it and draws no conclusion.
