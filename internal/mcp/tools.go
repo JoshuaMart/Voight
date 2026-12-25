@@ -92,6 +92,7 @@ var tools = []tool{
 "id":{"type":"string"},
 "with":{"type":"string"},
 "noise":{"type":"boolean","description":"send the request of id again, to leave out what changes by itself"},
+"noise_from":{"type":"string","description":"the exchange that did it already, to read on"},
 "from":{"type":"integer","description":"first difference, to read on"}}}`},
 
 	{"configure", "Show the settings, and change those given: the scope, the rate, and the rules of the proxy.", `{"type":"object","additionalProperties":false,"properties":{

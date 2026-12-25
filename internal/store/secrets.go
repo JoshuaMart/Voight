@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/JoshuaMart/voight/engine"
@@ -96,6 +97,39 @@ func (s *Store) Heads(ctx context.Context, after int64, limit int, only []int64)
 	return all, responses.Err()
 }
 
+// Sent gives to yield all that the sequences send, one connection after the other,
+// from the send that follows one on. It returns the last send. Their exchanges are
+// not there before they end, and what goes in a tunnel is in none.
+func (s *Store) Sent(ctx context.Context, after int64, yield func([]byte)) (last int64, err error) {
+	rows, err := s.reads.QueryContext(ctx, "SELECT s.id, s.connection_id, b.data FROM send s JOIN blob b ON b.id = s.blob_id WHERE s.step IS NOT NULL AND s.id > ? ORDER BY s.id", after)
+	if err != nil {
+		return after, err
+	}
+	defer rows.Close()
+	var all []byte
+	connection := int64(0)
+	last = after
+	for rows.Next() {
+		var id, on int64
+		var data []byte
+		if err := rows.Scan(&id, &on, &data); err != nil {
+			return after, err
+		}
+		if on != connection && len(all) > 0 {
+			yield(all)
+			all = nil
+		}
+		connection, last, all = on, id, append(all, data...)
+	}
+	if err := rows.Err(); err != nil {
+		return after, err
+	}
+	if len(all) > 0 {
+		yield(all)
+	}
+	return last, nil
+}
+
 func hasHead(data []byte) bool {
 	return bytes.Contains(data, []byte("\n\r\n")) || bytes.Contains(data, []byte("\n\n"))
 }
@@ -152,8 +186,10 @@ type Blanker struct {
 }
 
 // ExportBlank writes the project to a new file without its secrets. work is a
-// path for a complete copy, which is removed at the end.
-func (s *Store) ExportBlank(ctx context.Context, path, work string, b Blanker) (err error) {
+// path for a complete copy, which is removed at the end. learn reads the copy
+// first: it may have more than what the project had before the call. Then each
+// blanker goes over all of it, one after the other.
+func (s *Store) ExportBlank(ctx context.Context, path, work string, learn func(*Store) error, blankers ...Blanker) (err error) {
 	if _, err := os.Lstat(path); err == nil {
 		return os.ErrExist
 	}
@@ -171,13 +207,18 @@ func (s *Store) ExportBlank(ctx context.Context, path, work string, b Blanker) (
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if err := learn(&Store{path: work, reads: db}); err != nil {
+		return err
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := b.apply(ctx, tx); err != nil {
-		return err
+	for _, b := range blankers {
+		if err := b.apply(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -192,7 +233,6 @@ func (s *Store) ExportBlank(ctx context.Context, path, work string, b Blanker) (
 var blanked = []struct{ table, key, column, cut string }{
 	{"blob", "id", "data", "size > length(data)"},
 	{"response", "id", "head", "NOT complete AND blob_id IS NULL"},
-	{"journal", "id", "data", "size > length(data)"},
 	{"exchange", "id", "method", "0"},
 	{"exchange", "id", "path", "0"},
 	{"exchange", "id", "type", "0"},
@@ -210,6 +250,10 @@ var blanked = []struct{ table, key, column, cut string }{
 }
 
 func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {
+	// First: a piece blanked alone would no longer match with the next one.
+	if err := b.sends(ctx, tx); err != nil {
+		return err
+	}
 	for _, c := range blanked {
 		for last := int64(0); ; {
 			var data []byte
@@ -230,7 +274,7 @@ func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {
 			if c.table == "blob" {
 				set = "hash = NULL, " + set // that of bytes that are no longer there
 			}
-			if c.table == "blob" || c.column == "head" || c.table == "journal" {
+			if c.table == "blob" || c.column == "head" {
 				value = clean
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE "+c.table+" SET "+set+" WHERE "+c.key+" = ?", value, last); err != nil {
@@ -238,7 +282,7 @@ func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 	}
-	for _, rest := range []func(context.Context, *sql.Tx) error{b.tags, b.steps, b.sends, b.responses, b.messages} {
+	for _, rest := range []func(context.Context, *sql.Tx) error{b.tags, b.steps, b.responses, b.messages, b.arriving} {
 		if err := rest(ctx, tx); err != nil {
 			return err
 		}
@@ -339,11 +383,12 @@ func (b Blanker) responses(ctx context.Context, tx *sql.Tx) error {
 	}
 }
 
-// messages does the same for those in one piece: what was sent, and what the
-// browser had.
+// messages does the same for those in one piece: what was sent, what the browser
+// had, and what came after the last response.
 func (b Blanker) messages(ctx context.Context, tx *sql.Tx) error {
 	blobs, err := column[int64](tx, `SELECT blob_id FROM send UNION SELECT template_id FROM send WHERE template_id IS NOT NULL
-		UNION SELECT blob_id FROM request WHERE blob_id IS NOT NULL UNION SELECT changed_id FROM response WHERE changed_id IS NOT NULL`)
+		UNION SELECT blob_id FROM request WHERE blob_id IS NOT NULL UNION SELECT changed_id FROM response WHERE changed_id IS NOT NULL
+		UNION SELECT leftover_id FROM connection WHERE leftover_id IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -353,26 +398,77 @@ func (b Blanker) messages(ctx context.Context, tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, "SELECT data, size > length(data) FROM blob WHERE id = ?", blob).Scan(&data, &cut); err != nil {
 			return err
 		}
-		changed := false
-		blank := func(m *engine.Message, response bool, offset int) {
-			body := m.Body
-			if len(body.Bytes) > 0 && !b.Clean(m.Raw[:body.Offset], body.Bytes, response, "", cut) {
-				copy(data[offset+body.Offset:], bytes.Repeat([]byte("*"), len(body.Bytes)))
-				changed = true
-			}
-		}
-		if bytes.HasPrefix(data, []byte("HTTP/")) {
-			resp, _ := engine.ParseResponse(data, "")
-			blank(&resp.Message, true, 0)
-		} else {
-			requests, _ := engine.ParseRequests(bytes.Clone(data))
-			for _, r := range requests {
-				blank(&r.Message, false, int(r.Offset))
-			}
-		}
-		if changed {
-			if _, err := tx.ExecContext(ctx, "UPDATE blob SET hash = NULL, data = ? WHERE id = ?", data, blob); err != nil {
+		if clean := b.inside(data, cut); !bytes.Equal(clean, data) {
+			if _, err := tx.ExecContext(ctx, "UPDATE blob SET hash = NULL, data = ? WHERE id = ?", clean, blob); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+// inside takes out the bodies that hide a secret, from requests or responses that
+// follow one another.
+func (b Blanker) inside(data []byte, cut bool) []byte {
+	out := bytes.Clone(data)
+	blank := func(m *engine.Message, response, last bool, offset int) {
+		cut := cut && last || !m.Complete
+		at := offset + m.Body.Offset
+		body := out[at : at+len(m.Body.Bytes)]
+		if len(body) == 0 {
+			copy(out[offset:], b.Blank(m.Raw, cut))
+			return
+		}
+		copy(body, b.Blank(body, cut))
+		if !b.Clean(m.Raw[:m.Body.Offset], body, response, "", cut) {
+			copy(body, bytes.Repeat([]byte("*"), len(body)))
+		}
+	}
+	if !bytes.HasPrefix(data, []byte("HTTP/")) {
+		requests, rest := engine.ParseRequests(data)
+		for i, r := range requests {
+			blank(&r.Message, false, i == len(requests)-1 && len(rest) == 0, int(r.Offset))
+		}
+		return out
+	}
+	for rest := data; bytes.HasPrefix(rest, []byte("HTTP/")); {
+		offset := len(data) - len(rest)
+		resp, after := engine.ParseResponse(rest, "")
+		blank(&resp.Message, true, len(after) == 0, offset)
+		if len(after) >= len(rest) {
+			break
+		}
+		rest = after
+	}
+	return out
+}
+
+// arriving looks at the messages that are still in the journal. The network cut
+// their pieces anywhere, and their end is to come.
+func (b Blanker) arriving(ctx context.Context, tx *sql.Tx) error {
+	for _, direction := range []string{"0", "1"} {
+		connections, err := column[int64](tx, "SELECT DISTINCT connection_id FROM journal WHERE data IS NOT NULL AND outgoing = "+direction)
+		if err != nil {
+			return err
+		}
+		for _, connection := range connections {
+			const from = " FROM journal WHERE data IS NOT NULL AND connection_id = ? AND outgoing = ? ORDER BY id"
+			rows, err := column[int64](tx, "SELECT id"+from, connection, direction)
+			if err != nil {
+				return err
+			}
+			pieces, err := column[[]byte](tx, "SELECT data"+from, connection, direction)
+			if err != nil {
+				return err
+			}
+			clean := b.inside(b.Blank(slices.Concat(pieces...), true), true)
+			for i, piece := range pieces {
+				if !bytes.Equal(clean[:len(piece)], piece) {
+					if _, err := tx.ExecContext(ctx, "UPDATE journal SET data = ? WHERE id = ?", clean[:len(piece)], rows[i]); err != nil {
+						return err
+					}
+				}
+				clean = clean[len(piece):]
 			}
 		}
 	}

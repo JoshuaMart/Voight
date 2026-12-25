@@ -15,10 +15,27 @@ import (
 	"github.com/JoshuaMart/voight/internal/store"
 )
 
+// given tells the names of secrets, and the labels, that the caller wrote from the
+// text that a recorded request already had: that one was sent once as it is. A nil
+// one takes them all.
+type given func(name []byte) bool
+
+// givenIn returns those that edits add to a recorded request.
+func givenIn(recorded []byte, edits []edit.Edit) given {
+	var written []byte
+	for _, e := range edits {
+		text, _ := e.Text()
+		for _, part := range [][]byte{[]byte(e.Name), []byte(e.Find), e.Value, text} {
+			written = append(append(written, part...), '\n')
+		}
+	}
+	return func(name []byte) bool { return !bytes.Contains(recorded, name) || bytes.Contains(written, name) }
+}
+
 // fill puts the values of secrets in place of their names, such as
 // {{e412.cookie}}, in the sends of a sequence about to run. templates are the
 // bytes that were given. Anything else between braces goes as it is.
-func (p *reader) fill(ctx context.Context, sequence *engine.Sequence) (templates map[[2]int][]byte, err error) {
+func (p *reader) fill(ctx context.Context, sequence *engine.Sequence, from given) (templates map[[2]int][]byte, err error) {
 	connections := slices.Clone(sequence.Connections)
 	for i, c := range connections {
 		steps := slices.Clone(c.Steps)
@@ -27,7 +44,7 @@ func (p *reader) fill(ctx context.Context, sequence *engine.Sequence) (templates
 			if !ok {
 				continue
 			}
-			data, moved, err := p.fillText(ctx, sequence.Target.Host, send.Data)
+			data, moved, err := p.fillText(ctx, sequence.Target.Host, send.Data, from)
 			if err != nil {
 				return nil, err
 			}
@@ -70,8 +87,14 @@ func (r replaced) offset(at int) (int, error) {
 	return moved, nil
 }
 
-func (p *reader) fillText(ctx context.Context, host string, text []byte) (out []byte, moved replaced, err error) {
-	if label := mask.Label.Find(text); p.secrets != nil && label != nil {
+func (p *reader) fillText(ctx context.Context, host string, text []byte, from given) (out []byte, moved replaced, err error) {
+	for _, label := range mask.Label.FindAll(text, -1) {
+		if p.secrets == nil {
+			break
+		}
+		if from != nil && !from(label) {
+			continue
+		}
 		return nil, nil, invalid("not sent: %s stands for a value that you cannot read. To send that value, name the exchange that has it: {{e412.cookie.session}}, {{e412.set-cookie.session}} or {{e412.authorization}}. Add literal to send the label itself", label)
 	}
 	at := 0
@@ -81,6 +104,9 @@ func (p *reader) fillText(ctx context.Context, host string, text []byte) (out []
 				return ""
 			}
 			return string(text[place[i]:place[i+1]])
+		}
+		if from != nil && !from(text[place[0]:place[1]]) {
+			continue
 		}
 		value, err := p.secret(ctx, host, part(2), part(4), part(6))
 		if err != nil {
@@ -169,10 +195,10 @@ func (p *reader) secret(ctx context.Context, host, owner, kind, name string) ([]
 
 // fit makes the lengths of a request count the values of the secrets named in its
 // body, and not their names. A length that was wrong stays so.
-func (p *reader) fit(ctx context.Context, host string, request []byte) ([]byte, error) {
+func (p *reader) fit(ctx context.Context, host string, request []byte, from given) ([]byte, error) {
 	parsed, rest := engine.ParseRequest(request)
 	content := parsed.Content()
-	filled, moved, err := p.fillText(ctx, host, content)
+	filled, moved, err := p.fillText(ctx, host, content, from)
 	if err != nil || moved == nil || len(rest) > 0 || parsed.AmbiguousFraming() || !parsed.Complete {
 		return request, err
 	}

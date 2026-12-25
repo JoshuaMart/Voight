@@ -7,6 +7,7 @@ package mask
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"math/bits"
 	"math/rand/v2"
@@ -565,7 +566,8 @@ func (t *Text) Offset(real int) int {
 
 // Hides reports whether a part of the real text has a byte that is hidden.
 func (t *Text) Hides(start, end int) bool {
-	return slices.ContainsFunc(t.spans, func(h hidden) bool { return start < h.end && end > h.start })
+	at, _ := slices.BinarySearchFunc(t.spans, start, func(h hidden, start int) int { return cmp.Compare(h.end, start+1) })
+	return at < len(t.spans) && start < end && t.spans[at].start < end
 }
 
 // Changed reports whether something is hidden.

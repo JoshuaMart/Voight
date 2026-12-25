@@ -21,6 +21,7 @@ CSRF tokens are bound to a session: a replay as another account may fail for tha
 | Lengths | A raw request is not adjusted, so the agent's `Content-Length` counts the placeholder. The answer gives the real length and the notice. In a request that Voight writes or edits, the length counts the value |
 | Record | The store holds the bytes sent. The template is kept beside them, for a replay with another identity |
 | Unknown name | An error, nothing sent. Any other `{{...}}` leaves as it is, which template injection tests need, and the option `literal` sends all of them so |
+| Replay | The recorded bytes were sent once as they are, names and labels included. Only what the edits or the raw bytes give is replaced |
 | Host | The placeholder's identity must be valid for the connection's host, or an agent could send a secret elsewhere |
 | Split | An offset of a `split` is one of the template, and follows the value. One inside a placeholder is an error |
 
@@ -51,7 +52,7 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 
 ### In the code
 
-`internal/mask` holds the index: hashes of the values, in memory only. Before each answer to an agent, `readFor` teaches it what was recorded since the last one. This costs about a second for the first answer on 100,000 exchanges, then nothing that shows.
+`internal/mask` holds the index: hashes of the values, in memory only. Before each answer to an agent, `readFor` teaches it what was recorded since the last one: the heads of the exchanges, and what the sequences send, whose exchanges are only there at the end. This costs about a second for the first answer on 100,000 exchanges, then nothing that shows.
 
 | Rule | Why |
 | --- | --- |
@@ -70,6 +71,8 @@ An agent may export, and gets a file without the secrets.
 | HAR | Labels in place of the secrets |
 | Project | Asterisks, as many as the bytes they replace: offsets and lengths stay true. A compressed body that has a secret is emptied, and reads as not kept |
 | Raw bytes | The bytes of the wire with labels, or the decoded body when chunks or compression hide the secret. A note says so |
+
+The project is blanked in two passes over the copy, not over the project, which goes on meanwhile. The first learns from every body, as reading it would. The second blanks. What was cut in pieces, by the sends of a sequence or by the network, is joined first: a piece blanked alone would hide the match.
 
 ### What it does not stop
 

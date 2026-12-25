@@ -45,6 +45,11 @@ func encodePath(text []byte) []byte {
 	return percent(text, func(c byte) bool { return c > ' ' && c < 0x7f && c != '#' })
 }
 
+// encodeEnds only encodes what would end the URL or the line.
+func encodeEnds(text []byte) []byte {
+	return percent(text, func(c byte) bool { return c > ' ' && c != 0x7f && c != '#' })
+}
+
 // encodeCookie only encodes what would end the cookie or the line.
 func encodeCookie(text []byte) []byte {
 	return percent(text, func(c byte) bool { return c >= ' ' && c != 0x7f && c != ';' })

@@ -32,6 +32,7 @@ type secrets struct {
 	last    int64   // the last exchange seen
 	open    []int64 // those seen before their end
 	setting int64
+	sent    int64 // the last send seen
 }
 
 const (
@@ -105,9 +106,17 @@ func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
 		}
 		if len(all) < headsPage {
 			s.open = open
-			return nil
+			break
 		}
 	}
+	s.sent, err = from.Sent(ctx, s.sent, func(data []byte) {
+		requests, rest := engine.ParseRequests(data)
+		for _, r := range requests {
+			s.index.Head(r.Raw[:r.Body.Offset])
+		}
+		s.index.Content(rest)
+	})
+	return err
 }
 
 // headOf cuts the body that follows a head. One without an end is all head.
@@ -338,22 +347,41 @@ func rewriteFields(of reflect.Value, v *reader) {
 	}
 }
 
-// blanker takes the secrets out of a copy of the project.
-func (v *reader) blanker() store.Blanker {
-	return store.Blanker{
+// exportBlank writes a copy of the project without its secrets. Those that only a
+// page shows are learned from the copy first, as reading the page would.
+func (v *reader) exportBlank(ctx context.Context, path, work string) error {
+	content := func(head, body []byte, response bool, method string) ([]byte, string) {
+		raw := append(bytes.Clone(head), body...)
+		var m message
+		if response {
+			parsed, _ := engine.ParseResponse(raw, method)
+			m = message{Message: parsed.Message}
+		} else {
+			parsed, _ := engine.ParseRequest(raw)
+			m = message{Message: parsed.Message}
+		}
+		content, _, problem := m.content()
+		return content, problem
+	}
+	learn := store.Blanker{
+		Blank: func(data []byte, _ bool) []byte {
+			v.secrets.Content(data)
+			return data
+		},
+		Clean: func(head, body []byte, response bool, method string, _ bool) bool {
+			content, _ := content(head, body, response, method)
+			v.secrets.Content(content)
+			return true
+		},
+	}
+	blank := store.Blanker{
 		Blank: v.secrets.Blank,
 		Clean: func(head, body []byte, response bool, method string, cut bool) bool {
-			raw := append(bytes.Clone(head), body...)
-			var m message
-			if response {
-				parsed, _ := engine.ParseResponse(raw, method)
-				m = message{Message: parsed.Message}
-			} else {
-				parsed, _ := engine.ParseRequest(raw)
-				m = message{Message: parsed.Message}
-			}
-			content, _, problem := m.content()
+			content, problem := content(head, body, response, method)
 			return !v.secrets.Mask(content, cut || problem != "").Changed()
 		},
 	}
+	return v.store.ExportBlank(ctx, path, work, func(copied *store.Store) error {
+		return (&secrets{index: v.secrets}).refresh(ctx, copied)
+	}, learn, blank)
 }

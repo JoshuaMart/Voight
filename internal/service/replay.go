@@ -50,6 +50,8 @@ type CompareRequest struct {
 	// Noise sends the request of the first one again, and leaves out what changes
 	// by itself.
 	Noise bool `json:"noise,omitzero"`
+	// NoiseFrom is an exchange that did so already: nothing is sent.
+	NoiseFrom string `json:"noise_from,omitzero"`
 	// From is the first difference to show, to read on.
 	From int `json:"from,omitzero"`
 }
@@ -117,11 +119,12 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 	}
 	var request []byte
 	answer = &Replay{}
+	how := plan{base: id, literal: r.Literal}
 	if r.Raw != nil {
 		if request, err = r.Raw.Data(); err != nil {
 			return nil, invalid("raw: %s", err)
 		}
-	} else if request, answer.Lost, err = v.edited(ctx, id, target.Host, r); err != nil {
+	} else if request, answer.Lost, how.given, err = v.edited(ctx, id, target.Host, r); err != nil {
 		return nil, err
 	}
 	if v.secrets != nil && scope.Host(target.Host) != base.Host {
@@ -137,7 +140,7 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		}
 	}
 	timeout, steps := readOnce(request, r.Responses, r.TimeoutMS)
-	answer.Sequence, err = s.play(ctx, caller, v, actor, plan{base: id, literal: r.Literal}, engine.Sequence{
+	answer.Sequence, err = s.play(ctx, caller, v, actor, how, engine.Sequence{
 		Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Steps: steps}},
 	})
 	if err != nil {
@@ -157,19 +160,21 @@ func readOnce(data []byte, responses int, timeoutMS int64) (time.Duration, []eng
 	return timeout + sendMargin, []engine.Step{engine.Send{Data: data}, engine.Read{Responses: max(responses, 1), Timeout: timeout}}
 }
 
-// edited returns the request of an exchange after the edits.
-func (v *reader) edited(ctx context.Context, id int64, host string, r ReplayRequest) ([]byte, []edit.Loss, error) {
+// edited returns the request of an exchange after the edits, and which names of
+// secrets are theirs.
+func (v *reader) edited(ctx context.Context, id int64, host string, r ReplayRequest) ([]byte, []edit.Loss, given, error) {
 	stored, err := v.store.Request(ctx, id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, nil, invalid("%s has no request to replay", r.ID)
+		return nil, nil, nil, invalid("%s has no request to replay", r.ID)
 	case err != nil:
-		return nil, nil, wrap(err, r.ID)
+		return nil, nil, nil, wrap(err, r.ID)
 	case stored.Size > int64(len(stored.Bytes)):
-		return nil, nil, invalid("not sent: only the first %d of the %d bytes of the request were kept: send raw bytes", len(stored.Bytes), stored.Size)
+		return nil, nil, nil, invalid("not sent: only the first %d of the %d bytes of the request were kept: send raw bytes", len(stored.Bytes), stored.Size)
 	}
+	from := givenIn(stored.Bytes, r.Edits)
 	if len(r.Edits) == 0 {
-		return stored.Bytes, nil, nil
+		return stored.Bytes, nil, from, nil
 	}
 	var hide edit.Hider
 	if v.secrets != nil {
@@ -177,21 +182,21 @@ func (v *reader) edited(ctx context.Context, id int64, host string, r ReplayRequ
 	}
 	request, lost, err := edit.Apply(stored.Bytes, r.Edits, hide)
 	if err != nil {
-		return nil, nil, invalid("not sent: %s", err)
+		return nil, nil, nil, invalid("not sent: %s", err)
 	}
 	framed := slices.ContainsFunc(r.Edits, func(e edit.Edit) bool {
 		return e.Part == "header" && (strings.EqualFold(e.Name, "Content-Length") || strings.EqualFold(e.Name, "Transfer-Encoding"))
 	})
 	if !r.Literal && !framed {
-		request, err = v.fit(ctx, host, request)
+		request, err = v.fit(ctx, host, request, from)
 	}
-	return request, lost, err
+	return request, lost, from, err
 }
 
 // again sends the request of an exchange a second time and returns the identifier
 // of the new one.
 func (s *Service) again(ctx, caller context.Context, v *reader, actor string, base store.Exchange) (string, error) {
-	request, _, err := v.edited(ctx, base.ID, base.Host, ReplayRequest{ID: exchangeID(base.ID)})
+	request, _, _, err := v.edited(ctx, base.ID, base.Host, ReplayRequest{ID: exchangeID(base.ID)})
 	if err != nil {
 		return "", err
 	}
@@ -253,6 +258,14 @@ func (s *Service) Compare(ctx context.Context, actor string, r CompareRequest) (
 	if r.From < 0 {
 		return nil, invalid("the first difference to show is 0 or after")
 	}
+	if r.NoiseFrom != "" {
+		if r.Noise {
+			return nil, invalid("noise sends the request again, and noise_from names an exchange that did: give one")
+		}
+		if _, err := parseExchangeID(r.NoiseFrom); err != nil {
+			return nil, err
+		}
+	}
 	caller := ctx
 	ctx, v, release, err := s.useFor(ctx, actor)
 	if err != nil {
@@ -267,7 +280,7 @@ func (s *Service) Compare(ctx context.Context, actor string, r CompareRequest) (
 	if err != nil {
 		return nil, wrap(err, r.ID)
 	}
-	noise := ""
+	noise := r.NoiseFrom
 	if r.Noise {
 		if noise, err = s.again(ctx, caller, v, actor, base); err != nil {
 			return nil, err
@@ -308,7 +321,18 @@ func (v *reader) answered(ctx context.Context, id int64) (*answered, error) {
 }
 
 func (a *answered) body() compare.Body {
-	return compare.Body{Content: a.content, Type: a.exchange.Type}
+	return compare.Body{Content: a.content, Type: a.exchange.Type, Cut: a.problem != "" || !a.message.Complete}
+}
+
+// compared is a body as the reader sees it.
+func (v *reader) compared(b compare.Body) compare.View {
+	whole := v.masked(b.Content, b.Cut)
+	return compare.View{
+		Text: func(start, end int) []byte {
+			return v.secrets.Mask(b.Content[start:end], b.Cut && end == len(b.Content)).Bytes
+		},
+		Hides: whole.Hides,
+	}
 }
 
 // compare returns nil when a response is missing. offset is where the second body
@@ -322,9 +346,8 @@ func (v *reader) compare(ctx context.Context, first, second int64, noise string,
 	if err != nil || a == nil || b == nil {
 		return nil, 0, err
 	}
-	hide := func(value []byte) []byte { return v.text(value, false) }
 	headers := v.headers(a.message, b.message)
-	bodies := compare.Bodies(a.body(), b.body(), hide)
+	bodies := compare.Bodies(a.body(), b.body(), v.compared)
 	c = &Comparison{Before: a.exchange, After: b.exchange, How: bodies.How, SameBody: bodies.Offset < 0, From: from, NoiseFrom: noise}
 	if noise != "" {
 		id, err := parseExchangeID(noise)
@@ -340,13 +363,13 @@ func (v *reader) compare(ctx context.Context, first, second int64, noise string,
 		} else {
 			changing := v.headers(a.message, again.message)
 			headers = slices.DeleteFunc(headers, func(d compare.Difference) bool {
-				same := slices.ContainsFunc(changing, func(n compare.Difference) bool { return n.Where == d.Where })
+				same := slices.ContainsFunc(changing, func(n compare.Difference) bool { return n.Where == d.Where && n.Like(d) })
 				if same {
 					c.Noise = append(c.Noise, "header "+d.Where)
 				}
 				return same
 			})
-			other := compare.Bodies(a.body(), again.body(), hide)
+			other := compare.Bodies(a.body(), again.body(), v.compared)
 			if other.Offset >= 0 && bodies.Offset >= 0 && other.How != bodies.How {
 				c.NoNoise = "the body of the second send is not of the same kind: nothing says what changes by itself in it"
 			}
@@ -377,7 +400,7 @@ func (v *reader) compare(ctx context.Context, first, second int64, noise string,
 		}
 	}
 	if bodies.Offset > 0 {
-		offset = v.masked(b.content, false).Offset(min(bodies.Offset, len(b.content)))
+		offset = v.masked(b.content, b.body().Cut).Offset(min(bodies.Offset, len(b.content)))
 	}
 	return c, offset, nil
 }

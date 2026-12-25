@@ -1,10 +1,12 @@
 package text
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/JoshuaMart/voight/internal/compare"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 )
@@ -44,6 +46,18 @@ func TestTargetDataIsMarked(t *testing.T) {
 	}
 	if !strings.Contains(first, "cut: 56 bytes left, read on with: read e1 --body --from 44") {
 		t.Errorf("got\n%s", first)
+	}
+}
+
+// Reading on gives the rest of the same list: the second send is not made again.
+func TestCompareReadsOn(t *testing.T) {
+	after := "x"
+	body := slices.Repeat([]compare.Difference{{Where: "a", After: &after}}, 20)
+	c := &service.Comparison{Before: service.Exchange{ID: "e1"}, After: service.Exchange{ID: "e2"}, How: "json", Count: 60, From: 30, Body: body, NoiseFrom: "e3"}
+	for want, from := range map[string]string{"compare e1 e2 --noise-from e3 --from 50\n": "e3", "compare e1 e2 --from 50\n": ""} {
+		if c.NoiseFrom = from; !strings.Contains(Comparison(c), "read on with: "+want) {
+			t.Errorf("got %s", Comparison(c))
+		}
 	}
 }
 

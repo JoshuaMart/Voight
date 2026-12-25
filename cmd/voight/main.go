@@ -450,6 +450,7 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 func (c *cli) compare(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	var r service.CompareRequest
 	flags.BoolVar(&r.Noise, "noise", false, "send the request of the first one again, and leave out what changes by itself")
+	flags.StringVar(&r.NoiseFrom, "noise-from", "", "leave out what changes by itself, as this `exchange` shows: the request of the first one sent again")
 	flags.IntVar(&r.From, "from", 0, "first `difference` to show, to read on")
 	asJSON := jsonFlag(flags)
 	others, err := parse(flags, args, 2, 2)

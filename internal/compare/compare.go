@@ -6,6 +6,7 @@ package compare
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -33,8 +34,10 @@ type Difference struct {
 	Before *string `json:"before,omitzero"`
 	After  *string `json:"after,omitzero"`
 
-	path       []jsonpath.Step
-	start, end int // lines of the first body
+	path []jsonpath.Step
+	// The lines, and where they start in the first body.
+	start       int
+	first, then []string
 }
 
 // A Result is all that differs.
@@ -49,11 +52,21 @@ type Result struct {
 type Body struct {
 	Content []byte
 	Type    string
+	// Cut is true when its end is missing.
+	Cut bool
 }
 
-// Mask hides what the reader may not see of a value. It works on whole values,
-// before they are cut.
-type Mask func(value []byte) []byte
+// A Mask gives what the reader may see of a body.
+type Mask func(Body) View
+
+// A View is a body as the reader sees it. What is hidden is found in the whole
+// body: a part alone does not tell that it is a piece of a secret.
+type View struct {
+	// Text returns a part, without what is hidden.
+	Text func(start, end int) []byte
+	// Hides reports whether a part has something hidden.
+	Hides func(start, end int) bool
+}
 
 // Bodies compares two bodies.
 func Bodies(a, b Body, mask Mask) Result {
@@ -64,7 +77,7 @@ func Bodies(a, b Body, mask Mask) Result {
 		return r
 	case jsonpath.Check(a.Content) == nil && jsonpath.Check(b.Content) == nil:
 		r.How = ByPath
-		c := comparison{a: a.Content, b: b.Content, mask: mask}
+		c := comparison{a: a.Content, b: b.Content, before: mask(a), after: mask(b)}
 		first, _ := jsonpath.Find(a.Content, nil)
 		second, _ := jsonpath.Find(b.Content, nil)
 		c.values(nil, first[0], second[0], 0)
@@ -74,7 +87,7 @@ func Bodies(a, b Body, mask Mask) Result {
 		r.How = ByByte
 		return r
 	}
-	first, second := mask(a.Content), mask(b.Content)
+	first, second := mask(a).Text(0, len(a.Content)), mask(b).Text(0, len(b.Content))
 	if strings.Contains(a.Type, "html") && strings.Contains(b.Type, "html") {
 		r.How = ByText
 		if r.Differences = byLine(Text(first), Text(second)); len(r.Differences) > 0 {
@@ -97,7 +110,7 @@ const fewLines = 6
 
 // whole reports whether all the lines were replaced.
 func (d *Difference) whole(lines int) bool {
-	return d.start == 0 && d.end == lines && d.Before != nil && d.After != nil
+	return d.start == 0 && len(d.first) == lines && d.Before != nil && d.After != nil
 }
 
 func isBinary(data []byte) bool { return bytes.IndexByte(data[:min(len(data), 4096)], 0) >= 0 }
@@ -115,7 +128,8 @@ func firstDifference(a, b []byte) int {
 }
 
 // Without takes out what also differs between two sends of the original, and
-// says where that was.
+// says where that was. What is around it stays: a document that went away is not
+// the time that it had.
 func (r Result) Without(noise Result) (Result, []string) {
 	if r.How != noise.How {
 		return r, nil
@@ -123,18 +137,14 @@ func (r Result) Without(noise Result) (Result, []string) {
 	var kept []Difference
 	var masked []string
 	for _, d := range r.Differences {
-		same := false
-		for _, n := range noise.Differences {
-			if r.How == ByPath {
-				same = under(d.path, n.path) || under(n.path, d.path)
-			} else {
-				same = d.start <= n.end && n.start <= d.end
-			}
-			if same {
-				break
-			}
+		if r.How != ByPath {
+			rest, left := d.withoutLines(noise.Differences)
+			kept, masked = append(kept, rest...), append(masked, left...)
+			continue
 		}
-		if same {
+		if slices.ContainsFunc(noise.Differences, func(n Difference) bool {
+			return len(d.path) > len(n.path) && under(d.path, n.path) || len(d.path) == len(n.path) && under(d.path, n.path) && d.Like(n)
+		}) {
 			masked = append(masked, d.Where)
 		} else {
 			kept = append(kept, d)
@@ -142,6 +152,49 @@ func (r Result) Without(noise Result) (Result, []string) {
 	}
 	r.Differences = kept
 	return r, masked
+}
+
+// Like reports whether both say that something changed, was added or was removed.
+// A value that changes each time does not explain that it is gone.
+func (d Difference) Like(other Difference) bool {
+	return (d.Before == nil) == (other.Before == nil) && (d.After == nil) == (other.After == nil)
+}
+
+// even is true for lines replaced by as many others: each one has its own.
+func (d *Difference) even() bool { return len(d.first) == len(d.then) }
+
+// withoutLines returns what is left of a difference between lines, and where the
+// rest was.
+func (d Difference) withoutLines(noise []Difference) (kept []Difference, masked []string) {
+	end := d.start + len(d.first)
+	if !d.even() {
+		// Nothing tells which lines are new, unless their number changes by itself.
+		if slices.ContainsFunc(noise, func(n Difference) bool {
+			return !n.even() && n.start <= d.start && end <= n.start+len(n.first) && (n.After != nil || d.After == nil)
+		}) {
+			return nil, []string{d.Where}
+		}
+		return []Difference{d}, nil
+	}
+	changes := func(line int) bool {
+		return slices.ContainsFunc(noise, func(n Difference) bool {
+			return n.start <= line && line < n.start+len(n.first) && n.After != nil
+		})
+	}
+	for from := d.start; from < end; {
+		to, noisy := from+1, changes(from)
+		for to < end && changes(to) == noisy {
+			to++
+		}
+		part := lines(from, d.first[from-d.start:to-d.start], d.then[from-d.start:to-d.start])
+		if noisy {
+			masked = append(masked, part.Where)
+		} else {
+			kept = append(kept, part)
+		}
+		from = to
+	}
+	return kept, masked
 }
 
 func under(path, parent []jsonpath.Step) bool {
@@ -157,9 +210,9 @@ func under(path, parent []jsonpath.Step) bool {
 }
 
 type comparison struct {
-	a, b []byte
-	mask Mask
-	all  []Difference
+	a, b          []byte
+	before, after View
+	all           []Difference
 }
 
 // maxDepth is where a value is compared as a whole.
@@ -170,15 +223,20 @@ func (c *comparison) values(path []jsonpath.Step, a, b jsonpath.Place, depth int
 	if bytes.Equal(first, second) {
 		return
 	}
-	if kind := first[0]; kind != second[0] || kind != '{' && kind != '[' || depth == maxDepth {
+	var one, two []jsonpath.Child
+	leaf := first[0] != second[0] || first[0] != '{' && first[0] != '[' || depth == maxDepth
+	if !leaf {
+		one, _ = jsonpath.Children(c.a, a)
+		two, _ = jsonpath.Children(c.b, b)
+		leaf = across(c.before, a, one) || across(c.after, b, two)
+	}
+	if leaf {
 		if !sameValue(first, second) {
-			before, after := around(string(c.mask(first)), string(c.mask(second)))
+			before, after := around(string(c.before.Text(a.Start, a.End)), string(c.after.Text(b.Start, b.End)))
 			c.add(path, &before, &after)
 		}
 		return
 	}
-	one, _ := jsonpath.Children(c.a, a)
-	two, _ := jsonpath.Children(c.b, b)
 	if first[0] == '[' {
 		c.items(path, one, two, depth)
 		return
@@ -195,14 +253,27 @@ func (c *comparison) values(path []jsonpath.Step, a, b jsonpath.Place, depth int
 			c.values(at, m.Place, others[0].Place, depth+1)
 			continue
 		}
-		c.one(at, c.a, m.Place, false)
+		c.one(at, c.before, m.Place, false)
 	}
 	for _, m := range two {
 		if others := left[m.Name]; len(others) > 0 && others[0].Start <= m.Start {
 			left[m.Name] = others[1:]
-			c.one(append(path[:len(path):len(path)], jsonpath.Step{Name: m.Name, Index: -1}), c.b, m.Place, true)
+			c.one(append(path[:len(path):len(path)], jsonpath.Step{Name: m.Name, Index: -1}), c.after, m.Place, true)
 		}
 	}
+}
+
+// across reports whether something hidden goes over the edge of a member: the
+// value that has them is then shown as a whole.
+func across(v View, p jsonpath.Place, children []jsonpath.Child) bool {
+	at := p.Start
+	for _, c := range children {
+		if v.Hides(at, c.Start) {
+			return true
+		}
+		at = c.End
+	}
+	return v.Hides(at, p.End)
 }
 
 // items compares two arrays. Those equal at both ends are set aside, so that one
@@ -224,15 +295,15 @@ func (c *comparison) items(path []jsonpath.Step, one, two []jsonpath.Child, dept
 		case i < len(one)-end && i < len(two)-end:
 			c.values(at, one[i].Place, two[i].Place, depth+1)
 		case i < len(one)-end:
-			c.one(at, c.a, one[i].Place, false)
+			c.one(at, c.before, one[i].Place, false)
 		default:
-			c.one(at, c.b, two[i].Place, true)
+			c.one(at, c.after, two[i].Place, true)
 		}
 	}
 }
 
-func (c *comparison) one(path []jsonpath.Step, document []byte, p jsonpath.Place, added bool) {
-	value := cut(string(c.mask(document[p.Start:p.End])), 0)
+func (c *comparison) one(path []jsonpath.Step, of View, p jsonpath.Place, added bool) {
+	value := cut(string(of.Text(p.Start, p.End)), 0)
 	if added {
 		c.add(path, nil, &value)
 	} else {
@@ -304,27 +375,32 @@ func byLine(a, b []string) []Difference {
 	}
 	var all []Difference
 	for _, h := range hunks(a[start:len(a)-end], b[start:len(b)-end]) {
-		d := Difference{start: start + h.a0, end: start + h.a1}
-		d.Where = fmt.Sprintf("line %d", d.start+1)
-		if h.a1-h.a0 > 1 {
-			d.Where = fmt.Sprintf("lines %d to %d", d.start+1, d.end)
-		}
-		before, after := strings.Join(a[start+h.a0:start+h.a1], "\n"), strings.Join(b[start+h.b0:start+h.b1], "\n")
-		switch {
-		case h.a0 == h.a1:
-			after = cut(after, 0)
-			d.Where = fmt.Sprintf("before line %d", d.start+1)
-			d.After = &after
-		case h.b0 == h.b1:
-			before = cut(before, 0)
-			d.Before = &before
-		default:
-			before, after = around(before, after)
-			d.Before, d.After = &before, &after
-		}
-		all = append(all, d)
+		all = append(all, lines(start+h.a0, a[start+h.a0:start+h.a1], b[start+h.b0:start+h.b1]))
 	}
 	return all
+}
+
+// lines is the difference between lines of the first body, from start, and those
+// that take their place.
+func lines(start int, first, then []string) Difference {
+	d := Difference{start: start, first: first, then: then, Where: fmt.Sprintf("line %d", start+1)}
+	if len(first) > 1 {
+		d.Where = fmt.Sprintf("lines %d to %d", start+1, start+len(first))
+	}
+	before, after := strings.Join(first, "\n"), strings.Join(then, "\n")
+	switch {
+	case len(first) == 0:
+		after = cut(after, 0)
+		d.Where = fmt.Sprintf("before line %d", start+1)
+		d.After = &after
+	case len(then) == 0:
+		before = cut(before, 0)
+		d.Before = &before
+	default:
+		before, after = around(before, after)
+		d.Before, d.After = &before, &after
+	}
+	return d
 }
 
 const (

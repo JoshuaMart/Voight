@@ -8,7 +8,9 @@ import (
 	"testing"
 )
 
-func same(value []byte) []byte { return value }
+func same(b Body) View {
+	return View{Text: func(start, end int) []byte { return b.Content[start:end] }, Hides: func(int, int) bool { return false }}
+}
 
 func describe(r Result) string {
 	out := r.How
@@ -44,7 +46,7 @@ func TestBodies(t *testing.T) {
 		{"", long + "x", long + "y", "lines|line 1: -..." + long[:30] + "x +..." + long[:30] + "y"},
 		{"", "", long, "lines|line 1: - +" + long[:160] + "...(140 more bytes)"},
 	} {
-		if got := describe(Bodies(Body{[]byte(test.a), test.kind}, Body{[]byte(test.b), test.kind}, same)); got != test.want {
+		if got := describe(Bodies(Body{Content: []byte(test.a), Type: test.kind}, Body{Content: []byte(test.b), Type: test.kind}, same)); got != test.want {
 			t.Errorf("%q and %q:\ngot  %s\nwant %s", test.a, test.b, got, test.want)
 		}
 	}
@@ -67,13 +69,41 @@ func TestNoise(t *testing.T) {
 	}
 }
 
+// Only what changes by itself is left out, and not what is around it.
+func TestNoiseIsExact(t *testing.T) {
+	for name, test := range map[string]struct{ original, again, other, want, masked string }{
+		"parent replaced":    {`{"data":{"ts":1,"iban":"x"}}`, `{"data":{"ts":2,"iban":"x"}}`, `{"data":null}`, `json|data: -{"ts":1,"iban":"x"} +null`, "[]"},
+		"parent removed":     {`{"data":{"ts":1},"a":1}`, `{"data":{"ts":2},"a":1}`, `{"a":1}`, `json|data: -{"ts":1}`, "[]"},
+		"noise removed":      {`{"token":"a","b":1}`, `{"token":"b","b":1}`, `{"b":1}`, `json|token: -"a"`, "[]"},
+		"inside noise":       {`{"a":{"b":1}}`, `{"a":3}`, `{"a":{"b":2}}`, "json", "[a.b]"},
+		"line beside":        {"a\nb\nc\ntime 1\nstatus ok\nd", "a\nb\nc\ntime 2\nstatus ok\nd", "a\nb\nc\ntime 3\nstatus bad\nd", "lines|line 5: -status ok +status bad", "[line 4]"},
+		"line in the middle": {"a\nb\nc\nd\ne\nf\ng", "a\nb\nc\nD\ne\nf\ng", "a\nb\n1\n2\n3\nf\ng", "lines|line 3: -c +1|line 5: -e +3", "[line 4]"},
+		"line after":         {"a\nb\nc\ntime 1\nd\ne\nf", "a\nb\nc\ntime 2\nd\ne\nf", "a\nb\nc\ntime 1\nnew\nd\ne\nf", "lines|before line 5: +new", "[]"},
+		"line added beside":  {"a\nb\nc\ntime 1\nd\ne\nf", "a\nb\nc\ntime 2\nd\ne\nf", "a\nb\nc\ntime 3\nadmin\nd\ne\nf", "lines|line 4: -time 1 +time 3\nadmin", "[]"},
+		"line removed":       {"a\nb\nc\ntime 1\nd\ne\nf", "a\nb\nc\ntime 2\nd\ne\nf", "a\nb\nc\nd\ne\nf", "lines|line 4: -time 1", "[]"},
+		"list that varies":   {"a\nb\nc\nx\nd\ne\nf", "a\nb\nc\ny\nz\nd\ne\nf", "a\nb\nc\nv\nw\nu\nd\ne\nf", "lines", "[line 4]"},
+	} {
+		compare := func(a, b string) Result { return Bodies(Body{Content: []byte(a)}, Body{Content: []byte(b)}, same) }
+		r, masked := compare(test.original, test.other).Without(compare(test.original, test.again))
+		if got := describe(r); got != test.want || fmt.Sprint(masked) != test.masked {
+			t.Errorf("%s: got %s, %v, want %s, %s", name, got, masked, test.want, test.masked)
+		}
+	}
+}
+
 // Values are hidden before they are cut.
 func TestMasked(t *testing.T) {
 	secret := strings.Repeat("s", 50)
-	mask := func(value []byte) []byte { return bytes.ReplaceAll(value, []byte(secret), []byte("[hidden]")) }
+	mask := func(b Body) View {
+		v := same(b)
+		v.Text = func(start, end int) []byte {
+			return bytes.ReplaceAll(b.Content[start:end], []byte(secret), []byte("[hidden]"))
+		}
+		return v
+	}
 	a, b := strings.Repeat("x", 130)+secret, strings.Repeat("x", 130)+secret+"y"
 	for _, format := range []string{`{"a":"%s"}`, "%s", "<p>%s</p>"} {
-		got := describe(Bodies(Body{fmt.Appendf(nil, format, a), "text/html"}, Body{fmt.Appendf(nil, format, b), "text/html"}, mask))
+		got := describe(Bodies(Body{Content: fmt.Appendf(nil, format, a), Type: "text/html"}, Body{Content: fmt.Appendf(nil, format, b), Type: "text/html"}, mask))
 		if strings.Contains(got, "sss") || !strings.Contains(got, "[hidden]y") {
 			t.Errorf("got %s", got)
 		}

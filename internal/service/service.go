@@ -343,7 +343,7 @@ func (s *Service) Export(ctx context.Context, actor, path string) (answer *Expor
 		err = v.store.Export(ctx, path)
 	} else {
 		work := filepath.Join(s.options.Dir, exportPrefix+rand.Text())
-		err = v.store.ExportBlank(ctx, path, work, v.blanker())
+		err = v.exportBlank(ctx, path, work)
 	}
 	if errors.Is(err, fs.ErrExist) {
 		return nil, invalid("%s already exists", path)

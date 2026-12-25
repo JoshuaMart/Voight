@@ -44,6 +44,17 @@ func TestFind(t *testing.T) {
 	}
 }
 
+// Only the marker of the root is not a name.
+func TestRoot(t *testing.T) {
+	for path, want := range map[string]string{
+		"$": "$", "$.a": "a", "$[0]": "[0]", `$["a"]`: "a", "$where": `["$where"]`, "$ref.$id": `["$ref"]["$id"]`, "$.$where": `["$where"]`, "a.$ne": `a["$ne"]`, "$$": `["$$"]`,
+	} {
+		if steps, err := Parse(path); err != nil || String(steps) != want {
+			t.Errorf("%s: got %s, %v, want %s", path, String(steps), err, want)
+		}
+	}
+}
+
 // What a path is written as reads as the same path, and a document that is not
 // valid gives an error.
 func FuzzPath(f *testing.F) {

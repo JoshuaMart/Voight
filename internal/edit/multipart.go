@@ -154,7 +154,7 @@ func (e *Edit) multipart(content []byte, contentType string) ([]byte, error) {
 	}
 	var value []byte
 	if e.Op != opRemove {
-		if value, err = e.text(); err != nil {
+		if value, err = e.Text(); err != nil {
 			return nil, err
 		}
 	}

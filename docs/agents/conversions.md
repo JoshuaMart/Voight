@@ -18,6 +18,8 @@ An edit is a list of operations on a base exchange, applied in order: set, add, 
 
 `find` keeps a change to one text of a path, a header, or a body. For an agent it never matches inside a secret, and the error is the same whether the guess was right or not.
 
+A JSON path may start with `$`, as in `$.user`. `$where` is a name.
+
 `Edit` in `internal/edit` has every field. A replay takes edits or raw bytes, never both. It starts from the request the target had, after the rules of the proxy.
 
 ## Between methods
@@ -25,7 +27,7 @@ An edit is a list of operations on a base exchange, applied in order: set, add, 
 | From, to | Rule |
 | --- | --- |
 | GET to POST | The query moves to a form body, keeping its order and its encoding. The path keeps no `?`. `Content-Type` and `Content-Length` are added ([lengths](wire.md#lengths)) |
-| POST to GET | Fields are appended to the existing query. `Content-Type`, `Content-Length`, and `Transfer-Encoding` are removed |
+| POST to GET | Fields are appended to the existing query, with their encoding. Blanks, line breaks, control characters, and `#` would end the URL: they are encoded, and reported. `Content-Type`, `Content-Length`, and `Transfer-Encoding` are removed |
 
 ## Between bodies
 
@@ -56,6 +58,13 @@ An XML element with both a text and children keeps the text as `#text`. A name t
 2. For JSON, the paths added, removed, or changed. For HTML, the text, or the tags when only they differ. Otherwise lines, unless nothing is common.
 3. Noise is what differs between two sends of the original. It is masked only when the second send was asked for, and the answer says what was masked. Never guess noise by name: a field called `token` can be the finding.
 
-Values are compared in clear and shown masked. Two arrays are aligned on their equal ends, so that one more item is one difference.
+| Noise | Rule |
+| --- | --- |
+| A JSON value | Covers its path and what is under it, never its parent: a document replaced by `null` is not the time that it had |
+| A line | Covers itself, not the lines beside it |
+| A value or a line that changes each time | Does not explain that it is gone, or that another one came |
+| Reading on | `noise_from` names the second send that the first answer made. Another send would give another list |
+
+Values are compared in clear and shown masked. A secret is looked for in the whole body: when it covers several JSON values, such as a cookie that holds a document, the object that has them is one difference. Two arrays are aligned on their equal ends, so that one more item is one difference.
 
 Time is one sample. The answer shows it and draws no conclusion.

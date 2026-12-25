@@ -158,6 +158,49 @@ func TestReplay(t *testing.T) {
 	}
 }
 
+// A long comparison is read in parts, against the second send that the first part
+// made.
+func TestCompareReadsOnWithNoise(t *testing.T) {
+	s := newTest(t)
+	calls := 0
+	l := newScript(t, func(request string) string {
+		calls++
+		var b strings.Builder
+		for i := range 400 {
+			fmt.Fprintf(&b, "line %d of %.4s\nat %d\n", i, request[5:], calls)
+		}
+		return response("Content-Type: text/plain\r\n", b.String())
+	})
+	for _, path := range []string{"/one1", "/two2"} {
+		mustSend(t, s, rawRequest(l.Target, "GET "+path+" HTTP/1.1\r\nHost: a\r\n\r\n"))
+	}
+	seen := map[string]bool{}
+	r := CompareRequest{ID: "e1", With: "e2", Noise: true}
+	for {
+		c, err := s.Compare(t.Context(), agent, r)
+		if err != nil || c.Count != 400 || c.NoiseFrom != "e3" || len(c.Body) == 0 {
+			t.Fatalf("got %+v, %v", c, err)
+		}
+		for _, d := range c.Body {
+			if seen[d.Where] || !strings.Contains(*d.After, "two2") {
+				t.Errorf("got %s: %s", d.Where, *d.After)
+			}
+			seen[d.Where] = true
+		}
+		if r = (CompareRequest{ID: "e1", With: "e2", NoiseFrom: "e3", From: c.From + len(c.Body)}); r.From == c.Count {
+			break
+		}
+	}
+	if len(seen) != 400 || l.count() != 3 {
+		t.Errorf("%d differences, %d requests", len(seen), l.count())
+	}
+	for _, r := range []CompareRequest{{ID: "e1", With: "e2", Noise: true, NoiseFrom: "e3"}, {ID: "e1", With: "e2", NoiseFrom: "s1"}, {ID: "e1", With: "e2", NoiseFrom: "e9"}} {
+		if _, err := s.Compare(t.Context(), agent, r); err == nil {
+			t.Errorf("%+v is accepted", r)
+		}
+	}
+}
+
 func read(t *testing.T, s *Service, id string) *Reading {
 	t.Helper()
 	v, err := s.Read(t.Context(), Owner, ReadRequest{ID: id})
@@ -324,6 +367,39 @@ func TestPlaceholders(t *testing.T) {
 	if v := read(t, s, answer.Exchanges[0].ID); v.Request.Size != int64(len(text)-len("{{e1.cookie}}")+len("session=0123456789abcdef; b=1")) {
 		t.Errorf("got %+v", v.Request)
 	}
+}
+
+// The bytes recorded were sent once as they are: only what the caller gives has
+// names of secrets.
+func TestReplayOfNames(t *testing.T) {
+	s, l := newTest(t), newLab(t, response("", "ok"))
+	const payload = "{{e1.cookie}}[secret:cookie.a]"
+	const request = "POST /" + payload + " HTTP/1.1\r\nHost: a\r\nCookie: session=0123456789abcdef\r\nContent-Length: 38\r\n\r\na=" + payload + "&b=1&c"
+	literal := rawRequest(l.Target, request)
+	literal.Literal = true
+	mustSend(t, s, literal)
+	replay := func(r ReplayRequest, want string) {
+		t.Helper()
+		r.ID = "e1"
+		before := len(l.bytes())
+		answer, err := s.Replay(t.Context(), agent, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := l.bytes()[before:]; got != want {
+			t.Errorf("sent %q, want %q", got, want)
+		}
+		if n := answer.Exchanges[0].RequestNotices; n != nil {
+			t.Errorf("got %+v", n)
+		}
+	}
+	replay(ReplayRequest{}, request)
+	replay(ReplayRequest{Edits: edits(t, `{"op":"set","part":"form","name":"b","value":"2"}`)}, strings.Replace(request, "b=1", "b=2", 1))
+	replay(ReplayRequest{Edits: edits(t, `{"op":"set","part":"form","name":"b","value":"{{e1.cookie.session}}"}`)},
+		strings.NewReplacer("b=1", "b=0123456789abcdef", "38", "53").Replace(request))
+	// A name given is one, in raw bytes too.
+	raw := NewBytes([]byte("GET /{{e1.cookie.session}} HTTP/1.1\r\nHost: a\r\n\r\n"))
+	replay(ReplayRequest{Raw: &raw}, "GET /0123456789abcdef HTTP/1.1\r\nHost: a\r\n\r\n")
 }
 
 // A secret has one label, wherever it was seen, and another one has another.

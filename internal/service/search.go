@@ -248,6 +248,7 @@ type textSearch struct {
 type bodyKey struct {
 	blob              int64
 	framing, encoding string
+	complete          bool
 }
 
 func (t *textSearch) matches(ctx context.Context, page []store.Exchange) ([]bool, error) {
@@ -281,8 +282,8 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 		if err == nil {
 			parsed, _ := engine.ParseRequest(stored.Bytes)
 			req := newRequest(parsed, stored)
-			content, _, _ := req.content()
-			if t.contains(req.head()) || t.contains(content) {
+			content, _, problem := req.content()
+			if t.contains(req.head(), !req.Complete && len(req.Body.Bytes) == 0) || t.contains(content, problem != "" || !req.Complete) {
 				return true, nil
 			}
 		}
@@ -292,14 +293,14 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		if sent != nil && t.in != sideResponse && t.contains(sent.Bytes) || received != nil && t.in != sideRequest && t.contains(received.Bytes) {
+		if sent != nil && t.in != sideResponse && t.has(t.form(sent, false)) || received != nil && t.in != sideRequest && t.has(t.form(received, true)) {
 			return true, nil
 		}
 	}
 	if e.Status == http.StatusSwitchingProtocols {
 		found := false
 		err := t.store.Messages(ctx, e.ID, 1, func(m store.Message) bool {
-			found = (t.in == "" || m.Outgoing == (t.in == sideRequest)) && t.contains(m.Data)
+			found = (t.in == "" || m.Outgoing == (t.in == sideRequest)) && t.contains(m.Data, m.Size > int64(len(m.Data)))
 			return !found && ctx.Err() == nil
 		})
 		if found || err != nil {
@@ -314,12 +315,17 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 		return false, err
 	}
 	for i := range responses {
-		if t.contains(responses[i].Head) || t.body(&responses[i]) {
+		r := &responses[i]
+		if t.contains(r.Head, !r.Complete && r.Blob == 0) || t.body(r) {
 			return true, nil
 		}
 	}
 	leftover, err := t.store.Leftover(ctx, e.ID)
-	return leftover != nil && t.contains(leftover.Bytes), err
+	if err != nil || leftover == nil {
+		return false, err
+	}
+	data, _ := t.leftover(leftover)
+	return t.has(data), nil
 }
 
 func (t *textSearch) body(r *store.Response) bool {
@@ -327,7 +333,7 @@ func (t *textSearch) body(r *store.Response) bool {
 		return false
 	}
 	head, _ := engine.ParseResponse(r.Head, r.Method)
-	key := bodyKey{blob: r.Blob, framing: string(head.Framing)}
+	key := bodyKey{blob: r.Blob, framing: string(head.Framing), complete: r.Complete}
 	for _, h := range head.Lookup("Content-Encoding") {
 		key.encoding += h.Value.String() + ","
 	}
@@ -337,20 +343,22 @@ func (t *textSearch) body(r *store.Response) bool {
 	if seen {
 		return known
 	}
-	content, _, _ := newResponse(r).content()
-	found := t.contains(content)
+	content, _, problem := newResponse(r).content()
+	found := t.contains(content, problem != "" || !r.Complete)
 	t.mu.Lock()
 	t.bodies[key] = found
 	t.mu.Unlock()
 	return found
 }
 
-func (t *textSearch) contains(data []byte) bool {
+// contains looks in a content. cut tells that its end is missing: it may be the
+// start of a secret.
+func (t *textSearch) contains(data []byte, cut bool) bool {
 	found := t.has(data)
 	if t.secrets == nil || !found && !t.labels {
 		return found
 	}
-	return t.has(t.masked(data, false).Bytes)
+	return t.has(t.masked(data, cut).Bytes)
 }
 
 func (t *textSearch) has(data []byte) bool {

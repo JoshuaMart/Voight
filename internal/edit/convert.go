@@ -163,6 +163,8 @@ func (d *draft) toGet(r *request, content []byte, kind string, e Edit) error {
 		if fields, err = d.writeForm(all); err != nil {
 			return err
 		}
+	} else if fields = encodeEnds(content); len(fields) != len(content) {
+		d.lose("", "the body has blanks, line breaks, control characters or #, which would end the URL: they are encoded")
 	}
 	r.patch.Replace(r.Method, []byte("GET"))
 	if len(fields) > 0 {

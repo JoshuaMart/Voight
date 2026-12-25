@@ -269,6 +269,7 @@ func (r *StepRequest) build() (engine.Step, error) {
 type plan struct {
 	base    int64 // the exchange it replays, or 0
 	literal bool  // the names of secrets go as they are
+	given   given // which ones do not
 	fit     bool  // the length of its one request follows the values of secrets
 }
 
@@ -295,13 +296,13 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 		if how.fit {
 			steps := slices.Clone(sequence.Connections[0].Steps)
 			send := steps[0].(engine.Send)
-			if send.Data, err = p.fit(ctx, sequence.Target.Host, send.Data); err != nil {
+			if send.Data, err = p.fit(ctx, sequence.Target.Host, send.Data, how.given); err != nil {
 				return nil, err
 			}
 			steps[0] = send
 			sequence.Connections = []engine.Connection{{Steps: steps}}
 		}
-		if templates, err = p.fill(ctx, &sequence); err != nil {
+		if templates, err = p.fill(ctx, &sequence, how.given); err != nil {
 			return nil, err
 		}
 	}

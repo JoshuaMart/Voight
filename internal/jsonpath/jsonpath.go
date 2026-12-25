@@ -19,10 +19,15 @@ type Step struct {
 	Index int
 }
 
-// Parse reads a path. An empty one, or $, is the whole document.
+// Parse reads a path. An empty one, or $, is the whole document. A name may start
+// with $, as $where does.
 func Parse(path string) ([]Step, error) {
 	var steps []Step
-	rest := strings.TrimPrefix(strings.TrimPrefix(path, "$"), ".")
+	rest := path
+	if after, marked := strings.CutPrefix(path, "$"); marked && (after == "" || after[0] == '.' || after[0] == '[') {
+		rest = after
+	}
+	rest = strings.TrimPrefix(rest, ".")
 	for rest != "" {
 		malformed := fmt.Errorf("the JSON path is malformed at %q", rest)
 		switch {

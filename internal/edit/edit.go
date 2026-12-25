@@ -217,8 +217,8 @@ func (e *Edit) check() error {
 	return nil
 }
 
-// text returns the value for any place but a JSON one.
-func (e *Edit) text() ([]byte, error) {
+// Text returns the value for any place but a JSON one.
+func (e *Edit) Text() ([]byte, error) {
 	if e.Base64 != nil {
 		return e.Base64, nil
 	}
@@ -233,7 +233,7 @@ func (e *Edit) text() ([]byte, error) {
 
 // token is a value that ends at a blank.
 func (e *Edit) token(what string) ([]byte, error) {
-	value, err := e.text()
+	value, err := e.Text()
 	if err == nil && !e.Raw && (len(value) == 0 || bytes.ContainsAny(value, " \t\r\n")) {
 		err = fmt.Errorf("%s has no blank and is not empty: add raw to send it as it is", what)
 	}
@@ -300,7 +300,7 @@ func (d *draft) replaceIn(r *request, e Edit, content engine.Part, where string,
 }
 
 func (d *draft) path(r *request, e Edit) error {
-	value, err := e.text()
+	value, err := e.Text()
 	if err != nil {
 		return err
 	}
@@ -345,11 +345,11 @@ func (d *draft) query(r *request, e Edit) error {
 		return nil
 	}
 	if e.Op == opAdd && !found {
-		pair, err := e.pair()
+		name, value, err := e.pair()
 		if err != nil {
 			return err
 		}
-		r.patch.Replace(mark, append([]byte("?"), pair...))
+		r.patch.Replace(mark, slices.Concat([]byte("?"), name, []byte("="), value))
 		return nil
 	}
 	changed, err := d.pairs(&e, query, "parameters")
@@ -365,16 +365,15 @@ func (d *draft) query(r *request, e Edit) error {
 }
 
 // pair writes the name and the value of a parameter or of a field.
-func (e *Edit) pair() ([]byte, error) {
-	value, err := e.text()
-	if err != nil {
-		return nil, err
+func (e *Edit) pair() (name, value []byte, err error) {
+	if value, err = e.Text(); err != nil {
+		return nil, nil, err
 	}
-	name := []byte(e.Name)
+	name = []byte(e.Name)
 	if !e.Raw {
 		name, value = encodeQuery(name), encodeQuery(value)
 	}
-	return append(append(name, '='), value...), nil
+	return name, value, nil
 }
 
 // A span is a range of bytes.
@@ -383,10 +382,10 @@ type span struct{ start, end int }
 // pairs applies an edit to name=value pairs between ampersands. A name that is a
 // piece of a hidden value is not one.
 func (d *draft) pairs(e *Edit, all []byte, what string) ([]byte, error) {
-	pair := []byte(nil)
+	var given, value []byte
 	var err error
 	if e.Op != opRemove {
-		if pair, err = e.pair(); err != nil {
+		if given, value, err = e.pair(); err != nil {
 			return nil, err
 		}
 	}
@@ -394,7 +393,7 @@ func (d *draft) pairs(e *Edit, all []byte, what string) ([]byte, error) {
 		if len(all) > 0 && all[len(all)-1] != '&' {
 			all = append(bytes.Clone(all), '&')
 		}
-		return append(bytes.Clone(all), pair...), nil
+		return slices.Concat(all, given, []byte("="), value), nil
 	}
 	hidden := func(int, int) bool { return false }
 	if d.hide != nil {
@@ -439,7 +438,6 @@ func (d *draft) pairs(e *Edit, all []byte, what string) ([]byte, error) {
 			out = slices.Delete(out, s.start, s.end)
 			continue
 		}
-		_, value, _ := bytes.Cut(pair, []byte("="))
 		if at := bytes.IndexByte(all[s.start:s.end], '='); at >= 0 {
 			out = slices.Replace(out, s.start+at+1, s.end, value...)
 		} else {
@@ -467,7 +465,7 @@ func (d *draft) header(r *request, e Edit) error {
 	var value []byte
 	var err error
 	if e.Op != opRemove {
-		if value, err = e.text(); err != nil {
+		if value, err = e.Text(); err != nil {
 			return err
 		}
 		if !e.Raw && bytes.ContainsAny(append([]byte(e.Name), value...), "\r\n") {
@@ -517,7 +515,7 @@ func (d *draft) cookie(r *request, e Edit) error {
 	var value []byte
 	var err error
 	if e.Op != opRemove {
-		if value, err = e.text(); err != nil {
+		if value, err = e.Text(); err != nil {
 			return err
 		}
 		if !e.Raw {
@@ -664,7 +662,7 @@ func (d *draft) wholeBody(content []byte, e Edit) ([]byte, error) {
 	var value []byte
 	var err error
 	if e.Op != opRemove {
-		if value, err = e.text(); err != nil {
+		if value, err = e.Text(); err != nil {
 			return nil, err
 		}
 	}
@@ -696,7 +694,7 @@ func (e *Edit) json(content []byte) ([]byte, error) {
 	switch {
 	case e.Op == opRemove:
 	case e.Raw || e.Base64 != nil:
-		if value, err = e.text(); err != nil {
+		if value, err = e.Text(); err != nil {
 			return nil, err
 		}
 	default:

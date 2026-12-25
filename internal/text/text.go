@@ -334,7 +334,11 @@ func (w *writer) comparison(c *service.Comparison, alone bool) {
 		w.data([]byte(b.String()))
 	}
 	if left := c.Count - c.From - len(c.Headers) - len(c.Body); left > 0 {
-		w.line("cut: %d of %d differences left, read on with: compare %s %s --from %d", left, c.Count, c.Before.ID, c.After.ID, c.Count-left)
+		noise := ""
+		if c.NoiseFrom != "" {
+			noise = " --noise-from " + c.NoiseFrom
+		}
+		w.line("cut: %d of %d differences left, read on with: compare %s %s%s --from %d", left, c.Count, c.Before.ID, c.After.ID, noise, c.Count-left)
 	} else if alone && c.Count == 0 && !c.SameBody && c.How != compare.ByByte && c.How != compare.Unlike {
 		w.line("nothing else differs than what changes by itself")
 	}

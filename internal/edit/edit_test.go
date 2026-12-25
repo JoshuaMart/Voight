@@ -313,6 +313,49 @@ func TestMethods(t *testing.T) {
 	}
 }
 
+// A body may have bytes that would end the URL, or the line.
+func TestFormThatEndsTheLine(t *testing.T) {
+	for body, want := range map[string]string{
+		"a=1&b=x y\r\n":         "a=1&b=x%20y%0D%0A",
+		"a=%41+b&&c\t=#d\x00&e": "a=%41+b&&c%09=%23d%00&e",
+		"q={{e1.cookie}}&\xe9":  "q={{e1.cookie}}&\xe9",
+	} {
+		got, losses, err := apply(t, post("application/x-www-form-urlencoded", body), `{"op":"convert","to":"GET"}`)
+		if !strings.HasPrefix(got, "GET /x?"+want+" HTTP/1.1\r\nHost: a\r\n") || err != nil {
+			t.Errorf("%q: got %q, %v", body, got, err)
+		}
+		if said := len(losses) == 1; said != !strings.HasSuffix(want, body) {
+			t.Errorf("%q: got %+v", body, losses)
+		}
+	}
+}
+
+// The operators of a database start with $, as the root of a path does.
+func TestOperatorAtTheRoot(t *testing.T) {
+	added, _, err := apply(t, post("application/json", `{"where":1}`), `{"op":"add","part":"json","name":"$where","value":"sleep(1)"}`)
+	if !strings.HasSuffix(added, `{"where":1,"$where":"sleep(1)"}`) || err != nil {
+		t.Errorf("got %q, %v", added, err)
+	}
+	if set, _, err := apply(t, added, `{"op":"set","part":"json","name":"$where","value":true}`); !strings.HasSuffix(set, `{"where":1,"$where":true}`) || err != nil {
+		t.Errorf("got %q, %v", set, err)
+	}
+}
+
+// With raw, a name goes as it is, even with an equals sign in it.
+func TestNameWithAnEquals(t *testing.T) {
+	for edit, want := range map[string]string{
+		`{"op":"set","part":"query","name":"a=b","value":"X","raw":true}`:  "a%3Db=X&c&a%3Dd=1",
+		`{"op":"set","part":"query","name":"a=d","value":"=&","raw":true}`: "a%3Db=1&c&a%3Dd==&",
+		`{"op":"set","part":"query","name":"c","value":"a=b","raw":true}`:  "a%3Db=1&c=a=b&a%3Dd=1",
+		`{"op":"set","part":"query","name":"a=b","value":"X=Y"}`:           "a%3Db=X%3DY&c&a%3Dd=1",
+		`{"op":"add","part":"query","name":"a=b","value":"X","raw":true}`:  "a%3Db=1&c&a%3Dd=1&a=b=X",
+	} {
+		if got, _, err := apply(t, "GET /?a%3Db=1&c&a%3Dd=1 HTTP/1.1\r\n\r\n", edit); got != "GET /?"+want+" HTTP/1.1\r\n\r\n" || err != nil {
+			t.Errorf("%s: got %q, %v", edit, got, err)
+		}
+	}
+}
+
 // A form and a multipart body hold the same fields: nothing is renamed or lost.
 func TestFlatBodies(t *testing.T) {
 	const form = "id=0012&user%5Bname%5D=bob&id=3&a.b=%FF%00&empty=&%5B=x"
