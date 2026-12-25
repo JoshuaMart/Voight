@@ -1,0 +1,10 @@
+{
+  "name": "voight",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "docs:install": "pnpm --dir docs install",
+    "docs:dev": "pnpm --dir docs dev",
+    "docs:build": "pnpm --dir docs build"
+  }
+}

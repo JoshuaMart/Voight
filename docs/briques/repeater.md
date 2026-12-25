@@ -1,0 +1,36 @@
+# Repeater
+
+Reprend un échange, change quelque chose, le renvoie et montre la différence.
+
+Pour les agents : [Conversions](../agents/conversions.md).
+
+## Deux façons de modifier
+
+| Mode | Principe | Longueurs |
+| --- | --- | --- |
+| Structuré | « Change ce champ, retire cet en-tête, mets ce chemin » | Recalculées |
+| Brut | Les octets sont à toi | Jamais touchées |
+
+Le mode structuré suffit pour presque tout, et il évite à l'agent de recopier une requête entière. Le mode brut sert quand la forme de la requête est le test.
+
+Dans les deux cas, ce qui n'est pas modifié reste identique à l'original : ordre des en-têtes, casse, espaces.
+
+## Conversions
+
+| Conversion | Ce qui se passe |
+| --- | --- |
+| GET vers POST | Les paramètres de l'URL passent dans le corps, et la longueur est ajoutée |
+| POST vers GET | Les champs du corps passent dans l'URL |
+| Formulaire, JSON, multipart, XML | Le corps est réécrit et le `Content-Type` suit |
+
+Certaines conversions perdent de l'information : un formulaire n'a ni nombres, ni objets imbriqués, et un fichier ne tient pas dans une URL. Voight fait un choix documenté et dit ce qui a été perdu, pour que l'agent ne conclue pas de travers.
+
+## Comparer
+
+La comparaison ignore ce qui change à chaque fois, comme la date ou un jeton. Elle s'appuie pour ça sur un deuxième envoi de l'original, quand tu le demandes.
+
+## Garde-fous
+
+- Un rejeu garde un lien vers l'original : on peut remonter toute la chaîne.
+- Les redirections ne sont pas suivies, elles sont montrées. L'agent décide.
+- Si tu as donné un [scope](scope.md), il s'applique comme partout.

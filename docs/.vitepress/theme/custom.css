@@ -1,0 +1,12 @@
+.mermaid-diagram {
+  display: flex;
+  justify-content: center;
+  margin: 16px 0;
+  overflow-x: auto;
+}
+
+/* VitePress paragraph spacing breaks the HTML labels Mermaid measures. */
+.vp-doc .mermaid-diagram p {
+  margin: 0;
+  line-height: 1.5;
+}

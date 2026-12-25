@@ -1,0 +1,49 @@
+# Conversions
+
+Structured edits and body conversions. Owner page: [Repeater](../briques/repeater.md).
+
+## Edits
+
+An edit is a list of operations on a base exchange, applied in order: set, add, or remove on the method, the path, a query parameter, a header, a cookie, a form field, or a JSON path.
+
+| Rule | Why |
+| --- | --- |
+| Patch the bytes, do not rebuild the request | [Wire format](wire.md#bytes-first) |
+| `set` on a name present several times fails and asks for an index | Guessing which `id` to change makes a parameter pollution test meaningless |
+| A JSON edit replaces the value's bytes in place | Decoding then encoding loses key order, duplicate keys, spacing, and integers above 2^53 |
+| A value is encoded for its place, with an option to send it as given | `'` or `%00` must be possible unencoded |
+| An operation that matches nothing is an error | A silent no-op makes the agent believe the target ignored its change |
+
+## Between methods
+
+| From, to | Rule |
+| --- | --- |
+| GET to POST | The query moves to a form body, keeping its order and its encoding. The path keeps no `?`. `Content-Type` and `Content-Length` are added ([lengths](wire.md#lengths)) |
+| POST to GET | Fields are appended to the existing query. `Content-Type`, `Content-Length`, and `Transfer-Encoding` are removed |
+
+## Between bodies
+
+Every body is read into an ordered list of (path, value, type), then written.
+
+| Case | Rule | Reported |
+| --- | --- | --- |
+| Form to JSON | Every value stays a string. An option turns numbers and booleans into their JSON type | No |
+| Repeated field to JSON | An array | Yes |
+| `a[b]=1` or `a.b=1` to JSON | A literal key by default, an object with the option for nested names | Yes |
+| JSON object or array to form | `a[b]=1`, `a[]=1` by default; `a.b=1` as an option | Yes |
+| JSON `null` to form | An empty value | Yes |
+| JSON to XML | A root element `root`, repeated elements for an array, no attribute | Yes |
+| XML to anything | Attributes become `@name`; comments and entities are dropped | Yes |
+| Multipart file to JSON or XML | Its content as a string, base64 when it is not UTF-8; the file name is dropped | Yes |
+| Any body to multipart | A random boundary, absent from the body | No |
+| Body that does not parse | An error with the offset; the request is not sent | |
+
+"Reported" is a list of losses in the answer, each with the field and what happened to it. Never expand an XML entity while reading: the body may be the agent's own XXE payload.
+
+## Comparing
+
+1. Status, headers, size, time.
+2. For JSON, the paths added, removed, or changed. For HTML, the text. Otherwise lines.
+3. Noise is what differs between two sends of the original. It is masked only when the second send was asked for, and the answer says what was masked. Never guess noise by name: a field called `token` can be the finding.
+
+Time is one sample. The answer shows it and draws no conclusion.

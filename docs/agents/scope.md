@@ -1,0 +1,38 @@
+# Scope
+
+An optional host filter, in the manner of Burp. Owner page: [Scope et débit](../briques/scope.md).
+
+## Not a safety policy
+
+Voight is a tool and sends what it is asked. The scope tells which hosts the owner works on; it does not judge a request. Do not add a check on the payload, the `Host` header, the number of requests in the bytes, or the address behind a name. The owner turned these down: they belong to the caller. A caller with a policy uses the engine with its own dialer and its own checks.
+
+## The check
+
+| Rule | Detail |
+| --- | --- |
+| What is matched | The host the connection goes to, and nothing else. `Host`, `:authority`, SNI, and an absolute URL in the request line may name any host: routing tests need it |
+| No list at all | Every host is in scope, and recorded |
+| Allowed list empty, excluded list not | Every host but the excluded ones |
+| Both match | The exclusion wins |
+| Match | Exact name, or `*.example.com` for its subdomains and not the apex. Compare lower case, without a trailing dot, in Punycode |
+| Sends out of scope | `service` checks every connection of a sequence before opening the first. A refusal is recorded with its reason |
+| Browser out of scope | Tunnelled, neither decrypted nor recorded. Count the connections per host, so that the interface and the CLI can offer to add it |
+
+A change of scope applies to new connections. It neither cuts an open tunnel nor removes what was recorded.
+
+## Dialing
+
+- No proxy from the environment. Voight might be `HTTP_PROXY` itself.
+- Voight's own ports are refused whatever the scope ([Local API](structure.md#local-api)).
+- Record the address used: a name may resolve to another one the next time.
+
+## Rate
+
+Off by default. When set, one limiter per host name, shared by every sender of the daemon.
+
+| Case | Cost |
+| --- | --- |
+| Sequence | One per request read in its bytes, reserved before the first one leaves, so that the limiter never waits in the middle of a race |
+| Browser through the proxy | None: a slowed page breaks in ways that look like bugs of the target |
+
+A sequence larger than the bucket is allowed once the bucket is full, and leaves it in debt.

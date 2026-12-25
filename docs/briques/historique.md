@@ -1,0 +1,37 @@
+# Historique
+
+Garde tout ce qui est passé par Voight, octets compris, et permet de le retrouver vite.
+
+Pour les agents : [Store](../agents/store.md).
+
+## Ce qui est gardé
+
+| Élément | Détail |
+| --- | --- |
+| Octets | Ce qui est parti et ce qui est revenu, exactement comme sur le réseau |
+| Messages WebSocket | Chacun avec son sens et son heure |
+| Vue lisible | Méthode, URL, en-têtes, corps décompressé. Recalculable à tout moment |
+| Auteur | Toi, un agent nommé, ou le proxy |
+| Origine | L'échange de départ quand c'est un rejeu, avec les différences |
+| Temps | Connexion, premier octet, fin |
+| Refus | Les envois hors scope, si tu en as donné un, avec la raison |
+| Réglages | Les changements de scope, de débit, d'identités et de règles, avec leur auteur |
+| Notes | Une étiquette ou un commentaire, de toi ou de l'agent |
+
+Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent cite, et ce que tu tapes pour le retrouver.
+
+## Rechercher
+
+Par hôte, chemin, méthode, statut, type, taille, auteur, identité, étiquette, ou texte présent dans la requête ou la réponse. L'agent et l'UI utilisent la même recherche.
+
+## Projets
+
+Un projet est un fichier unique sur ton disque : tu peux le copier, l'archiver ou le supprimer. Voight en ouvre un seul à la fois. L'export au format HAR permet d'ouvrir un échange dans un autre outil.
+
+## Garde-fous
+
+| Règle | Raison |
+| --- | --- |
+| Un échange enregistré n'est jamais modifié | C'est une preuve. Une modification crée un nouvel échange |
+| Un corps de plus de 10 Mo est coupé, et c'est signalé | Une vidéo ne doit pas remplir le disque |
+| Le fichier contient des secrets en clair | Il le faut pour rejouer. Ne le partage pas tel quel |

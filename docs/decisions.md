@@ -1,0 +1,30 @@
+# Décisions
+
+Une décision ne change pas sans ton accord. Une question encore ouverte est dans [À trancher](a-trancher.md).
+
+| Décision | Raison | Détail |
+| --- | --- | --- |
+| Partir de zéro | hetty et mitmproxy réécrivent une partie des requêtes ; yorishiro-proxy est trop lourd pour le besoin | |
+| Backend en Go | Ta préférence, et le moteur devient importable par d'autres projets Go | |
+| L'agent d'abord, l'UI ensuite | C'est ce qui manque à Burp et Caido | |
+| Fonctionne sans écran, avec une interface web | Utilisable par un agent seul, lisible par toi | |
+| OOB avec Hookd | Il existe déjà et il est à toi | |
+| Pas de version provisoire : chaque étape livre du code propre, robuste et prêt pour la production | Une base jetable coûte deux fois | |
+| Voight n'est pas un garde-fou : il ne bloque ni une technique, ni un contenu | C'est un outil. Les règles de prudence sont celles de l'appelant | |
+| Le scope est facultatif, avec des hôtes autorisés et exclus, comme dans Burp | Il sert à trier, pas à protéger. Le trafic du navigateur hors scope passe sans être enregistré, et Voight le signale | |
+| L'agent peut tout faire, y compris changer le scope, le débit et les identités | Pas de droits à gérer. Les jetons servent à savoir qui a envoyé quoi | |
+| Cookies et `Authorization` sont masqués dès que l'agent a accès à Voight | Il s'en sert sans les lire, même avant qu'une identité existe | |
+| Le moteur est une bibliothèque publique, sans dépendance au reste | Un autre programme peut l'importer sans le proxy, la base ou l'UI, et garder ses propres règles | [Moteur brut](briques/moteur.md) |
+| Aucune correction silencieuse d'une requête brute | Une correction invisible fausse le test | [Moteur brut](briques/moteur.md) |
+| Tout ce que Voight envoie de lui-même est une séquence ; une requête simple en est une à deux étapes, envoyer puis lire | Smuggling et race conditions utilisent le même mécanisme | [Moteur brut](briques/moteur.md) |
+| Une dizaine d'outils pour l'agent, des réponses résumées | Le contexte du LLM est la ressource rare | [Interface agent](briques/interface-agent.md) |
+| Pas d'interception bloquante pour l'agent, des règles à la place | Une requête bloquée fige le navigateur et l'agent | [Live proxy](briques/proxy.md) |
+| Un fichier SQLite par projet | Rien à installer, facile à archiver ou supprimer | [Historique](briques/historique.md) |
+| Les secrets d'une identité sont masqués dans ce que lit l'agent | Il s'en sert sans pouvoir les divulguer | [Identités](briques/identites.md) |
+| HTTP/3 est exclu | Un proxy classique ne le voit pas, et peu de tests en ont besoin | [Live proxy](briques/proxy.md) |
+| Voight ouvre un seul projet à la fois | Plus simple, et on change de projet quand on veut | [Historique](briques/historique.md#projets) |
+| Interface web en SvelteKit, compilée en fichiers statiques | Le binaire Go la sert telle quelle, sans serveur Node | [Interface web](briques/ui.md) |
+| Le fuzzer vient après la version 1 | L'agent peut déjà faire une boucle avec la CLI, et l'usage dira ce qui manque | [Roadmap](roadmap.md#apres-la-version-1) |
+| Projet public, sous licence MIT | Ton choix | |
+| Un corps est gardé en entier jusqu'à 10 Mo, puis coupé et signalé | Assez pour une page ou un script, sans remplir le disque | [Historique](briques/historique.md) |
+| Imiter l'empreinte TLS d'un navigateur sera une option, ajoutée si un WAF bloque | Inutile tant que rien ne bloque | |

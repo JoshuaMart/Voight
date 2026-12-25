@@ -1,0 +1,69 @@
+# Store
+
+The project file. Owner page: [Historique](../briques/historique.md).
+
+## Model
+
+```mermaid
+erDiagram
+  SEQUENCE |o--o{ CONNECTION : opens
+  CONNECTION ||--o{ SEND : carries
+  CONNECTION ||--o{ RESPONSE : carries
+  CONNECTION ||--o{ MESSAGE : "WebSocket"
+  EXCHANGE }o--o| REQUEST : pairs
+  REQUEST }o--o{ SEND : "read in"
+  EXCHANGE }o--o| RESPONSE : pairs
+  EXCHANGE }o--o| EXCHANGE : "replay of"
+```
+
+Connections, sends, responses, and messages are facts. A request is a range of the bytes sent on a connection, and an exchange pairs it with a response: both are readings of the facts ([pairing](sequences.md#pairing)). Do not merge them into a request and response row: a desync then has nowhere to be recorded.
+
+| Case | How it is stored |
+| --- | --- |
+| Browser traffic | A connection without a sequence |
+| A request changed by a rule | The send holds the bytes that left. The bytes the browser sent are kept beside them, on the request |
+| A WebSocket | The handshake is an exchange; its messages hang from the connection, with a direction and a time |
+| A response nobody asked for | An exchange without a request |
+| A refused request | An exchange without a send, with its bytes and the reason |
+
+## Contracts
+
+| Rule | Why |
+| --- | --- |
+| Facts are never updated once complete. Tags and notes live apart | A replay and a report cite them |
+| A send is recorded before its first byte leaves | A crash must not leave traffic without a trace |
+| If the record fails, the send does not happen | Same reason. The browser's traffic is the exception: it goes on, and the gap is shown |
+| Method, host, path, status, and type are derived columns, rebuilt by a command | A better parser must be able to run on old projects |
+| Bodies are stored once, by SHA-256 of the received bytes | The same bundle is downloaded a hundred times |
+| A body is kept whole up to 10 MB, then cut. A cut body keeps its full size, its hash, and a flag | A comparison must not say that two cut bodies are equal |
+| An identifier (`e412`) is per project and never reused | The agent and the owner quote it |
+
+## SQLite
+
+- Driver `modernc.org/sqlite`: no cgo, so one static binary. Slower than the C one, which does not matter here.
+- WAL mode, one writer goroutine that groups inserts, many readers.
+- The proxy hands over data and never waits on a query, except for the rule above on sends from the agent.
+- With WAL, copying the main file alone loses the latest writes. An export uses `VACUUM INTO`.
+
+## Secrets
+
+The file holds them in clear: a replay needs them. Masking is done on the way out to the agent ([Identities](identities.md#masking)), never in the store.
+
+## Actor
+
+Every exchange has one: `owner`, `proxy`, or `agent:<name>`. The transport sets it from the token used, never from a parameter, or the history could not be trusted. It gives no right. Changes of settings carry one too.
+
+## Sitemap {#sitemap}
+
+A view over exchanges, computed on demand. The only stored part is the owner's corrections: split or merge.
+
+A path segment becomes a parameter when:
+
+| Rule | Example |
+| --- | --- |
+| Its shape is an identifier: digits, UUID, ULID, long hexadecimal | `/users/12` |
+| Or many values were seen at that place, with the same method, status, and type | `/blog/my-first-post` |
+
+The second rule needs a threshold, to be set on real traffic. A literal seen next to identifiers (`/users/me`) stays a route of its own. Prefer splitting too much to merging too much: a merged route looks tested when one of its members never was.
+
+Coverage counts replays per parameter and identity. A parameter counts as tried when its value differs from the original's. The output says "tried", never "safe".

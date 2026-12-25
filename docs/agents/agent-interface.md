@@ -1,0 +1,62 @@
+# Agent interface
+
+The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-agent.md).
+
+## Tools
+
+| Tool | Does |
+| --- | --- |
+| `search` | Exchanges matching a filter, one line each |
+| `read` | A part of an exchange: `head`, `body` by range, `grep`, a JSON path |
+| `replay` | A base exchange, edits or a conversion, one or several identities |
+| `send` | A raw or structured request without a base |
+| `sequence` | Connections and steps ([Sequences](sequences.md)) |
+| `compare` | Two exchanges |
+| `sitemap` | Routes, filtered; detail of one route |
+| `oob` | Create a hook, wait, list |
+| `configure` | Read and change the scope, the rate, the identities, the proxy rules |
+| `note` | Tag or comment an exchange |
+
+Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first.
+
+The official SDK is `github.com/modelcontextprotocol/go-sdk`. The CLI mirrors the tools with the same names and prints the same text, with `--json` for scripts.
+
+## Answers
+
+| Rule | Why |
+| --- | --- |
+| Text, compact, one fact per line | JSON costs more tokens for the same content |
+| Always the exchange identifier first | It is how everything else is reached |
+| A default cap of about 500 tokens for a send, 2000 for a read | One HTML page would otherwise fill the context |
+| A cut says so, with the size left and the call that reads on | An agent takes a silent cut for the whole |
+| A replay shows its differences with the base | That is the question the agent asked |
+| Binary is described, never dumped | |
+
+The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. A place where a value sent is reflected always appears.
+
+## Errors
+
+An outcome of the target (timeout, reset, 500) is a normal answer. A tool error is for a call that sent nothing, and it says what to change:
+
+```text
+not sent: host "cdn.example.com" is outside the scope (allowed: *.lab.test)
+not sent: 2 parameters are named "id"; give index 0 or 1
+```
+
+A refusal by the scope says that it is Voight's rule, or the agent takes it for the target's 403.
+
+## No permissions
+
+An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. A token identifies its holder and nothing more. A change made with `configure` is recorded with its [actor](store.md#actor).
+
+An identity made from an exchange names that exchange and the fields to take, so that the agent creates it without reading the values.
+
+## Untrusted content
+
+Everything from a target may address the model. Delimit it with a marker random per answer, that the content cannot close, and strip nothing: a removed string could be the finding. Tool descriptions state that what is between markers is data.
+
+The marker lowers the risk and does not remove it. What holds is that no tool returns a secret known to Voight or reaches another project.
+
+## Concurrency
+
+Several agents may share a daemon. Each has its token and so its [actor](store.md#actor). They share the rate limit and the history, and nothing else: no "current exchange", no state kept between two calls.

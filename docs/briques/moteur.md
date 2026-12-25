@@ -1,0 +1,50 @@
+# Moteur brut
+
+La seule partie de Voight qui parle à une cible. Il envoie exactement les octets demandés, dans l'ordre et au rythme voulus, et raconte ce qui s'est passé.
+
+Pour les agents : [Wire format](../agents/wire.md), [Sequences](../agents/sequences.md), [HTTP/2](../agents/http2.md).
+
+## Pourquoi un moteur à part
+
+Un client HTTP ordinaire corrige ce qu'on lui donne : il change la casse des en-têtes, recalcule les longueurs, refuse les requêtes ambiguës. Pour du request smuggling, c'est justement l'ambiguïté qu'on teste.
+
+## Les séquences
+
+Une séquence décrit une ou plusieurs connexions, et pour chacune une suite d'étapes.
+
+| Étape | Effet |
+| --- | --- |
+| Envoyer | Des octets, en un bloc ou découpés avec une pause entre les morceaux |
+| Lire | Un nombre de réponses, avec un délai maximum |
+| Patienter | Une durée |
+| Signaler, attendre un signal | Une connexion en prévient une autre |
+| Se synchroniser | Chaque connexion attend les autres, puis toutes repartent ensemble |
+| Fermer | La connexion |
+
+Une requête simple tient en deux étapes : envoyer, lire. Le même mécanisme couvre les cas avancés :
+
+| Technique | Séquence |
+| --- | --- |
+| Smuggling CL.TE ou TE.CL | Une connexion pour l'attaque, une autre pour la requête « victime » |
+| Détection par délai | Envoyer une requête incomplète, lire, mesurer l'attente |
+| Race condition HTTP/1.1 | Plusieurs connexions, dernier octet retenu, puis envoyé partout en même temps |
+| Race condition HTTP/2 | Une connexion, toutes les fins de requête dans un seul paquet |
+
+Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne connaît pas à l'avance ce que le navigateur va envoyer.
+
+## Ce qu'il renvoie
+
+- Chaque réponse, avec son heure d'arrivée.
+- Les octets reçus en trop, qui sont souvent l'indice d'un smuggling.
+- La fin de la connexion : fermée, coupée ou délai dépassé. Un délai dépassé est un résultat, pas une erreur.
+- Des remarques sur la requête, par exemple « saut de ligne sans `\r` » ou « longueur annoncée différente du corps ».
+
+## Garde-fous
+
+| Règle | Raison |
+| --- | --- |
+| Rien n'est corrigé en silence | Tu sais toujours ce qui est parti |
+| Aucun renvoi automatique | Un doublon fausse un test, et peut agir deux fois sur la cible |
+| Les connexions ne sont pas partagées entre séquences | Un test ne pollue pas le suivant |
+
+Le smuggling peut atteindre d'autres utilisateurs de la cible. Voight ne l'empêche pas : c'est à toi, ou à l'outil qui l'appelle, d'en décider.

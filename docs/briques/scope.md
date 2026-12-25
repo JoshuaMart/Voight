@@ -1,0 +1,37 @@
+# Scope et débit
+
+Dit à Voight quels hôtes t'intéressent, comme le scope de Burp. C'est facultatif : sans scope, tout passe et tout est enregistré.
+
+Pour les agents : [Scope](../agents/scope.md).
+
+## Comment ça marche
+
+Un scope est une liste d'hôtes autorisés et une liste d'hôtes exclus. Tu le donnes au lancement, ou à tout moment dans l'UI ou la CLI. Il est gardé dans le projet.
+
+| Scope donné | Hôtes dans le scope |
+| --- | --- |
+| Rien | Tous |
+| Des hôtes autorisés | Ceux-là seulement |
+| Des hôtes exclus | Tous sauf ceux-là |
+| Les deux | Les autorisés, moins les exclus |
+
+| Trafic | Dans le scope | Hors scope |
+| --- | --- | --- |
+| Envoyé par l'agent, la CLI ou le repeater | Part, enregistré | Refusé, avec la raison |
+| Navigateur à travers le proxy | Déchiffré et enregistré | Passe sans être déchiffré ni enregistré |
+
+Quand du trafic du navigateur est ignoré, Voight le dit : « Trafic ignoré vers exemple.com, hors scope. L'ajouter ? »
+
+## Réglages
+
+| Réglage | Par défaut |
+| --- | --- |
+| Hôtes autorisés | Aucun, donc tous. Un nom exact, ou `*.domaine` pour ses sous-domaines |
+| Hôtes exclus | Aucun |
+| Débit par hôte | Illimité. S'applique aux envois de l'agent, de la CLI et du repeater, jamais au navigateur |
+
+## Ce que Voight ne juge pas
+
+Voight est un outil : il envoie ce qu'on lui demande. Il ne regarde que l'hôte auquel il se connecte. Il ne bloque ni le request smuggling, ni un en-tête `Host` différent, ni une adresse interne, ni un contenu dangereux.
+
+La prudence revient à celui qui l'utilise.

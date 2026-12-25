@@ -1,0 +1,43 @@
+# Architecture
+
+Un seul binaire Go qui tourne sans écran, et une bibliothèque que d'autres projets peuvent importer.
+
+```mermaid
+flowchart LR
+  B[Navigateur ou outil] --> P[Live proxy]
+  A[Agent LLM] --> I[MCP ou CLI]
+  U[Interface web] --> API
+  I --> API[API locale]
+  API --> R[Repeater]
+  R --> S{Scope et débit}
+  P --> S
+  S --> E[Moteur brut]
+  E --> T[(Cible)]
+  E --> H[(Historique)]
+```
+
+| Morceau | Rôle |
+| --- | --- |
+| Moteur | La seule partie qui parle à une cible. Il ne connaît ni la base, ni le MCP, ni l'UI |
+| Service | Proxy, repeater, historique, identités, scope |
+| API locale | La porte unique du service. Le MCP, la CLI et l'UI passent tous par elle |
+
+L'agent et toi utilisez donc les mêmes opérations : ce qu'il fait, tu le vois et tu peux le refaire.
+
+## Vocabulaire
+
+| Mot | Sens |
+| --- | --- |
+| Projet | Une mission : son scope, son historique, ses identités |
+| Envoi | Des octets partis sur une connexion |
+| Requête | Une requête HTTP reconnue dans les octets envoyés. Elle peut partir en plusieurs envois |
+| Réponse | Ce qui a été lu en retour |
+| Échange | Une requête associée à sa réponse. C'est ce que tu vois dans l'historique |
+| Séquence | Des envois, des attentes et des lectures, sur une ou plusieurs connexions |
+| Auteur | Qui a envoyé : toi, un agent nommé, ou le proxy |
+
+Envoi, requête et réponse sont séparés pour une bonne raison. Une race condition retient le dernier octet : une requête part donc en deux envois. Et en request smuggling, la réponse reçue peut être celle d'une autre requête.
+
+## Utiliser le moteur ailleurs
+
+Un autre programme Go peut importer le moteur seul, sans le proxy, l'historique ni l'UI. Il vérifie alors lui-même ses requêtes et ouvre lui-même les connexions : ses règles restent les siennes.

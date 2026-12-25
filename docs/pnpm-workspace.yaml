@@ -1,0 +1,7 @@
+# VitePress 1 asks for Vite 5, whose development server has known flaws.
+overrides:
+  vite: ^6.4.6
+
+# Its binary comes as a package: the script has nothing left to do.
+allowBuilds:
+  esbuild: false
