@@ -16,14 +16,14 @@ import (
 // A Rule changes one thing in the requests or the responses that go through the
 // proxy.
 type Rule struct {
-	ID string `json:"id,omitzero"`
+	ID string `json:"id,omitzero" mask:"-"`
 	// On is "request" or "response".
-	On string `json:"on"`
+	On string `json:"on" mask:"-"`
 	// Part is "line" for the start line, "header", or "body" for the body without
 	// its chunks and its compression.
-	Part string `json:"part"`
+	Part string `json:"part" mask:"-"`
 	// Action is "replace", "add" or "remove".
-	Action string `json:"action"`
+	Action string `json:"action" mask:"-"`
 	// Name is that of the headers concerned, whatever its case.
 	Name string `json:"name,omitzero"`
 	// Find is the text to replace or remove. Every occurrence is. For a header, no

@@ -195,7 +195,7 @@ type IgnoredHost struct {
 
 // A Problem is something that happened to connections of a host.
 type Problem struct {
-	Kind   string    `json:"kind"`
+	Kind   string    `json:"kind" mask:"-"`
 	Host   string    `json:"host"`
 	Count  int       `json:"count"`
 	Last   time.Time `json:"last"`
@@ -230,12 +230,13 @@ const (
 )
 
 // ProxyStatus returns what goes on in the live proxy.
-func (s *Service) ProxyStatus(ctx context.Context) (*ProxyStatus, error) {
-	ctx, p, release, err := s.use(ctx)
+func (s *Service) ProxyStatus(ctx context.Context, actor string, _ struct{}) (answer *ProxyStatus, err error) {
+	ctx, p, release, err := s.useFor(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	defer show(p, &answer, &err)
 	v := &ProxyStatus{
 		Address: s.options.Proxy, Settings: p.currentSettings(), KeptConnections: p.keptConnections(),
 		Ignored: []IgnoredHost{}, Problems: []Problem{},
@@ -313,7 +314,7 @@ type Certificate struct {
 
 // Certificate returns the certificate that a browser has to trust. Its private
 // key never leaves the folder of Voight.
-func (s *Service) Certificate(context.Context, struct{}) (*Certificate, error) {
+func (s *Service) Certificate(context.Context, string, struct{}) (*Certificate, error) {
 	a := s.options.Authority
 	if a == nil {
 		return nil, &Error{Kind: KindNotFound, Message: "this Voight has no certificate authority"}

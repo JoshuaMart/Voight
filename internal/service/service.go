@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -68,6 +69,7 @@ type project struct {
 	lastRule int            // the number of the last one made
 
 	traffic traffic
+	secrets secrets
 }
 
 // New prepares a service. [Service.Open] opens its first project.
@@ -98,6 +100,20 @@ func (s *Service) use(ctx context.Context) (_ context.Context, p *project, relea
 		cancel(nil)
 		p.running.Done()
 	}, nil
+}
+
+// useFor is use for an operation whose answer goes to an actor. The operation
+// defers show with the reader returned.
+func (s *Service) useFor(ctx context.Context, actor string) (_ context.Context, v *reader, release func(), err error) {
+	ctx, p, release, err := s.use(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if v, err = p.readFor(ctx, actor); err != nil {
+		release()
+		return nil, nil, nil, err
+	}
+	return ctx, v, release, nil
 }
 
 // close stops what is running on the project, waits until its results are
@@ -295,21 +311,38 @@ func openProject(name, path string, create bool) (*project, error) {
 	return p, nil
 }
 
-// Export copies the open project to a new file, complete on its own.
-func (s *Service) Export(ctx context.Context, path string) error {
-	ctx, p, release, err := s.use(ctx)
+// An Export is a copy of a project just written.
+type Export struct {
+	Path string `json:"path"`
+	// Blank is true when stars take the place of the secrets.
+	Blank bool `json:"blank,omitzero"`
+}
+
+// Export copies the open project to a new file, complete on its own. That of an
+// agent has stars in place of the secrets: a file is one more way to read them.
+func (s *Service) Export(ctx context.Context, actor, path string) (answer *Export, err error) {
+	ctx, v, release, err := s.useFor(ctx, actor)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
+	defer show(v, &answer, &err)
 	if !filepath.IsAbs(path) {
-		return invalid("%q is not an absolute path", path)
+		return nil, invalid("%q is not an absolute path", path)
 	}
-	err = p.store.Export(ctx, path)
+	if v.secrets == nil {
+		err = v.store.Export(ctx, path)
+	} else {
+		work := filepath.Join(s.options.Dir, ".export-"+rand.Text())
+		err = v.store.ExportBlank(ctx, path, work, v.blanker())
+	}
 	if errors.Is(err, fs.ErrExist) {
-		return invalid("%s already exists", path)
+		return nil, invalid("%s already exists", path)
 	}
-	return wrap(err, "")
+	if err != nil {
+		return nil, v.failure(ctx, err)
+	}
+	return &Export{Path: path, Blank: v.secrets != nil}, nil
 }
 
 // Rebuild computes again what the history derives from the bytes, and returns

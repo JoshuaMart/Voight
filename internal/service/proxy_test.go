@@ -88,7 +88,7 @@ func configure(t *testing.T, s *Service, r ConfigureRequest) *Configuration {
 
 func status(t *testing.T, s *Service) *ProxyStatus {
 	t.Helper()
-	v, err := s.ProxyStatus(t.Context())
+	v, err := s.ProxyStatus(t.Context(), Owner, struct{}{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestProxyRules(t *testing.T) {
 	if !strings.HasPrefix(l.bytes(), "GET /b HTTP/1.1\r\n") {
 		t.Errorf("the target got %q", l.bytes())
 	}
-	r, err := s.Read(t.Context(), ReadRequest{ID: "e1"})
+	r, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,10 +189,10 @@ func TestProxyRules(t *testing.T) {
 		t.Errorf("got %+v, %+v", r.Exchange, r)
 	}
 	for side, want := range map[string]string{"browser-request": get(l, "127.0.0.1", "/a"), "browser-response": response("Server: a\r\n", "root")} {
-		if data, cut, err := s.Raw(t.Context(), "e1", side, 0); string(data) != want || cut || err != nil {
+		if data, cut, err := raw(t, s, "e1", side, 0); string(data) != want || cut || err != nil {
 			t.Errorf("%s: got %q, %v, %v", side, data, cut, err)
 		}
-		if r, err := s.Read(t.Context(), ReadRequest{ID: "e1", Side: side, From: 2, Length: 3}); err != nil || shown(map[bool]*BrowserForm{true: r.BrowserRequest, false: r.BrowserResponse}[side == "browser-request"].Excerpt) != want[2:5] {
+		if r, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e1", Side: side, From: 2, Length: 3}); err != nil || shown(map[bool]*BrowserForm{true: r.BrowserRequest, false: r.BrowserResponse}[side == "browser-request"].Excerpt) != want[2:5] {
 			t.Errorf("%s: got %+v, %v", side, r, err)
 		}
 	}
@@ -206,7 +206,7 @@ func TestProxyRules(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 	file := filepath.Join(t.TempDir(), "a.har")
-	if _, err := s.ExportHAR(t.Context(), HARRequest{File: file}); err != nil {
+	if _, err := s.ExportHAR(t.Context(), Owner, HARRequest{File: file}); err != nil {
 		t.Fatal(err)
 	}
 	if comment := readHAR(t, file).Log.Entries[0].Comment; !strings.Contains(comment, "r3 changed the request") || !strings.Contains(comment, lostBrowser) {
@@ -232,10 +232,10 @@ func TestProxyRules(t *testing.T) {
 	visitThrough(t, address).ask(get(l, "127.0.0.1", "/c"), "HTTP")
 	configure(t, s, ConfigureRequest{RemoveRules: []string{"r2", "r4"}})
 	visitThrough(t, address).ask(get(l, "127.0.0.1", "/c"), response("Server: a\r\n", "user"))
-	if _, err := s.Read(t.Context(), ReadRequest{ID: "e3", Side: "browser-request"}); err == nil || !strings.Contains(err.Error(), "no rule changed it") {
+	if _, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e3", Side: "browser-request"}); err == nil || !strings.Contains(err.Error(), "no rule changed it") {
 		t.Errorf("got %v", err)
 	}
-	if _, _, err := s.Raw(t.Context(), "e3", "browser-response", 0); kindOf(err) != KindNotFound {
+	if _, _, err := raw(t, s, "e3", "browser-response", 0); kindOf(err) != KindNotFound {
 		t.Errorf("got %v", err)
 	}
 }
@@ -260,7 +260,7 @@ func TestReadWebSocket(t *testing.T) {
 	io.WriteString(v, "\x82\x83\x00\x00\x00\x00\xff\x00\x01")
 	io.ReadFull(v.r, make([]byte, 99*12))
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
-		r, err := s.Read(t.Context(), ReadRequest{ID: "e1"})
+		r, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e1"})
 		if err != nil || time.Now().After(deadline) {
 			t.Fatalf("got %+v, %v", r, err)
 		}
@@ -275,7 +275,7 @@ func TestReadWebSocket(t *testing.T) {
 	read := func(r ReadRequest) *Reading {
 		t.Helper()
 		r.ID = "e1"
-		reading, err := s.Read(t.Context(), r)
+		reading, err := s.Read(t.Context(), Owner, r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,10 +307,10 @@ func TestReadWebSocket(t *testing.T) {
 	if r := read(ReadRequest{Grep: "message 0", From: 0}); *r.Found != 10 || r.Matches[0].Message != 1 || r.Matches[0].Side != "messages" {
 		t.Errorf("got %d, %+v", *r.Found, r.Matches)
 	}
-	if data, cut, err := s.Raw(t.Context(), "e1", "messages", 1); string(data) != "message 00" || cut || err != nil {
+	if data, cut, err := raw(t, s, "e1", "messages", 1); string(data) != "message 00" || cut || err != nil {
 		t.Errorf("got %q, %v", data, err)
 	}
-	if _, _, err := s.Raw(t.Context(), "e1", "messages", 102); kindOf(err) != KindNotFound {
+	if _, _, err := raw(t, s, "e1", "messages", 102); kindOf(err) != KindNotFound {
 		t.Errorf("got %v", err)
 	}
 	if got := search(t, s, SearchRequest{Text: "message 42", In: "response"}); got != "e1" {
@@ -323,12 +323,12 @@ func TestReadWebSocket(t *testing.T) {
 		{Side: "messages", Message: 102}, {Side: "messages", Length: 3}, {Message: 1}, {Side: "messages", View: "head"}, {Side: "messages", Message: 1, Grep: "a"},
 	} {
 		r.ID = "e1"
-		if _, err := s.Read(t.Context(), r); kindOf(err) != KindInvalid {
+		if _, err := s.Read(t.Context(), Owner, r); kindOf(err) != KindInvalid {
 			t.Errorf("%+v: got %v", r, err)
 		}
 	}
 	file := filepath.Join(t.TempDir(), "a.har")
-	if _, err := s.ExportHAR(t.Context(), HARRequest{File: file}); err != nil {
+	if _, err := s.ExportHAR(t.Context(), Owner, HARRequest{File: file}); err != nil {
 		t.Fatal(err)
 	}
 	entry := readHAR(t, file).Log.Entries[0]
@@ -376,7 +376,7 @@ func TestProxyFullDisk(t *testing.T) {
 	if err := file.WritePending(); err != nil {
 		t.Fatal(err)
 	}
-	result, err := s.Search(t.Context(), SearchRequest{Limit: 1000})
+	result, err := s.Search(t.Context(), Owner, SearchRequest{Limit: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}

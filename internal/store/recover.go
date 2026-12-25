@@ -13,7 +13,7 @@ import (
 // recorded of it: the sequences, and the connections of the browser.
 func (s *Store) recover() (Recovered, error) {
 	var done Recovered
-	sequences, err := s.interrupted("SELECT id, actor, at, scheme, host, port FROM sequence WHERE ended_at IS NULL ORDER BY id")
+	sequences, err := s.interrupted("SELECT id, actor, at, scheme, host, port, coalesce(base_id, 0) FROM sequence WHERE ended_at IS NULL ORDER BY id")
 	if err != nil {
 		return done, err
 	}
@@ -23,7 +23,7 @@ func (s *Store) recover() (Recovered, error) {
 		}
 		done.Sequences++
 	}
-	browser, err := s.interrupted(`SELECT id, actor, coalesce(ready_at, connected_at, dialed_at, 0), scheme, host, port
+	browser, err := s.interrupted(`SELECT id, actor, coalesce(ready_at, connected_at, dialed_at, 0), scheme, host, port, 0
 		FROM connection WHERE sequence_id IS NULL AND ended_at IS NULL ORDER BY id`)
 	if err != nil {
 		return done, err
@@ -49,7 +49,7 @@ func (s *Store) interrupted(query string) ([]*Recording, error) {
 	for rows.Next() {
 		r := &Recording{store: s}
 		var at int64
-		if err := rows.Scan(&r.id, &r.plan.Actor, &at, &r.plan.Scheme, &r.plan.Host, &r.plan.Port); err != nil {
+		if err := rows.Scan(&r.id, &r.plan.Actor, &at, &r.plan.Scheme, &r.plan.Host, &r.plan.Port, &r.plan.Base); err != nil {
 			return nil, err
 		}
 		r.clock.base = time.Unix(0, at)

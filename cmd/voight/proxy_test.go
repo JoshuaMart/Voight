@@ -167,7 +167,7 @@ func TestProxyAddress(t *testing.T) {
 func TestProxyNeverReachesVoight(t *testing.T) {
 	d := start(t, t.TempDir())
 	home := daemon.Home(d.home)
-	api, _, err := home.Find()
+	api, _, err := home.Find("")
 	if err != nil {
 		t.Fatal(err)
 	}

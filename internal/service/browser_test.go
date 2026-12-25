@@ -456,7 +456,7 @@ func TestChrome(t *testing.T) {
 					inScope++
 				}
 			}
-			result, err := s.Search(t.Context(), SearchRequest{Host: "127.0.0.1", Limit: 1000})
+			result, err := s.Search(t.Context(), Owner, SearchRequest{Host: "127.0.0.1", Limit: 1000})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -475,7 +475,7 @@ func TestChrome(t *testing.T) {
 			if got := search(t, s, SearchRequest{Text: "the same words the same words"}); got == "" {
 				t.Error("the messages of the WebSocket are not found")
 			}
-			found, _ := s.Search(t.Context(), SearchRequest{Path: "/events"})
+			found, _ := s.Search(t.Context(), Owner, SearchRequest{Path: "/events"})
 			if len(found.Exchanges) != 1 {
 				t.Errorf("got %+v", found.Exchanges)
 			}

@@ -1,0 +1,380 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+
+	"github.com/JoshuaMart/voight/engine"
+)
+
+// Heads is where the secrets of an exchange are.
+type Heads struct {
+	Exchange int64
+	// Open is true while more may come.
+	Open bool
+	// Heads are those of the messages, the request first. A body may follow the
+	// head of a request.
+	Heads [][]byte
+	// Leftover is what came after the last response expected.
+	Leftover []byte
+}
+
+// headStart is how much of a request is read to find its head. Few are longer,
+// and an upload is not read whole.
+const headStart = 16 << 10
+
+// Heads returns the heads of the exchanges after one, in their order, at most
+// limit, or those of the exchanges given.
+func (s *Store) Heads(ctx context.Context, after int64, limit int, only []int64) ([]Heads, error) {
+	where, args := "e.id > ? ORDER BY e.id LIMIT ?", []any{after, limit}
+	if only != nil {
+		list, err := json.Marshal(only)
+		if err != nil {
+			return nil, err
+		}
+		where, args = "e.id IN (SELECT value FROM json_each(?)) ORDER BY e.id", []any{string(list)}
+	}
+	rows, err := s.reads.QueryContext(ctx, `SELECT e.id, e.outcome IS NULL AND e.unsent = '', q.id IS NOT NULL, coalesce(q.size, 0),
+		CASE WHEN q.start IS NOT NULL THEN (SELECT substr(b.data, q.start - s.start + 1, min(q.size, ?1)) FROM send s JOIN blob b ON b.id = s.blob_id
+			WHERE s.connection_id = q.connection_id AND s.start <= q.start ORDER BY s.start DESC, s.id DESC LIMIT 1) END,
+		(SELECT substr(data, 1, ?1) FROM blob WHERE id = q.blob_id),
+		(SELECT b.data FROM connection c JOIN blob b ON b.id = c.leftover_id WHERE c.id = e.connection_id AND c.leftover_exchange_id = e.id)
+		FROM exchange e LEFT JOIN request q ON q.exchange_id = e.id WHERE `+where, append([]any{headStart}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := []Heads{}
+	var whole []int // those whose request has to be read in full
+	at := map[int64]int{}
+	for rows.Next() {
+		var h Heads
+		var asked bool
+		var size int64
+		var sent, other []byte
+		if err := rows.Scan(&h.Exchange, &h.Open, &asked, &size, &sent, &other, &h.Leftover); err != nil {
+			return nil, err
+		}
+		if asked && other == nil && int64(len(sent)) < size && !hasHead(sent) {
+			whole = append(whole, len(all))
+		}
+		h.Heads = append(h.Heads, sent, other)
+		at[h.Exchange] = len(all)
+		all = append(all, h)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(all) == 0 {
+		return all, err
+	}
+	for _, i := range whole {
+		r, err := s.Request(ctx, all[i].Exchange)
+		if err != nil {
+			return nil, err
+		}
+		all[i].Heads[0] = r.Bytes
+	}
+	responses, err := s.reads.QueryContext(ctx, `SELECT r.exchange_id, r.head, (SELECT substr(data, 1, ?) FROM blob WHERE id = r.changed_id)
+		FROM response r WHERE r.exchange_id BETWEEN ? AND ? ORDER BY r.exchange_id, r.id`, headStart, all[0].Exchange, all[len(all)-1].Exchange)
+	if err != nil {
+		return nil, err
+	}
+	defer responses.Close()
+	for responses.Next() {
+		var id int64
+		var head, changed []byte
+		if err := responses.Scan(&id, &head, &changed); err != nil {
+			return nil, err
+		}
+		if i, asked := at[id]; asked {
+			all[i].Heads = append(all[i].Heads, head, changed)
+		}
+	}
+	return all, responses.Err()
+}
+
+func hasHead(data []byte) bool {
+	return bytes.Contains(data, []byte("\n\r\n")) || bytes.Contains(data, []byte("\n\n"))
+}
+
+// SettingsSince returns the values that the settings with a prefix took after a
+// change, and the last change looked at.
+func (s *Store) SettingsSince(ctx context.Context, prefix string, after int64) (values []json.RawMessage, last int64, err error) {
+	rows, err := s.reads.QueryContext(ctx, "SELECT id, name, value FROM setting WHERE id > ? ORDER BY id", after)
+	if err != nil {
+		return nil, after, err
+	}
+	defer rows.Close()
+	last = after
+	for rows.Next() {
+		var name, value string
+		if err := rows.Scan(&last, &name, &value); err != nil {
+			return nil, after, err
+		}
+		if strings.HasPrefix(name, prefix) {
+			values = append(values, json.RawMessage(value))
+		}
+	}
+	return values, last, rows.Err()
+}
+
+// Templates returns what was asked for in the sends that have the request of an
+// exchange, where the names of secrets were replaced.
+func (s *Store) Templates(ctx context.Context, exchange int64) (all [][]byte, err error) {
+	rows, err := s.reads.QueryContext(ctx, `SELECT t.data FROM request q JOIN send s ON s.connection_id = q.connection_id
+		JOIN blob b ON b.id = s.blob_id JOIN blob t ON t.id = s.template_id
+		WHERE q.exchange_id = ? AND s.start < q.start + q.size AND s.start + b.size > q.start ORDER BY s.start, s.id`, exchange)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		all = append(all, data)
+	}
+	return all, rows.Err()
+}
+
+// A Blanker takes secrets out of a project.
+type Blanker struct {
+	// Blank replaces the bytes of the secrets, and keeps the size of the data. cut
+	// is true when the end of the data is missing.
+	Blank func(data []byte, cut bool) []byte
+	// Clean tells whether the body of a message, as a reader sees it, has no secret
+	// left. head is that of the message, and method that of the request.
+	Clean func(head, body []byte, response bool, method string, cut bool) bool
+}
+
+// ExportBlank writes the project to a new file without its secrets. work is a
+// path for a complete copy, which is removed at the end.
+func (s *Store) ExportBlank(ctx context.Context, path, work string, b Blanker) (err error) {
+	if _, err := os.Lstat(path); err == nil {
+		return os.ErrExist
+	}
+	if err := s.Export(ctx, work); err != nil {
+		return err
+	}
+	defer func() {
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+			os.Remove(work + suffix)
+		}
+	}()
+	db, err := connect(work)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := b.apply(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// The pages that the changes freed still have the old bytes: this copy has
+	// none of them.
+	return (&Store{path: work}).Export(ctx, path)
+}
+
+// blanked are the columns that have more than words of Voight, with what tells
+// that their end is missing.
+var blanked = []struct{ table, key, column, cut string }{
+	{"blob", "id", "data", "size > length(data)"},
+	{"response", "id", "head", "NOT complete AND blob_id IS NULL"},
+	{"journal", "id", "data", "size > length(data)"},
+	{"exchange", "id", "method", "0"},
+	{"exchange", "id", "path", "0"},
+	{"exchange", "id", "type", "0"},
+	{"exchange", "id", "unsent", "0"},
+	{"exchange", "id", "rules", "0"},
+	{"sequence", "id", "error", "0"},
+	{"connection", "id", "name", "0"},
+	{"connection", "id", "error", "0"},
+	{"connection", "id", "tls", "0"},
+	{"connection", "id", "client_tls", "0"},
+	{"message", "id", "problem", "0"},
+	{"note", "id", "text", "0"},
+	{"setting", "id", "value", "0"},
+	{"gap", "id", "reason", "0"},
+}
+
+func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {
+	for _, c := range blanked {
+		for last := int64(0); ; {
+			var data []byte
+			var cut bool
+			err := tx.QueryRowContext(ctx, "SELECT "+c.key+", CAST("+c.column+" AS BLOB), "+c.cut+" FROM "+c.table+
+				" WHERE "+c.key+" > ? AND "+c.column+" IS NOT NULL ORDER BY "+c.key+" LIMIT 1", last).Scan(&last, &data, &cut)
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			clean := b.Blank(data, cut)
+			if bytes.Equal(clean, data) {
+				continue
+			}
+			set, value := c.column+" = ?", any(string(clean))
+			if c.table == "blob" {
+				set = "hash = NULL, " + set // that of bytes that are no longer there
+			}
+			if c.table == "blob" || c.column == "head" || c.table == "journal" {
+				value = clean
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE "+c.table+" SET "+set+" WHERE "+c.key+" = ?", value, last); err != nil {
+				return err
+			}
+		}
+	}
+	for _, rest := range []func(context.Context, *sql.Tx) error{b.tags, b.steps, b.sends, b.responses, b.messages} {
+		if err := rest(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// tags and steps have no key of one column.
+func (b Blanker) tags(ctx context.Context, tx *sql.Tx) error {
+	names, err := column[string](tx, "SELECT DISTINCT name FROM tag")
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if clean := string(b.Blank([]byte(name), false)); clean != name {
+			if _, err := tx.ExecContext(ctx, "UPDATE OR REPLACE tag SET name = ? WHERE name = ?", clean, name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (b Blanker) steps(ctx context.Context, tx *sql.Tx) error {
+	for _, name := range []string{"detail", "error"} {
+		values, err := column[string](tx, "SELECT DISTINCT "+name+" FROM step")
+		if err != nil {
+			return err
+		}
+		for _, value := range values {
+			if clean := string(b.Blank([]byte(value), false)); clean != value {
+				if _, err := tx.ExecContext(ctx, "UPDATE step SET "+name+" = ? WHERE "+name+" = ?", clean, value); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// sends looks for what is cut between two sends of a sequence.
+func (b Blanker) sends(ctx context.Context, tx *sql.Tx) error {
+	connections, err := column[int64](tx, "SELECT connection_id FROM send WHERE step IS NOT NULL GROUP BY connection_id HAVING count(*) > 1")
+	if err != nil {
+		return err
+	}
+	for _, connection := range connections {
+		for _, name := range []string{"blob_id", "template_id"} {
+			blobs, err := column[int64](tx, "SELECT coalesce("+name+", blob_id) FROM send WHERE connection_id = ? ORDER BY id", connection)
+			if err != nil {
+				return err
+			}
+			var all []byte
+			ends := make([]int, len(blobs))
+			for i, blob := range blobs {
+				var data []byte
+				if err := tx.QueryRowContext(ctx, "SELECT data FROM blob WHERE id = ?", blob).Scan(&data); err != nil {
+					return err
+				}
+				all = append(all, data...)
+				ends[i] = len(all)
+			}
+			clean, from := b.Blank(all, false), 0
+			for i, end := range ends {
+				if !bytes.Equal(clean[from:end], all[from:end]) {
+					if _, err := tx.ExecContext(ctx, "UPDATE blob SET hash = NULL, data = ? WHERE id = ?", clean[from:end], blobs[i]); err != nil {
+						return err
+					}
+				}
+				from = end
+			}
+		}
+	}
+	return nil
+}
+
+// responses looks at what the chunks and the compression of the bodies hide. One
+// that has a secret is taken out, and reads as a body that was not kept.
+func (b Blanker) responses(ctx context.Context, tx *sql.Tx) error {
+	for last := int64(0); ; {
+		var blob sql.NullInt64
+		var head, body []byte
+		var method string
+		var cut bool
+		err := tx.QueryRowContext(ctx, `SELECT r.id, r.head, r.method, b.id, b.data, b.size > length(b.data) OR NOT r.complete FROM response r JOIN blob b ON b.id = r.blob_id
+			WHERE r.id > ? ORDER BY r.id LIMIT 1`, last).Scan(&last, &head, &method, &blob, &body, &cut)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !b.Clean(head, body, true, method, cut) {
+			if _, err := tx.ExecContext(ctx, "UPDATE blob SET hash = NULL, data = x'' WHERE id = ?", blob.Int64); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// messages does the same for those in one piece: what was sent, and what the
+// browser had.
+func (b Blanker) messages(ctx context.Context, tx *sql.Tx) error {
+	blobs, err := column[int64](tx, `SELECT blob_id FROM send UNION SELECT template_id FROM send WHERE template_id IS NOT NULL
+		UNION SELECT blob_id FROM request WHERE blob_id IS NOT NULL UNION SELECT changed_id FROM response WHERE changed_id IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	for _, blob := range blobs {
+		var data []byte
+		var cut bool
+		if err := tx.QueryRowContext(ctx, "SELECT data, size > length(data) FROM blob WHERE id = ?", blob).Scan(&data, &cut); err != nil {
+			return err
+		}
+		changed := false
+		blank := func(m *engine.Message, response bool, offset int) {
+			body := m.Body
+			if len(body.Bytes) > 0 && !b.Clean(m.Raw[:body.Offset], body.Bytes, response, "", cut) {
+				copy(data[offset+body.Offset:], bytes.Repeat([]byte("*"), len(body.Bytes)))
+				changed = true
+			}
+		}
+		if bytes.HasPrefix(data, []byte("HTTP/")) {
+			resp, _ := engine.ParseResponse(data, "")
+			blank(&resp.Message, true, 0)
+		} else {
+			requests, _ := engine.ParseRequests(bytes.Clone(data))
+			for _, r := range requests {
+				blank(&r.Message, false, int(r.Offset))
+			}
+		}
+		if changed {
+			if _, err := tx.ExecContext(ctx, "UPDATE blob SET hash = NULL, data = ? WHERE id = ?", data, blob); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

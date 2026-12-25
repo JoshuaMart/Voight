@@ -16,6 +16,8 @@ type Client struct {
 	Token   string
 	// JSON asks for JSON answers rather than text.
 	JSON bool
+	// Note, if set, receives why raw bytes are not the exact ones.
+	Note func(string)
 }
 
 // An AnswerError is a call that failed. Its text is the answer, in the format
@@ -53,6 +55,9 @@ func (c *Client) Call(ctx context.Context, name string, request any) ([]byte, er
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
+	if note := response.Header.Get(noteHeader); note != "" && c.Note != nil {
+		c.Note(note)
+	}
 	switch {
 	case err != nil:
 		return nil, err

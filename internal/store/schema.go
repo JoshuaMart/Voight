@@ -227,4 +227,13 @@ CREATE TABLE gap (
 	exchanges  INTEGER NOT NULL,
 	reason     TEXT NOT NULL
 ) STRICT;
+`, `
+-- What was asked for, when the bytes sent have the value of a secret in place of
+-- its name: {{e412.cookie}}.
+ALTER TABLE send ADD COLUMN template_id INTEGER REFERENCES blob;
+
+-- The exchange that the sequence replays. Its own exchanges have it too, once they
+-- are known.
+ALTER TABLE sequence ADD COLUMN base_id INTEGER REFERENCES exchange;
+CREATE INDEX exchange_base ON exchange(base_id) WHERE base_id IS NOT NULL;
 `}

@@ -27,10 +27,10 @@ const (
 // An Error is a call that did not do what it was for. An answer of the target,
 // or its silence, is never one.
 type Error struct {
-	Kind    Kind   `json:"kind"`
+	Kind    Kind   `json:"kind" mask:"-"`
 	Message string `json:"message"`
 	// Exchanges are those recorded for a send that did not leave.
-	Exchanges []string `json:"exchanges,omitzero"`
+	Exchanges []string `json:"exchanges,omitzero" mask:"-"`
 }
 
 // Error implements error.

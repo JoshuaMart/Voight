@@ -127,7 +127,7 @@ type ConfigureRequest struct {
 
 // A Configuration is the settings in force.
 type Configuration struct {
-	Project string `json:"project"`
+	Project string `json:"project" mask:"-"`
 	Settings
 	// KeptConnections is how many connections of the browser, opened before a
 	// change, are still treated as they were then.
@@ -142,7 +142,7 @@ type Change struct {
 	ID    int64          `json:"id"`
 	Name  string         `json:"name"`
 	Value jsontext.Value `json:"value"`
-	Actor string         `json:"actor"`
+	Actor string         `json:"actor" mask:"-"`
 	At    time.Time      `json:"at"`
 }
 
@@ -151,12 +151,13 @@ const maxChanges = 50
 
 // Configure changes the settings of the open project and returns them. It
 // applies to the connections that open next.
-func (s *Service) Configure(ctx context.Context, actor string, r ConfigureRequest) (*Configuration, error) {
-	ctx, p, release, err := s.use(ctx)
+func (s *Service) Configure(ctx context.Context, actor string, r ConfigureRequest) (answer *Configuration, err error) {
+	ctx, p, release, err := s.useFor(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	defer show(p, &answer, &err)
 	if r.Before < 0 || r.Before > 0 && !r.History {
 		return nil, invalid("\"before\" is the identifier of a change, and goes with the history")
 	}

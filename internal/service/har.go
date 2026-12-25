@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -36,6 +37,8 @@ type HARRequest struct {
 type HARExport struct {
 	File      string `json:"file"`
 	Exchanges int    `json:"exchanges"`
+	// Masked is true for an agent: the file has labels in place of the secrets.
+	Masked bool `json:"masked,omitzero"`
 	// Lost is what the format cannot hold. The comment of each entry says it too.
 	Lost []Loss `json:"lost,omitempty"`
 	// Unwritten are the sequences whose exchanges are not there, since they cannot
@@ -83,14 +86,14 @@ type (
 		Connection string      `json:"connection,omitempty"`
 		Comment    string      `json:"comment"`
 		// The names are those that Chrome gives.
-		Type     string         `json:"_resourceType,omitempty"`
+		Type     string         `json:"_resourceType,omitempty" mask:"-"`
 		Messages []harWebSocket `json:"_webSocketMessages,omitempty"`
 
 		lost []string
 	}
 	harWebSocket struct {
-		Type   string  `json:"type"` // "send" or "receive"
-		Time   float64 `json:"time"` // seconds since 1970
+		Type   string  `json:"type" mask:"-"` // "send" or "receive"
+		Time   float64 `json:"time"`          // seconds since 1970
 		Opcode int     `json:"opcode"`
 		Data   string  `json:"data"` // in base64 unless it is a text
 	}
@@ -126,7 +129,7 @@ type (
 		Compression int64  `json:"compression,omitzero"`
 		Type        string `json:"mimeType"`
 		Text        string `json:"text,omitempty"`
-		Encoding    string `json:"encoding,omitempty"`
+		Encoding    string `json:"encoding,omitempty" mask:"-"`
 	}
 	harField struct {
 		Name  string `json:"name"`
@@ -152,8 +155,9 @@ type (
 )
 
 // ExportHAR writes the exchanges selected to a new HAR 1.2 file, the oldest
-// first. The file has their secrets in clear, as the project does.
-func (s *Service) ExportHAR(ctx context.Context, r HARRequest) (*HARExport, error) {
+// first. The file of the owner has their secrets in clear, as the project does, and
+// that of an agent does not.
+func (s *Service) ExportHAR(ctx context.Context, actor string, r HARRequest) (answer *HARExport, err error) {
 	filter, err := r.filter()
 	if err != nil {
 		return nil, err
@@ -161,16 +165,17 @@ func (s *Service) ExportHAR(ctx context.Context, r HARRequest) (*HARExport, erro
 	if !filepath.IsAbs(r.File) {
 		return nil, invalid("%q is not an absolute path", r.File)
 	}
-	ctx, p, release, err := s.use(ctx)
+	ctx, p, release, err := s.useFor(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	defer show(p, &answer, &err)
 	limit := r.Limit
 	if limit == 0 {
 		limit = math.MaxInt32
 	}
-	export := &HARExport{File: r.File}
+	export := &HARExport{File: r.File, Masked: p.secrets != nil}
 	for _, id := range p.store.Unwritten() {
 		export.Unwritten = append(export.Unwritten, sequenceID(id))
 	}
@@ -201,7 +206,7 @@ func (p *project) failure(ctx context.Context, err error) error {
 	return wrap(err, "")
 }
 
-func (p *project) writeHAR(ctx context.Context, file io.Writer, found []store.Exchange, export *HARExport) error {
+func (p *reader) writeHAR(ctx context.Context, file io.Writer, found []store.Exchange, export *HARExport) error {
 	version := "devel"
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
 		version = info.Main.Version
@@ -230,6 +235,9 @@ func (p *project) writeHAR(ctx context.Context, file io.Writer, found []store.Ex
 			w.WriteByte(',')
 		}
 		w.WriteByte('\n')
+		if p.secrets != nil {
+			entry = rewrite(reflect.ValueOf(entry), p).Interface().(*harEntry)
+		}
 		if err := json.MarshalWrite(w, entry, jsontext.AllowInvalidUTF8(true)); err != nil {
 			return err
 		}
@@ -248,7 +256,7 @@ func (p *project) writeHAR(ctx context.Context, file io.Writer, found []store.Ex
 	return w.Flush()
 }
 
-func (p *project) harEntry(ctx context.Context, e store.Exchange) (*harEntry, error) {
+func (p *reader) harEntry(ctx context.Context, e store.Exchange) (*harEntry, error) {
 	entry := &harEntry{Started: e.At.Format(time.RFC3339Nano)}
 	entry.Timings = harTimings{Blocked: -1, DNS: -1, Connect: -1}
 	entry.Request.harMessage, entry.Response.harMessage = noMessage, noMessage
@@ -272,7 +280,7 @@ func (p *project) harEntry(ctx context.Context, e store.Exchange) (*harEntry, er
 	case err != nil:
 		return nil, err
 	default:
-		entry.Request.set(req, lose)
+		entry.Request.set(p, req, lose)
 		if !req.start.IsZero() && !req.end.IsZero() {
 			entry.Timings.Send = toMillis(req.end.Sub(req.start))
 		}
@@ -286,7 +294,7 @@ func (p *project) harEntry(ctx context.Context, e store.Exchange) (*harEntry, er
 	case resp == nil:
 		lose(lostNoResponse)
 	default:
-		entry.Response.set(resp, lose)
+		entry.Response.set(p, resp, lose)
 		if !resp.start.IsZero() && !resp.end.IsZero() {
 			entry.Timings.Receive = toMillis(resp.end.Sub(resp.start))
 		}
@@ -338,8 +346,9 @@ func (p *project) harEntry(ctx context.Context, e store.Exchange) (*harEntry, er
 			if m.Outgoing {
 				message.Type = "send"
 			}
-			if message.Data = string(m.Data); m.Opcode != 1 || !utf8.Valid(m.Data) {
-				message.Data = base64.StdEncoding.EncodeToString(m.Data)
+			data := p.messageData(m)
+			if message.Data = string(data); m.Opcode != 1 || !utf8.Valid(data) {
+				message.Data = base64.StdEncoding.EncodeToString(data)
 			}
 			if m.Size > int64(len(m.Data)) {
 				lose(lostCut)
@@ -423,7 +432,7 @@ func (h *harMessage) set(m *message, startLine string, lose func(string)) {
 
 func valid(b []byte) string { return strings.ToValidUTF8(string(b), "\uFFFD") }
 
-func (h *harRequest) set(m *message, lose func(string)) {
+func (h *harRequest) set(v *reader, m *message, lose func(string)) {
 	req, _ := engine.ParseRequest(m.Raw)
 	h.Method, h.Version = valid(req.Method.Bytes), valid(req.Version.Bytes)
 	h.harMessage.set(m, h.Method+" "+valid(req.Target.Bytes)+" "+h.Version, lose)
@@ -433,10 +442,11 @@ func (h *harRequest) set(m *message, lose func(string)) {
 			h.Cookies = append(h.Cookies, harCookie{Name: name, Value: value})
 		}
 	}
-	if _, query, found := strings.Cut(valid(req.Target.Bytes), "?"); found {
+	// A secret is masked before it is cut in fields.
+	if _, query, found := strings.Cut(valid(v.text(req.Target.Bytes, false)), "?"); found {
 		h.Query = harFields(query)
 	}
-	content, _, problem := m.content()
+	content, _, problem := v.body(m)
 	if problem != "" && m.size == m.kept {
 		lose(lostDecoding)
 	}
@@ -455,7 +465,7 @@ func (h *harRequest) set(m *message, lose func(string)) {
 	}
 }
 
-func (h *harResponse) set(m *message, lose func(string)) {
+func (h *harResponse) set(v *reader, m *message, lose func(string)) {
 	resp, _ := engine.ParseResponse(m.head(), "HEAD")
 	h.Status, h.Text, h.Version = resp.Status, valid(resp.Reason.Bytes), valid(resp.Version.Bytes)
 	h.harMessage.set(m, fmt.Sprintf("%s %03d %s", h.Version, h.Status, h.Text), lose)
@@ -471,7 +481,7 @@ func (h *harResponse) set(m *message, lose func(string)) {
 	if locations := m.Lookup("Location"); len(locations) > 0 {
 		h.Redirect = valid(locations[0].Value.Bytes)
 	}
-	content, _, problem := m.content()
+	content, _, problem := v.body(m)
 	if problem != "" && m.size == m.kept {
 		lose(lostDecoding)
 	}

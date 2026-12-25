@@ -41,6 +41,11 @@ type Plan struct {
 	Host        string
 	Port        int
 	Connections []engine.Connection
+	// Base is the exchange that this one replays, or 0.
+	Base int64
+	// Templates are the bytes of the sends before the names of secrets were
+	// replaced, by connection and step.
+	Templates map[[2]int][]byte
 }
 
 // A StepDetail is what a step was asked to do.
@@ -113,7 +118,7 @@ func (r *Recording) ID() int64 { return r.id }
 
 func (r *Recording) begin(tx *sql.Tx) (err error) {
 	p, now := r.plan, r.clock.at(r.clock.base)
-	r.id, err = insert(tx, "INSERT INTO sequence (actor, at, scheme, host, port) VALUES (?, ?, ?, ?, ?)", p.Actor, now, p.Scheme, p.Host, p.Port)
+	r.id, err = insert(tx, "INSERT INTO sequence (actor, at, scheme, host, port, base_id) VALUES (?, ?, ?, ?, ?, nullif(?, 0))", p.Actor, now, p.Scheme, p.Host, p.Port, p.Base)
 	if err != nil {
 		return err
 	}
@@ -140,7 +145,13 @@ func (r *Recording) begin(tx *sql.Tx) (err error) {
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec("INSERT INTO send (connection_id, step, at, start, blob_id) VALUES (?, ?, ?, ?, ?)", id, j, now, start, blob); err != nil {
+				var template any
+				if data, found := p.Templates[[2]int{i, j}]; found {
+					if template, err = putBlob(tx, data); err != nil {
+						return err
+					}
+				}
+				if _, err := tx.Exec("INSERT INTO send (connection_id, step, at, start, blob_id, template_id) VALUES (?, ?, ?, ?, ?, ?)", id, j, now, start, blob, template); err != nil {
 					return err
 				}
 				start += len(send.Data)
@@ -369,8 +380,8 @@ func (s *Store) Refuse(plan Plan, reason string) (int64, error) {
 	r := &Recording{store: s, clock: clock{time.Now()}, plan: plan}
 	err := s.update(func(tx *sql.Tx) (err error) {
 		now := r.clock.at(r.clock.base)
-		r.id, err = insert(tx, "INSERT INTO sequence (actor, at, ended_at, scheme, host, port, outcome, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-			plan.Actor, now, now, plan.Scheme, plan.Host, plan.Port, OutcomeRefused, reason)
+		r.id, err = insert(tx, "INSERT INTO sequence (actor, at, ended_at, scheme, host, port, outcome, error, base_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0))",
+			plan.Actor, now, now, plan.Scheme, plan.Host, plan.Port, OutcomeRefused, reason, plan.Base)
 		for _, c := range plan.Connections {
 			if err == nil {
 				err = r.saveUnsent(tx, nil, c, reason)
@@ -605,13 +616,16 @@ func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engi
 		}
 		return known, err
 	}
-	var sequence any // NULL for the browser
+	var sequence, base any // NULL for the browser
 	if r.id != 0 {
 		sequence = r.id
 	}
-	return insert(tx, `INSERT INTO exchange (sequence_id, connection_id, actor, at, scheme, host, port, assumed, unsent, outcome,
-		request_size, response_size, wait, method, path, status, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sequence, connection, r.plan.Actor, at, r.plan.Scheme, r.plan.Host, r.plan.Port, e.Assumed, unsent, outcome,
+	if r.plan.Base != 0 {
+		base = r.plan.Base
+	}
+	return insert(tx, `INSERT INTO exchange (sequence_id, connection_id, base_id, actor, at, scheme, host, port, assumed, unsent, outcome,
+		request_size, response_size, wait, method, path, status, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sequence, connection, base, r.plan.Actor, at, r.plan.Scheme, r.plan.Host, r.plan.Port, e.Assumed, unsent, outcome,
 		requestSize, responseSize, wait, d.method, d.path, d.status, d.contentType)
 }
 

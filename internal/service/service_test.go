@@ -104,7 +104,7 @@ func mustSend(t *testing.T, s *Service, r SendRequest) *Sequence {
 
 func search(t *testing.T, s *Service, r SearchRequest) string {
 	t.Helper()
-	result, err := s.Search(t.Context(), r)
+	result, err := s.Search(t.Context(), Owner, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,11 +136,11 @@ func TestRawSendIsExact(t *testing.T) {
 	if len(answer.Exchanges) != 1 || len(answer.Exchanges[0].RequestNotices) < 3 || answer.Exchanges[0].Actor != "owner" {
 		t.Errorf("got %+v", answer.Exchanges)
 	}
-	data, cut, err := s.Raw(t.Context(), "e1", "request", 0)
+	data, cut, err := raw(t, s, "e1", "request", 0)
 	if string(data) != odd || cut || err != nil {
 		t.Errorf("recorded %q, %v, %v", data, cut, err)
 	}
-	if data, _, _ = s.Raw(t.Context(), "e1", "", 0); string(data) != response("", "ok") {
+	if data, _, _ = raw(t, s, "e1", "", 0); string(data) != response("", "ok") {
 		t.Errorf("recorded %q", data)
 	}
 
@@ -226,7 +226,7 @@ func TestScope(t *testing.T) {
 	if got := search(t, s, SearchRequest{NotSent: &yes, Text: "GET /b"}); got != "e2" {
 		t.Errorf("the refusal is not found: %q", got)
 	}
-	if r, err := s.Read(t.Context(), ReadRequest{ID: "s1"}); err != nil || r.Sequence.Outcome != "refused" {
+	if r, err := s.Read(t.Context(), Owner, ReadRequest{ID: "s1"}); err != nil || r.Sequence.Outcome != "refused" {
 		t.Errorf("got %+v, %v", r, err)
 	}
 
@@ -359,7 +359,7 @@ func TestSearchText(t *testing.T) {
 		}
 	}
 	for _, wrong := range []SearchRequest{{Host: "http://a"}, {Status: []string{"4x"}}, {Status: []string{"9-1"}}, {Sequence: "e1"}, {Before: "s1"}, {In: "x", Text: "a"}, {In: "request"}, {Limit: -1}, {Limit: 5000}} {
-		if _, err := s.Search(t.Context(), wrong); kindOf(err) != KindInvalid {
+		if _, err := s.Search(t.Context(), Owner, wrong); kindOf(err) != KindInvalid {
 			t.Errorf("%+v: got %v", wrong, err)
 		}
 	}
@@ -373,7 +373,7 @@ func TestRead(t *testing.T) {
 	read := func(r ReadRequest) *Reading {
 		t.Helper()
 		r.ID = "e1"
-		v, err := s.Read(t.Context(), r)
+		v, err := s.Read(t.Context(), Owner, r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -423,12 +423,12 @@ func TestRead(t *testing.T) {
 		{ID: "e1", JSON: "user.none"}, {ID: "e1", JSON: "user[0]"}, {ID: "e1", JSON: "user..id"}, {ID: "e1", JSON: "user.roles[9]"}, {ID: "e1", JSON: "text.a"}, {ID: "e1", JSON: "[", Side: "request"},
 		{ID: "x"}, {ID: "e0"}, {ID: "e-1"}, {ID: "e1", View: "tail"}, {ID: "e1", Side: "left"}, {ID: "e1", From: 3}, {ID: "e1", View: "body", From: -1}, {ID: "e1", View: "body", Grep: "a"}, {ID: "s1", View: "body"},
 	} {
-		if _, err := s.Read(t.Context(), r); kindOf(err) != KindInvalid {
+		if _, err := s.Read(t.Context(), Owner, r); kindOf(err) != KindInvalid {
 			t.Errorf("%+v: got %v", r, err)
 		}
 	}
 	for _, id := range []string{"e99", "s99"} {
-		if _, err := s.Read(t.Context(), ReadRequest{ID: id}); kindOf(err) != KindNotFound {
+		if _, err := s.Read(t.Context(), Owner, ReadRequest{ID: id}); kindOf(err) != KindNotFound {
 			t.Errorf("%s: got %v", id, err)
 		}
 	}
@@ -469,6 +469,15 @@ func TestNoRecordNoSend(t *testing.T) {
 	}
 }
 
+func raw(t *testing.T, s *Service, id, side string, number int) ([]byte, bool, error) {
+	t.Helper()
+	r, err := s.Raw(t.Context(), Owner, id, side, number)
+	if r.Note != "" {
+		t.Errorf("the owner reads %q", r.Note)
+	}
+	return r.Data, r.Cut, err
+}
+
 func TestOwnAddress(t *testing.T) {
 	s := newTest(t)
 	for _, host := range []string{"127.0.0.1", "localhost", "0.0.0.0", "::ffff:127.0.0.1"} {
@@ -506,7 +515,7 @@ func TestInterruptedSequences(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 			// The record was there before the first byte left.
-			if v, err := s.Read(t.Context(), ReadRequest{ID: "s1"}); err != nil || v.Sequence.Outcome != "running" || v.Sequence.Connections[0].Steps[0].Size == 0 {
+			if v, err := s.Read(t.Context(), Owner, ReadRequest{ID: "s1"}); err != nil || v.Sequence.Outcome != "running" || v.Sequence.Connections[0].Steps[0].Size == 0 {
 				t.Errorf("the target has a request that is not recorded: %+v, %v", v, err)
 			}
 			waitRecorded(t, s, "half")
@@ -543,19 +552,19 @@ func TestProjects(t *testing.T) {
 		t.Errorf("the last project is %s", s.LastProject())
 	}
 	path := t.TempDir() + "/copy.db"
-	if err := s.Export(t.Context(), path); err != nil {
+	if _, err := s.Export(t.Context(), Owner, path); err != nil {
 		t.Error(err)
 	}
-	if err := s.Export(t.Context(), path); kindOf(err) != KindInvalid {
+	if _, err := s.Export(t.Context(), Owner, path); kindOf(err) != KindInvalid {
 		t.Errorf("got %v", err)
 	}
-	if err := s.Export(t.Context(), "relative"); kindOf(err) != KindInvalid {
+	if _, err := s.Export(t.Context(), Owner, "relative"); kindOf(err) != KindInvalid {
 		t.Errorf("got %v", err)
 	}
 	if err := s.Stop(); err != nil {
 		t.Error(err)
 	}
-	if _, err := s.Search(t.Context(), SearchRequest{}); kindOf(err) != KindStopped {
+	if _, err := s.Search(t.Context(), Owner, SearchRequest{}); kindOf(err) != KindStopped {
 		t.Errorf("got %v", err)
 	}
 	open("two", MayCreate, KindStopped)
@@ -568,7 +577,7 @@ func TestNote(t *testing.T) {
 	if err != nil || strings.Join(e.Tags, " ") != "idor" {
 		t.Errorf("got %+v, %v", e, err)
 	}
-	if v, _ := s.Read(t.Context(), ReadRequest{ID: "e1"}); len(v.Notes) != 1 || v.Notes[0].Text != "look" {
+	if v, _ := s.Read(t.Context(), Owner, ReadRequest{ID: "e1"}); len(v.Notes) != 1 || v.Notes[0].Text != "look" {
 		t.Errorf("got %+v", v.Notes)
 	}
 	for _, r := range []NoteRequest{{ID: "e1"}, {ID: "s1", Text: "a"}, {ID: "e1", Tag: []string{"a b"}}, {ID: "e1", Tag: []string{""}}} {
@@ -617,7 +626,7 @@ func TestLeftover(t *testing.T) {
 	read := func(r ReadRequest) *Reading {
 		t.Helper()
 		r.ID = "e1"
-		v, err := s.Read(t.Context(), r)
+		v, err := s.Read(t.Context(), Owner, r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -643,7 +652,7 @@ func TestLeftover(t *testing.T) {
 	if got := search(t, s, SearchRequest{Text: "NEEDLE", In: "request"}); got != "" {
 		t.Errorf("found %q", got)
 	}
-	if data, cut, err := s.Raw(t.Context(), "e1", "leftover", 0); string(data) != smuggled || cut || err != nil {
+	if data, cut, err := raw(t, s, "e1", "leftover", 0); string(data) != smuggled || cut || err != nil {
 		t.Errorf("got %d bytes, %v, %v", len(data), cut, err)
 	}
 
@@ -658,7 +667,7 @@ func TestLeftover(t *testing.T) {
 	if v = read(ReadRequest{Grep: "</hint>", From: 1}); *v.Found != 2 || len(v.Matches) != 1 || v.Matches[0].Side != "interim" || v.Matches[0].Offset < len(early) {
 		t.Errorf("got %+v", v.Matches)
 	}
-	if data, _, err := s.Raw(t.Context(), "e1", "interim", 0); string(data) != early+early || err != nil {
+	if data, _, err := raw(t, s, "e1", "interim", 0); string(data) != early+early || err != nil {
 		t.Errorf("got %q, %v", data, err)
 	}
 
@@ -673,7 +682,7 @@ func TestLeftover(t *testing.T) {
 		t.Errorf("found %q", got)
 	}
 	for _, r := range []ReadRequest{{ID: "e2", Side: "interim"}, {ID: "e1", Side: "leftover", View: "head"}, {ID: "e1", Side: "leftover", JSON: "a"}, {ID: "s1", Side: "leftover"}} {
-		if _, err := s.Read(t.Context(), r); kindOf(err) != KindInvalid {
+		if _, err := s.Read(t.Context(), Owner, r); kindOf(err) != KindInvalid {
 			t.Errorf("%+v: got %v", r, err)
 		}
 	}
@@ -721,7 +730,7 @@ func TestReflections(t *testing.T) {
 	if a.ReflectionsCut != "6 more values are reflected" {
 		t.Errorf("got %q", a.ReflectionsCut)
 	}
-	if _, cut := reflections(make([]string, maxValues+3), nil, 0); cut != "3 of the values sent were not looked for" {
+	if _, cut := reflections(make([]string, maxValues+3), nil, 0, 0); cut != "3 of the values sent were not looked for" {
 		t.Errorf("got %q", cut)
 	}
 }
@@ -755,7 +764,7 @@ func TestUnicodeHost(t *testing.T) {
 	if _, err := s.Send(t.Context(), "owner", SendRequest{URL: "http://bücher.test:1/"}); kindOf(err) != KindNotSent {
 		t.Errorf("got %v", err)
 	}
-	v, err := s.Read(t.Context(), ReadRequest{ID: "e1"})
+	v, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -797,10 +806,10 @@ func TestFullDisk(t *testing.T) {
 	if kindOf(err) != KindInternal || !strings.Contains(err.Error(), "s2 ran") {
 		t.Fatalf("got %v", err)
 	}
-	if v, err := s.Read(t.Context(), ReadRequest{ID: "s2"}); err != nil || v.Sequence.Outcome != "unwritten" || v.Sequence.Error == "" {
+	if v, err := s.Read(t.Context(), Owner, ReadRequest{ID: "s2"}); err != nil || v.Sequence.Outcome != "unwritten" || v.Sequence.Error == "" {
 		t.Errorf("got %+v, %v", v, err)
 	}
-	if r, err := s.Search(t.Context(), SearchRequest{}); err != nil || len(r.Exchanges) != 1 || strings.Join(r.Unwritten, " ") != "s2" {
+	if r, err := s.Search(t.Context(), Owner, SearchRequest{}); err != nil || len(r.Exchanges) != 1 || strings.Join(r.Unwritten, " ") != "s2" {
 		t.Errorf("got %+v, %v", r, err)
 	}
 	if _, err := s.Send(t.Context(), "owner", rawRequest(small.Target, get)); kindOf(err) != KindInternal || !strings.Contains(err.Error(), "nothing was sent") {
@@ -814,7 +823,7 @@ func TestFullDisk(t *testing.T) {
 	}
 	s.project.store.LimitSize(0)
 	mustSend(t, s, rawRequest(small.Target, get)) // writes what waited first
-	if v, err := s.Read(t.Context(), ReadRequest{ID: "s2"}); err != nil || v.Sequence.Outcome == "unwritten" || len(v.Sequence.Exchanges) != 1 {
+	if v, err := s.Read(t.Context(), Owner, ReadRequest{ID: "s2"}); err != nil || v.Sequence.Outcome == "unwritten" || len(v.Sequence.Exchanges) != 1 {
 		t.Errorf("got %+v, %v", v, err)
 	}
 	if _, err := s.Open("other", MayCreate); err != nil {

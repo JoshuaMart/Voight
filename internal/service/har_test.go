@@ -72,7 +72,7 @@ func TestExportHAR(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "all.har")
-	export, err := s.ExportHAR(t.Context(), HARRequest{File: path})
+	export, err := s.ExportHAR(t.Context(), Owner, HARRequest{File: path})
 	if err != nil || export.Exchanges != 3 {
 		t.Fatalf("got %+v, %v", export, err)
 	}
@@ -117,18 +117,18 @@ func TestExportHAR(t *testing.T) {
 	}
 
 	// Never over a file, and nothing is left of an export that fails.
-	if _, err := s.ExportHAR(t.Context(), HARRequest{File: path}); kindOf(err) != KindInvalid {
+	if _, err := s.ExportHAR(t.Context(), Owner, HARRequest{File: path}); kindOf(err) != KindInvalid {
 		t.Errorf("got %v", err)
 	}
-	if _, err := s.ExportHAR(t.Context(), HARRequest{File: "relative.har"}); kindOf(err) != KindInvalid {
+	if _, err := s.ExportHAR(t.Context(), Owner, HARRequest{File: "relative.har"}); kindOf(err) != KindInvalid {
 		t.Errorf("got %v", err)
 	}
 	some := filepath.Join(t.TempDir(), "some.har")
-	if export, err = s.ExportHAR(t.Context(), HARRequest{File: some, SearchRequest: SearchRequest{Method: "POST", Text: "HELLO"}}); err != nil || export.Exchanges != 1 {
+	if export, err = s.ExportHAR(t.Context(), Owner, HARRequest{File: some, SearchRequest: SearchRequest{Method: "POST", Text: "HELLO"}}); err != nil || export.Exchanges != 1 {
 		t.Errorf("got %+v, %v", export, err)
 	}
 	none := filepath.Join(t.TempDir(), "none.har")
-	if export, err = s.ExportHAR(t.Context(), HARRequest{File: none, SearchRequest: SearchRequest{Path: "/nothing"}}); err != nil || export.Exchanges != 0 || len(readHAR(t, none).Log.Entries) != 0 {
+	if export, err = s.ExportHAR(t.Context(), Owner, HARRequest{File: none, SearchRequest: SearchRequest{Path: "/nothing"}}); err != nil || export.Exchanges != 0 || len(readHAR(t, none).Log.Entries) != 0 {
 		t.Errorf("got %+v, %v", export, err)
 	}
 }
@@ -142,7 +142,7 @@ func TestExportHARPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "a.har")
-	if _, err := s.ExportHAR(t.Context(), HARRequest{File: path}); err != nil {
+	if _, err := s.ExportHAR(t.Context(), Owner, HARRequest{File: path}); err != nil {
 		t.Fatal(err)
 	}
 	file := readHAR(t, path)

@@ -42,6 +42,8 @@ type SendRequest struct {
 	Responses int `json:"responses,omitzero"`
 	// TimeoutMS bounds the read, 10 seconds by default.
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
+	// Literal sends the names of secrets, such as {{e412.cookie}}, as they are.
+	Literal bool `json:"literal,omitzero"`
 }
 
 // A SequenceRequest is one or several connections with their steps.
@@ -50,6 +52,8 @@ type SequenceRequest struct {
 	Connections []ConnectionRequest `json:"connections"`
 	// TimeoutMS bounds the whole, 30 seconds by default.
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
+	// Literal is as in a [SendRequest].
+	Literal bool `json:"literal,omitzero"`
 }
 
 // A ConnectionRequest is the plan of one connection.
@@ -101,18 +105,14 @@ func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (*Seque
 		return nil, err
 	}
 	if r.Responses < 0 || r.TimeoutMS < 0 {
-		return nil, invalid("the number of responses and the timeout are positive")
+		return nil, errPositive
 	}
-	timeout := defaultReadTimeout
-	if r.TimeoutMS > 0 {
-		timeout = millis(r.TimeoutMS)
-	}
-	return s.run(ctx, actor, engine.Sequence{
-		Target:  target.engine(),
-		Timeout: timeout + sendMargin,
-		Connections: []engine.Connection{{Steps: []engine.Step{
-			engine.Send{Data: data}, engine.Read{Responses: max(r.Responses, 1), Timeout: timeout},
-		}}},
+	framed := slices.ContainsFunc(r.Headers, func(h Field) bool {
+		return strings.EqualFold(h.Name, "Content-Length") || strings.EqualFold(h.Name, "Transfer-Encoding")
+	})
+	timeout, steps := readOnce(data, r.Responses, r.TimeoutMS)
+	return s.run(ctx, actor, plan{literal: r.Literal, fit: r.Raw == nil && !framed}, engine.Sequence{
+		Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Steps: steps}},
 	})
 }
 
@@ -229,7 +229,7 @@ func (s *Service) Sequence(ctx context.Context, actor string, r SequenceRequest)
 		}
 		sequence.Connections = append(sequence.Connections, connection)
 	}
-	return s.run(ctx, actor, sequence)
+	return s.run(ctx, actor, plan{literal: r.Literal}, sequence)
 }
 
 func (r *StepRequest) build() (engine.Step, error) {
@@ -265,19 +265,48 @@ func (r *StepRequest) build() (engine.Step, error) {
 	return steps[0], nil
 }
 
+// A plan is what a sequence is for.
+type plan struct {
+	base    int64 // the exchange it replays, or 0
+	literal bool  // the names of secrets go as they are
+	fit     bool  // the length of its one request follows the values of secrets
+}
+
 // run checks the scope, records the sequence, plays it, and records what
 // happened. Everything that Voight sends on its own goes through it.
-func (s *Service) run(ctx context.Context, actor string, sequence engine.Sequence) (*Sequence, error) {
-	if err := sequence.Check(); err != nil {
-		return nil, invalid("%s", strings.TrimPrefix(err.Error(), "engine: "))
-	}
-	caller := ctx
-	ctx, p, release, err := s.use(ctx)
+func (s *Service) run(ctx context.Context, actor string, how plan, sequence engine.Sequence) (answer *Sequence, err error) {
+	inside, p, release, err := s.useFor(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	defer show(p, &answer, &err)
+	return s.play(inside, ctx, p, actor, how, sequence)
+}
+
+// play is run for an operation that has the project already. caller is the
+// context without the end of the project.
+func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how plan, sequence engine.Sequence) (answer *Sequence, err error) {
+	if err := sequence.Check(); err != nil {
+		return nil, invalid("%s", strings.TrimPrefix(err.Error(), "engine: "))
+	}
+	var templates map[[2]int][]byte
+	if !how.literal {
+		if how.fit {
+			steps := slices.Clone(sequence.Connections[0].Steps)
+			send := steps[0].(engine.Send)
+			if send.Data, err = p.fit(ctx, sequence.Target.Host, send.Data); err != nil {
+				return nil, err
+			}
+			steps[0] = send
+			sequence.Connections = []engine.Connection{{Steps: steps}}
+		}
+		if templates, err = p.fill(ctx, &sequence); err != nil {
+			return nil, err
+		}
+	}
 	plan := store.Plan{
+		Base: how.base, Templates: templates,
 		Actor: actor, Scheme: sequence.Target.Scheme, Host: scope.Host(sequence.Target.Host), Port: sequence.Target.Port,
 		Connections: sequence.Connections,
 	}
@@ -317,7 +346,11 @@ func (s *Service) run(ctx context.Context, actor string, sequence engine.Sequenc
 		return nil, p.notSent(recording.ID(), strings.TrimPrefix(runErr.Error(), "engine: "))
 	}
 	// A project that closes, or a caller that left, does not prevent the answer.
-	answer, err := p.sequence(context.WithoutCancel(caller), recording.ID())
+	caller = context.WithoutCancel(caller)
+	if p, err = p.readFor(caller, actor); err != nil { // the answer may have new secrets
+		return nil, err
+	}
+	answer, err = p.sequence(caller, recording.ID())
 	if err != nil {
 		return nil, err
 	}

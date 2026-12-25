@@ -24,6 +24,9 @@ const maxRequest = 100 << 20
 // cutHeader marks raw bytes whose end was not kept.
 const cutHeader = "Voight-Cut"
 
+// noteHeader says why raw bytes are not the exact ones.
+const noteHeader = "Voight-Note"
+
 // Actors returns who holds a token. The history takes the actor from there, never
 // from a parameter.
 type Actors func(token string) (actor string, known bool)
@@ -37,17 +40,19 @@ func New(s *service.Service, port int, actors Actors) http.Handler {
 	routes := http.NewServeMux()
 	routes.Handle("POST /api/send", handle(s.Send, text.Send))
 	routes.Handle("POST /api/sequence", handle(s.Sequence, text.Sequence))
-	routes.Handle("POST /api/search", handle(reading(s.Search), text.Search))
-	routes.Handle("POST /api/read", handle(reading(s.Read), text.Reading))
+	routes.Handle("POST /api/replay", handle(s.Replay, text.Replay))
+	routes.Handle("POST /api/compare", handle(s.Compare, text.Comparison))
+	routes.Handle("POST /api/search", handle(s.Search, text.Search))
+	routes.Handle("POST /api/read", handle(s.Read, text.Reading))
 	routes.Handle("POST /api/raw", raw(s))
 	routes.Handle("POST /api/note", handle(s.Note, func(e *service.Exchange) string { return text.Exchange(e) + "\n" }))
 	routes.Handle("POST /api/configure", handle(s.Configure, text.Configuration))
-	routes.Handle("POST /api/proxy", handle(reading(func(ctx context.Context, _ struct{}) (*service.ProxyStatus, error) { return s.ProxyStatus(ctx) }), text.ProxyStatus))
-	routes.Handle("POST /api/proxy/certificate", handle(reading(s.Certificate), text.Certificate))
+	routes.Handle("POST /api/proxy", handle(s.ProxyStatus, text.ProxyStatus))
+	routes.Handle("POST /api/proxy/certificate", handle(s.Certificate, text.Certificate))
 	routes.Handle("POST /api/projects", handle(func(context.Context, string, struct{}) ([]service.Project, error) { return s.Projects() }, text.Projects))
 	routes.Handle("POST /api/projects/open", handle(open(s), text.Project))
-	routes.Handle("POST /api/projects/export", handle(export(s), func(e exported) string { return "exported to " + e.Path + "\n" }))
-	routes.Handle("POST /api/projects/export-har", handle(reading(s.ExportHAR), text.HAR))
+	routes.Handle("POST /api/projects/export", handle(export(s), text.Export))
+	routes.Handle("POST /api/projects/export-har", handle(s.ExportHAR, text.HAR))
 	routes.Handle("POST /api/rebuild", handle(rebuild(s), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
 	routes.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, &service.Error{Kind: service.KindNotFound, Message: "no such call: " + r.Method + " " + r.URL.Path})
@@ -82,11 +87,6 @@ func protect(next http.Handler, port int, actors Actors) http.Handler {
 }
 
 type call[Request, Answer any] func(ctx context.Context, actor string, r Request) (Answer, error)
-
-// reading adapts an operation that records nothing.
-func reading[Request, Answer any](do func(context.Context, Request) (Answer, error)) call[Request, Answer] {
-	return func(ctx context.Context, _ string, r Request) (Answer, error) { return do(ctx, r) }
-}
 
 func handle[Request, Answer any](do call[Request, Answer], text func(Answer) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -166,16 +166,19 @@ func raw(s *service.Service) http.Handler {
 		if !decode(w, r, &request) {
 			return
 		}
-		data, cut, err := s.Raw(r.Context(), request.ID, request.Side, request.Message)
+		raw, err := s.Raw(r.Context(), r.Context().Value(actorKey{}).(string), request.ID, request.Side, request.Message)
 		if err != nil {
 			writeError(w, r, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
-		if cut {
+		if raw.Cut {
 			w.Header().Set(cutHeader, "true")
 		}
-		w.Write(data)
+		if raw.Note != "" {
+			w.Header().Set(noteHeader, raw.Note)
+		}
+		w.Write(raw.Data)
 	})
 }
 
@@ -199,13 +202,9 @@ type ExportRequest struct {
 	Path string `json:"path"`
 }
 
-type exported struct {
-	Path string `json:"path"`
-}
-
-func export(s *service.Service) call[ExportRequest, exported] {
-	return func(ctx context.Context, _ string, r ExportRequest) (exported, error) {
-		return exported(r), s.Export(ctx, r.Path)
+func export(s *service.Service) call[ExportRequest, *service.Export] {
+	return func(ctx context.Context, actor string, r ExportRequest) (*service.Export, error) {
+		return s.Export(ctx, actor, r.Path)
 	}
 }
 

@@ -25,6 +25,10 @@ Dans les deux cas, ce qui n'est pas modifié reste identique à l'original : ord
 
 Certaines conversions perdent de l'information : un formulaire n'a ni nombres, ni objets imbriqués, et un fichier ne tient pas dans une URL. Voight fait un choix documenté et dit ce qui a été perdu, pour que l'agent ne conclue pas de travers.
 
+## Utiliser un secret sans le voir
+
+L'agent écrit `{{e412.cookie}}` ou `{{e412.authorization}}`, et Voight met la valeur de cet échange au moment de l'envoi. Elle ne part que vers le même hôte. L'historique garde les octets envoyés et le modèle écrit par l'agent.
+
 ## Comparer
 
 La comparaison ignore ce qui change à chaque fois, comme la date ou un jeton. Elle s'appuie pour ça sur un deuxième envoi de l'original, quand tu le demandes.
@@ -32,5 +36,7 @@ La comparaison ignore ce qui change à chaque fois, comme la date ou un jeton. E
 ## Garde-fous
 
 - Un rejeu garde un lien vers l'original : on peut remonter toute la chaîne.
+- Un champ présent deux fois n'est pas deviné : Voight demande lequel changer.
+- Un corps illisible n'est pas converti, et rien ne part.
 - Les redirections ne sont pas suivies, elles sont montrées. L'agent décide.
 - Si tu as donné un [scope](scope.md), il s'applique comme partout.

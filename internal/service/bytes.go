@@ -4,6 +4,8 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -12,6 +14,56 @@ import (
 type Bytes struct {
 	Text   *string `json:"text,omitzero"`
 	Base64 []byte  `json:"base64,omitzero"`
+}
+
+// UnmarshalJSONFrom accepts a string or an object.
+func (b *Bytes) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
+	if decoder.PeekKind() == '"' {
+		b.Text = new(string)
+		return json.UnmarshalDecode(decoder, b.Text)
+	}
+	type object Bytes
+	return json.UnmarshalDecode(decoder, (*object)(b))
+}
+
+// UnmarshalJSONFrom accepts an address such as https://lab.test:8443, or an
+// object.
+func (t *Target) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
+	if decoder.PeekKind() == '"' {
+		var address string
+		if err := json.UnmarshalDecode(decoder, &address); err != nil {
+			return err
+		}
+		parsed, err := ParseTarget(address)
+		*t = parsed
+		return err
+	}
+	type object Target
+	return json.UnmarshalDecode(decoder, (*object)(t))
+}
+
+// UnmarshalJSONFrom accepts "Name: value", or an object.
+func (f *Field) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
+	if decoder.PeekKind() == '"' {
+		var line string
+		if err := json.UnmarshalDecode(decoder, &line); err != nil {
+			return err
+		}
+		parsed, err := ParseField(line)
+		*f = parsed
+		return err
+	}
+	type object Field
+	return json.UnmarshalDecode(decoder, (*object)(f))
+}
+
+// ParseField reads a header written "Name: value".
+func ParseField(line string) (Field, error) {
+	name, value, found := strings.Cut(line, ":")
+	if !found {
+		return Field{}, fmt.Errorf("%q is not a header such as \"Name: value\"; send raw bytes for a malformed one", line)
+	}
+	return Field{Name: name, Value: strings.TrimPrefix(value, " ")}, nil
 }
 
 // NewBytes picks the form that keeps every byte.

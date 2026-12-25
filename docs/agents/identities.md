@@ -18,12 +18,21 @@ CSRF tokens are bound to a session: a replay as another account may fail for tha
 
 | Point | Rule |
 | --- | --- |
-| Lengths | A raw request is not adjusted, so the agent's `Content-Length` counts the placeholder. The answer gives the real length and the notice |
+| Lengths | A raw request is not adjusted, so the agent's `Content-Length` counts the placeholder. The answer gives the real length and the notice. In a request that Voight writes or edits, the length counts the value |
 | Record | The store holds the bytes sent. The template is kept beside them, for a replay with another identity |
-| Unknown name | An error, nothing sent. Otherwise `{{...}}` leaves as it is, which template injection tests need |
+| Unknown name | An error, nothing sent. Any other `{{...}}` leaves as it is, which template injection tests need, and the option `literal` sends all of them so |
 | Host | The placeholder's identity must be valid for the connection's host, or an agent could send a secret elsewhere |
+| Split | An offset of a `split` is one of the template, and follows the value. One inside a placeholder is an error |
 
-`{{e412.cookie}}` takes the value from an exchange and follows the same rules, its host included. It serves an agent that needs an authenticated raw request before any identity exists.
+`{{e412.cookie}}` takes the value from an exchange and follows the same rules: the host of the exchange must be exactly that of the connection. It serves an agent that needs an authenticated raw request before any identity exists.
+
+| Written | Is |
+| --- | --- |
+| `{{e412.cookie}}`, `{{e412.set-cookie}}` | All the cookies, as `name=value; name=value` |
+| `{{e412.cookie.session}}`, `{{e412.set-cookie.session}}` | The value of one |
+| `{{e412.authorization}}`, `{{e412.proxy-authorization}}` | The whole header, its scheme included |
+
+For the same reason, an agent's replay to another host is refused while the request still has a secret in it.
 
 `{{oob}}` follows the same path ([Out-of-band](oob.md)).
 
@@ -38,5 +47,30 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 - Search runs on real bytes, so a search for a guessed secret would confirm it. Refuse a match that falls inside a masked value.
 - Masking shifts offsets. Those given to an agent refer to the masked text, and the read operation translates them.
 - Values under 6 bytes are not masked: they would match everywhere.
+- Two values of one name have two labels, `[secret:cookie.session]` and `[secret:cookie.session#2]`: an agent has to tell two sessions apart.
 
-The target can transform a secret in a way this misses. Masking limits accidents, it is no boundary against a hostile target.
+### In the code
+
+`internal/mask` holds the index: hashes of the values, in memory only. Before each answer to an agent, `readFor` teaches it what was recorded since the last one. This costs about a second for the first answer on 100,000 exchanges, then nothing that shows.
+
+| Rule | Why |
+| --- | --- |
+| Anyone but the owner reads through the mask | A new kind of actor is masked until someone decides otherwise |
+| Mask a content before anything is cut or split from it | Half a secret matches nothing. This goes for an excerpt, a range, the fields of a query |
+| Each operation defers `show`, right after `useFor` | It masks every other string of the answer or of the error, so a new field is safe by default |
+| `mask:"-"` marks a field that has words of Voight only | A cookie named after a status would otherwise hide the status |
+| The host is not masked | The agent cannot work without it |
+
+### Ways out that write a file
+
+An agent may export, and gets a file without the secrets.
+
+| File | What an agent gets |
+| --- | --- |
+| HAR | Labels in place of the secrets |
+| Project | Asterisks, as many as the bytes they replace: offsets and lengths stay true. A compressed body that has a secret is emptied, and reads as not kept |
+| Raw bytes | The bytes of the wire with labels, or the decoded body when chunks or compression hide the secret. A note says so |
+
+### What it does not stop
+
+The target can transform a secret in a way this misses, and so can an agent that sends one to a page made to transform it. An agent with a shell under the owner's account can read the project file and the owner's token: only the tools, or the command line with `VOIGHT_AGENT`, are masked. Masking limits accidents, it is no boundary against a hostile target or agent.

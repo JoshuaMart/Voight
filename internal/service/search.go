@@ -55,10 +55,10 @@ const (
 type SearchResult struct {
 	Exchanges []Exchange `json:"exchanges"`
 	// Before is what to give to read on, when there are more.
-	Before string `json:"before,omitzero"`
+	Before string `json:"before,omitzero" mask:"-"`
 	// Unwritten are the sequences that are over and whose exchanges are not here,
 	// since they cannot be written yet.
-	Unwritten []string `json:"unwritten,omitempty"`
+	Unwritten []string `json:"unwritten,omitempty" mask:"-"`
 	// Recording says what is missing from the browser's traffic, over the time
 	// that these exchanges cover.
 	Recording Recording `json:"recording,omitzero"`
@@ -131,16 +131,17 @@ func parseStatus(s string) (store.Range, error) {
 }
 
 // Search returns the exchanges that match, the last ones first.
-func (s *Service) Search(ctx context.Context, r SearchRequest) (*SearchResult, error) {
+func (s *Service) Search(ctx context.Context, actor string, r SearchRequest) (answer *SearchResult, err error) {
 	filter, err := r.filter()
 	if err != nil {
 		return nil, err
 	}
-	ctx, p, release, err := s.use(ctx)
+	ctx, p, release, err := s.useFor(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	defer show(p, &answer, &err)
 	limit := r.Limit
 	if limit == 0 {
 		limit = defaultLimit
@@ -180,11 +181,15 @@ func (s *Service) Search(ctx context.Context, r SearchRequest) (*SearchResult, e
 // search reads the bytes of the exchanges that match the rest of the filter,
 // until it has enough. There is no index of the text: it would weigh more than
 // the traffic, and several cores read a large project in a few seconds.
-func (p *project) search(ctx context.Context, filter store.Filter, r SearchRequest, limit int) ([]store.Exchange, error) {
-	if r.Text == "" {
+//
+// For an agent, what matches is what it would see: a search for a guessed secret
+// finds nothing, whether the guess is right or not.
+func (p *reader) search(ctx context.Context, filter store.Filter, r SearchRequest, limit int) ([]store.Exchange, error) {
+	if r.Text == "" && (p.secrets == nil || filter.Path+filter.Type+filter.Method+filter.Tag == "") {
 		return p.store.Search(ctx, filter, limit)
 	}
-	t := &textSearch{project: p, text: []byte(r.Text), in: r.In, exact: r.Exact, bodies: map[bodyKey]bool{}}
+	t := &textSearch{reader: p, text: []byte(r.Text), in: r.In, exact: r.Exact, bodies: map[bodyKey]bool{}}
+	t.labels = bytes.Contains(t.text, []byte("[secret:"))
 	if !t.exact {
 		t.text = lower(t.text)
 	}
@@ -194,12 +199,14 @@ func (p *project) search(ctx context.Context, filter store.Filter, r SearchReque
 		if err != nil {
 			return nil, err
 		}
-		matches, err := t.matches(ctx, page)
-		if err != nil {
-			return nil, err
+		matches := []bool(nil) // all of them, without a text
+		if r.Text != "" {
+			if matches, err = t.matches(ctx, page); err != nil {
+				return nil, err
+			}
 		}
 		for i, e := range page {
-			if matches[i] {
+			if (matches == nil || matches[i]) && p.shows(&e, filter) {
 				if found = append(found, e); len(found) == limit {
 					return found, nil
 				}
@@ -212,11 +219,26 @@ func (p *project) search(ctx context.Context, filter store.Filter, r SearchReque
 	}
 }
 
+// shows reports whether the filter matches what the reader sees of an exchange,
+// and not what is masked.
+func (p *reader) shows(e *store.Exchange, f store.Filter) bool {
+	if p.secrets == nil {
+		return true
+	}
+	has := func(value, part string) bool {
+		return part == "" || strings.Contains(strings.ToLower(p.secrets.String(value)), strings.ToLower(part))
+	}
+	return has(e.Path, f.Path) && has(e.Type, f.Type) && has(e.Method, f.Method) && (f.Tag == "" || p.secrets.String(f.Tag) == f.Tag)
+}
+
 type textSearch struct {
-	project *project
-	text    []byte
-	in      string
-	exact   bool
+	*reader
+	text  []byte
+	in    string
+	exact bool
+	// labels is true when the text looked for has a label: only masked contents
+	// have it.
+	labels bool
 
 	mu     sync.Mutex
 	bodies map[bodyKey]bool // the same page comes back a hundred times
@@ -252,7 +274,7 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 		return false, err
 	}
 	if t.in != sideResponse {
-		stored, err := t.project.store.Request(ctx, e.ID)
+		stored, err := t.store.Request(ctx, e.ID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return false, err
 		}
@@ -266,7 +288,7 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 		}
 	}
 	if len(e.Rules) > 0 {
-		sent, received, err := t.project.store.BrowserSide(ctx, e.ID)
+		sent, received, err := t.store.BrowserSide(ctx, e.ID)
 		if err != nil {
 			return false, err
 		}
@@ -276,7 +298,7 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 	}
 	if e.Status == http.StatusSwitchingProtocols {
 		found := false
-		err := t.project.store.Messages(ctx, e.ID, 1, func(m store.Message) bool {
+		err := t.store.Messages(ctx, e.ID, 1, func(m store.Message) bool {
 			found = (t.in == "" || m.Outgoing == (t.in == sideRequest)) && t.contains(m.Data)
 			return !found && ctx.Err() == nil
 		})
@@ -287,7 +309,7 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 	if t.in == sideRequest {
 		return false, nil
 	}
-	responses, err := t.project.store.Responses(ctx, e.ID)
+	responses, err := t.store.Responses(ctx, e.ID)
 	if err != nil {
 		return false, err
 	}
@@ -296,7 +318,7 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 			return true, nil
 		}
 	}
-	leftover, err := t.project.store.Leftover(ctx, e.ID)
+	leftover, err := t.store.Leftover(ctx, e.ID)
 	return leftover != nil && t.contains(leftover.Bytes), err
 }
 
@@ -324,6 +346,14 @@ func (t *textSearch) body(r *store.Response) bool {
 }
 
 func (t *textSearch) contains(data []byte) bool {
+	found := t.has(data)
+	if t.secrets == nil || !found && !t.labels {
+		return found
+	}
+	return t.has(t.masked(data, false).Bytes)
+}
+
+func (t *textSearch) has(data []byte) bool {
 	if !t.exact {
 		data = lower(data)
 	}

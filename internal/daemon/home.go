@@ -149,11 +149,18 @@ func (h Home) lockAlone() (*os.File, error) {
 // ErrNotRunning means that no daemon uses the folder.
 var ErrNotRunning = errors.New(`Voight is not running: start it with "voight serve"`)
 
-// Find returns the address of the running daemon and the token of the owner.
+// Find returns the address of the running daemon and the token of an agent, or
+// that of the owner without a name.
 //
 // It trusts the lock and not the file with the address: after a crash, another
 // program may listen there, and must not receive the token.
-func (h Home) Find() (address, token string, err error) {
+func (h Home) Find(agent string) (address, token string, err error) {
+	if agent != "" {
+		// Its absence matters more than that of the daemon.
+		if token, err = h.agentToken(agent); err != nil {
+			return "", "", err
+		}
+	}
 	if _, err := os.Stat(string(h)); errors.Is(err, fs.ErrNotExist) {
 		return "", "", ErrNotRunning
 	}
@@ -172,6 +179,8 @@ func (h Home) Find() (address, token string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	token, err = h.token()
+	if agent == "" {
+		token, err = h.token()
+	}
 	return i.Address, token, err
 }

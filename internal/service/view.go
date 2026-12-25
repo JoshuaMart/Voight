@@ -43,13 +43,13 @@ func toMillis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000
 
 // An Exchange is a line of the history.
 type Exchange struct {
-	ID       string    `json:"id"`
-	Sequence string    `json:"sequence,omitzero"`
-	Base     string    `json:"base,omitzero"` // the exchange it replays
-	Actor    string    `json:"actor"`
+	ID       string    `json:"id" mask:"-"`
+	Sequence string    `json:"sequence,omitzero" mask:"-"`
+	Base     string    `json:"base,omitzero" mask:"-"` // the exchange it replays
+	Actor    string    `json:"actor" mask:"-"`
 	At       time.Time `json:"at"`
-	Scheme   string    `json:"scheme"`
-	Host     string    `json:"host"`
+	Scheme   string    `json:"scheme" mask:"-"`
+	Host     string    `json:"host" mask:"-"`
 	Port     int       `json:"port"`
 	Method   string    `json:"method"`
 	Path     string    `json:"path"`
@@ -58,7 +58,7 @@ type Exchange struct {
 	// Outcome is "complete" for a whole response, else how it ended. It is
 	// "client-closed" when the browser left before the end, even if the target
 	// answered. Open is true while nothing ended it.
-	Outcome string `json:"outcome,omitzero"`
+	Outcome string `json:"outcome,omitzero" mask:"-"`
 	Open    bool   `json:"open,omitzero"`
 	// Assumed is true when nothing proves that the response answers the request.
 	Assumed bool `json:"assumed,omitzero"`
@@ -95,7 +95,7 @@ func newExchange(e store.Exchange) Exchange {
 
 // A Notice is an anomaly in a message.
 type Notice struct {
-	Kind   string `json:"kind"`
+	Kind   string `json:"kind" mask:"-"`
 	Offset int    `json:"offset"` // in the bytes on the wire
 	Count  int    `json:"count"`
 	Detail string `json:"detail"`
@@ -269,6 +269,14 @@ type Answer struct {
 	RequestNotices  []Notice `json:"request_notices,omitempty"`
 	ResponseNotices []Notice `json:"response_notices,omitempty"`
 	Body            *Excerpt `json:"body,omitzero"`
+	// Location is where a redirection leads: it is never followed. SetCookies are
+	// the names of the cookies that the response sets.
+	Location   string   `json:"location,omitzero"`
+	SetCookies []string `json:"set_cookies,omitempty"`
+	// Secrets are the names replaced by their values in what was sent, such as
+	// {{e412.cookie}}. RequestBodySize is then the real one, to check a length.
+	Secrets         []string `json:"secrets,omitempty"`
+	RequestBodySize int64    `json:"request_body_size,omitzero"`
 	// Reflections are the places, out of the excerpt, where a value sent comes
 	// back.
 	Reflections []Reflection `json:"reflections,omitempty"`
@@ -286,13 +294,13 @@ type Reflection struct {
 
 // A Sequence is a sequence with what became of it.
 type Sequence struct {
-	ID         string    `json:"id"`
-	Actor      string    `json:"actor"`
+	ID         string    `json:"id" mask:"-"`
+	Actor      string    `json:"actor" mask:"-"`
 	At         time.Time `json:"at"`
-	Scheme     string    `json:"scheme"`
-	Host       string    `json:"host"`
+	Scheme     string    `json:"scheme" mask:"-"`
+	Host       string    `json:"host" mask:"-"`
 	Port       int       `json:"port"`
-	Outcome    string    `json:"outcome"` // "running" while it runs, "unwritten" when its results wait to be recorded
+	Outcome    string    `json:"outcome" mask:"-"` // "running" while it runs, "unwritten" when its results wait to be recorded
 	Error      string    `json:"error,omitzero"`
 	DurationMS float64   `json:"duration_ms"`
 	// WaitedMS is how long the rate held the sequence back.
@@ -309,26 +317,26 @@ type Connection struct {
 	ID      string     `json:"id"`
 	Remote  string     `json:"remote,omitzero"`
 	TLS     *store.TLS `json:"tls,omitzero"`
-	Outcome string     `json:"outcome,omitzero"`
+	Outcome string     `json:"outcome,omitzero" mask:"-"`
 	Error   string     `json:"error,omitzero"`
 	OpenMS  float64    `json:"open_ms,omitzero"` // to open it, TLS included
 	Steps   []Step     `json:"steps"`
 	// Exchanges are the identifiers of those of the connection.
-	Exchanges []string `json:"exchanges,omitempty"`
+	Exchanges []string `json:"exchanges,omitempty" mask:"-"`
 	// Unparsed is how many bytes were sent in which no request was read, such as
 	// those of a tunnel.
 	Unparsed int64 `json:"unparsed,omitzero"`
 	// Leftover is the start of what came after the last response asked for. The
 	// whole is read with LeftoverExchange.
 	Leftover         *Excerpt `json:"leftover,omitzero"`
-	LeftoverExchange string   `json:"leftover_exchange,omitzero"`
+	LeftoverExchange string   `json:"leftover_exchange,omitzero" mask:"-"`
 }
 
 // A Step is a step with what became of it.
 type Step struct {
-	Kind string `json:"kind"`
+	Kind string `json:"kind" mask:"-"`
 	store.StepDetail
-	Outcome string `json:"outcome,omitzero"`
+	Outcome string `json:"outcome,omitzero" mask:"-"`
 	Error   string `json:"error,omitzero"`
 	// StartMS and EndMS count from the start of the sequence. They are absent for a
 	// step that did not run, or that a crash hid.
@@ -357,7 +365,7 @@ const (
 
 // sequence loads what was recorded: the answer to a send is what a later read
 // gives.
-func (p *project) sequence(ctx context.Context, id int64) (*Sequence, error) {
+func (p *reader) sequence(ctx context.Context, id int64) (*Sequence, error) {
 	stored, err := p.store.Sequence(ctx, id)
 	if err != nil {
 		return nil, wrap(err, sequenceID(id))
@@ -379,7 +387,7 @@ func (p *project) sequence(ctx context.Context, id int64) (*Sequence, error) {
 				return nil, wrap(err, sequenceID(id))
 			}
 			if leftover != nil {
-				connection.Leftover, connection.LeftoverExchange = leftoverExcerpt(leftover, 0, minExcerpt), exchangeID(c.Leftover)
+				connection.Leftover, connection.LeftoverExchange = p.leftoverExcerpt(leftover, 0, minExcerpt), exchangeID(c.Leftover)
 			}
 		}
 		v.Connections = append(v.Connections, connection)
@@ -389,7 +397,7 @@ func (p *project) sequence(ctx context.Context, id int64) (*Sequence, error) {
 	for i, e := range stored.Exchanges {
 		answer := Answer{Exchange: newExchange(e)}
 		if i < maxDetailed {
-			if err := p.detail(ctx, &answer, e.ID, budget); err != nil {
+			if err := p.detail(ctx, &answer, e.ID, budget, 0); err != nil {
 				return nil, wrap(err, exchangeID(e.ID))
 			}
 		}
@@ -422,16 +430,19 @@ func newConnection(c store.Connection, s *store.Sequence) Connection {
 	return v
 }
 
-func leftoverExcerpt(l *store.Leftover, from, length int) *Excerpt {
-	e := excerpt(l.Bytes, from, length)
+func (v *reader) leftoverExcerpt(l *store.Leftover, from, length int) *Excerpt {
+	data, _ := v.leftover(l)
+	e := excerpt(data, from, length)
 	if kept := int64(len(l.Bytes)); l.Size > kept {
 		e.Problem = fmt.Sprintf("only the first %d of %d bytes were kept", kept, l.Size)
 	}
 	return e
 }
 
-// detail adds the notices and the start of the body.
-func (p *project) detail(ctx context.Context, a *Answer, id int64, budget int) error {
+// detail adds the notices and a part of the body: all of it when it is short, else
+// from an offset.
+func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from int) error {
+	a.Reflections, a.ReflectionsCut = nil, ""
 	responses, err := p.store.Responses(ctx, id)
 	if err != nil {
 		return err
@@ -439,29 +450,58 @@ func (p *project) detail(ctx context.Context, a *Answer, id int64, budget int) e
 	resp := final(responses)
 	req, err := p.request(ctx, id, resp)
 	if err == nil {
-		a.RequestNotices = newNotices(req.Notices)
+		a.RequestNotices = p.notices(req)
+		if a.Secrets, err = p.named(ctx, id); err != nil {
+			return err
+		}
+		if len(a.Secrets) > 0 {
+			a.RequestBodySize = req.size - int64(len(req.head()))
+		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	if resp == nil {
 		return nil
 	}
-	a.ResponseNotices = newNotices(resp.Notices)
-	content, encoding, problem := resp.content()
+	a.ResponseNotices = p.notices(resp)
+	if locations := resp.Lookup("Location"); len(locations) > 0 {
+		to := string(p.text(locations[0].Value.Bytes, false))
+		if a.Location = to; len(to) > maxLocation {
+			a.Location = fmt.Sprintf("%s...(%d more bytes)", strings.ToValidUTF8(to[:maxLocation], ""), len(to)-maxLocation)
+		}
+	}
+	for _, h := range resp.Lookup("Set-Cookie") {
+		name, _, _ := strings.Cut(h.Value.String(), "=")
+		if name = strings.TrimSpace(name); len(a.SetCookies) < maxSetCookies && !slices.Contains(a.SetCookies, name) {
+			a.SetCookies = append(a.SetCookies, string(p.text([]byte(name), false)))
+		}
+	}
+	content, encoding, problem := p.body(resp)
 	if len(content) == 0 {
 		return nil
 	}
-	a.Body = excerpt(content, 0, budget)
+	if from > len(content)-budget {
+		from = max(0, len(content)-budget) // nothing is gained by showing less
+	}
+	for from > 0 && !utf8.RuneStart(content[from]) {
+		from--
+	}
+	a.Body = excerpt(content, from, budget)
 	a.Body.Encoding, a.Body.Problem = encoding, problem
 	if req != nil && a.Body.Binary == "" && a.Body.Length() < len(content) {
-		a.Reflections, a.ReflectionsCut = reflections(sentValues(req), content, a.Body.Length())
+		a.Reflections, a.ReflectionsCut = reflections(p.sentValues(req), content, from, from+a.Body.Length())
 	}
 	return nil
 }
 
-// reflections finds the values that the first bytes do not show, once each. cut
+const (
+	maxLocation   = 400
+	maxSetCookies = 20
+)
+
+// reflections finds the values that the part shown does not have, once each. cut
 // says what is left out.
-func reflections(values []string, content []byte, shown int) (all []Reflection, cut string) {
+func reflections(values []string, content []byte, start, end int) (all []Reflection, cut string) {
 	const around = 40
 	var problems []string
 	if n := len(values) - maxValues; n > 0 {
@@ -470,11 +510,10 @@ func reflections(values []string, content []byte, shown int) (all []Reflection, 
 	}
 	more := 0
 	for _, value := range values {
-		if bytes.Contains(content[:shown], []byte(value)) {
+		if bytes.Contains(content[start:end], []byte(value)) {
 			continue
 		}
-		from := max(0, shown-len(value)+1) // it may start in what is shown
-		at := bytes.Index(content[from:], []byte(value))
+		at := bytes.Index(content, []byte(value))
 		if at < 0 {
 			continue
 		}
@@ -482,7 +521,6 @@ func reflections(values []string, content []byte, shown int) (all []Reflection, 
 			more++
 			continue
 		}
-		at += from
 		r := Reflection{Value: value, Offset: at}
 		if len(all) < maxAround {
 			end := min(at+len(value), at+4*around)
@@ -502,7 +540,11 @@ const minReflected = 4
 
 // sentValues returns the values of the query, the cookies, and the form or the
 // JSON object of a request, as given and decoded: a page shows one or the other.
-func sentValues(req *message) []string {
+//
+// For an agent, a secret is its label, in the request as in the page.
+func (v *reader) sentValues(m *message) []string {
+	req, _ := engine.ParseRequest(v.head(m))
+
 	var values []string
 	add := func(value string) {
 		if len(value) >= minReflected && !slices.Contains(values, value) {
@@ -529,7 +571,7 @@ func sentValues(req *message) []string {
 			add(unescape(value))
 		}
 	}
-	body, _, _ := req.content()
+	body, _, _ := v.body(m)
 	if len(body) > answerBudget*10 {
 		return values // an upload, not parameters
 	}

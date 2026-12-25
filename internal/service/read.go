@@ -3,16 +3,14 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/JoshuaMart/voight/engine"
+	"github.com/JoshuaMart/voight/internal/jsonpath"
 	"github.com/JoshuaMart/voight/internal/store"
 )
 
@@ -64,6 +62,9 @@ const (
 	maxLength = 1 << 20
 	// maxMatches bounds those shown.
 	maxMatches = 20
+	// maxChain bounds the exchanges that lead to a replay. The last one says what it
+	// replays itself.
+	maxChain = 10
 )
 
 // A Reading is the part asked for. It has a sequence or an exchange.
@@ -71,11 +72,15 @@ type Reading struct {
 	Sequence *Sequence `json:"sequence,omitzero"`
 	Exchange *Exchange `json:"exchange,omitzero"`
 	Times    *Times    `json:"times,omitzero"`
-	Notes    []Note    `json:"notes,omitempty"`
-	Request  *Message  `json:"request,omitzero"`
-	Interim  *Interim  `json:"interim,omitzero"`
-	Response *Message  `json:"response,omitzero"`
-	Leftover *Excerpt  `json:"leftover,omitzero"`
+	// Chain is what the exchange replays, the closest first, up to the original.
+	Chain []Exchange `json:"chain,omitempty"`
+	// Secrets are the names replaced by their values in the request.
+	Secrets  []string `json:"secrets,omitempty"`
+	Notes    []Note   `json:"notes,omitempty"`
+	Request  *Message `json:"request,omitzero"`
+	Interim  *Interim `json:"interim,omitzero"`
+	Response *Message `json:"response,omitzero"`
+	Leftover *Excerpt `json:"leftover,omitzero"`
 	// Connection is that of an exchange of the browser. That of a sequence is read
 	// with it.
 	Connection *BrowserConnection `json:"connection,omitzero"`
@@ -91,7 +96,7 @@ type Reading struct {
 	Value *Excerpt `json:"value,omitzero"`
 
 	// Asked is what this answers, for whoever writes how to read on.
-	Asked ReadRequest `json:"-"`
+	Asked ReadRequest `json:"-" mask:"-"`
 }
 
 // A BrowserConnection is a connection to a target opened for the browser.
@@ -117,15 +122,15 @@ type Messages struct {
 type WebSocketMessage struct {
 	Number   int       `json:"number"`
 	At       time.Time `json:"at"`
-	Outgoing bool      `json:"outgoing"` // towards the target
-	Kind     string    `json:"kind"`     // "text", "binary", "close", "ping", "pong"
+	Outgoing bool      `json:"outgoing"`      // towards the target
+	Kind     string    `json:"kind" mask:"-"` // "text", "binary", "close", "ping", "pong"
 	Size     int64     `json:"size"`
 	Content  *Excerpt  `json:"content"`
 }
 
-func newWebSocketMessage(m store.Message, from, length int) WebSocketMessage {
+func (r *reader) webSocketMessage(m store.Message, from, length int) WebSocketMessage {
 	kinds := map[int]string{1: "text", 2: "binary", 8: "close", 9: "ping", 10: "pong"}
-	v := WebSocketMessage{Number: m.Number, At: m.At, Outgoing: m.Outgoing, Kind: kinds[m.Opcode], Size: m.Size, Content: excerpt(m.Data, from, length)}
+	v := WebSocketMessage{Number: m.Number, At: m.At, Outgoing: m.Outgoing, Kind: kinds[m.Opcode], Size: m.Size, Content: excerpt(r.messageData(m), from, length)}
 	if v.Kind == "" {
 		v.Kind = fmt.Sprintf("opcode %d", m.Opcode)
 	}
@@ -134,6 +139,10 @@ func newWebSocketMessage(m store.Message, from, length int) WebSocketMessage {
 		v.Content.Problem = strings.TrimPrefix(m.Problem+fmt.Sprintf("; only the first %d of %d bytes were kept", kept, m.Size), "; ")
 	}
 	return v
+}
+
+func (r *reader) messageData(m store.Message) []byte {
+	return r.text(m.Data, m.Size > int64(len(m.Data)) || m.Problem != "")
 }
 
 // Interim is the heads of the interim responses, one after the other.
@@ -153,7 +162,7 @@ type Times struct {
 
 // A Note is a comment.
 type Note struct {
-	Actor string    `json:"actor"`
+	Actor string    `json:"actor" mask:"-"`
 	At    time.Time `json:"at"`
 	Text  string    `json:"text"`
 }
@@ -169,16 +178,16 @@ type Message struct {
 
 // A Match is a place where a text was found.
 type Match struct {
-	Side   string `json:"side"`
-	View   string `json:"view,omitzero"` // absent for a side without views
-	Offset int    `json:"offset"`        // in that view
+	Side   string `json:"side" mask:"-"`
+	View   string `json:"view,omitzero" mask:"-"` // absent for a side without views
+	Offset int    `json:"offset"`                 // in that view
 	// Message is the number of the message where the text is, for that side.
 	Message int   `json:"message,omitzero"`
 	Around  Bytes `json:"around"`
 }
 
 // Read returns a part of an exchange, or a sequence.
-func (s *Service) Read(ctx context.Context, r ReadRequest) (*Reading, error) {
+func (s *Service) Read(ctx context.Context, actor string, r ReadRequest) (answer *Reading, err error) {
 	kind, id, err := parseID(r.ID)
 	if err != nil {
 		return nil, err
@@ -186,11 +195,12 @@ func (s *Service) Read(ctx context.Context, r ReadRequest) (*Reading, error) {
 	if err := r.check(kind); err != nil {
 		return nil, err
 	}
-	ctx, p, release, err := s.use(ctx)
+	ctx, p, release, err := s.useFor(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	defer show(p, &answer, &err)
 	if kind == 's' {
 		sequence, err := p.sequence(ctx, id)
 		if err != nil {
@@ -241,7 +251,7 @@ func (r *ReadRequest) check(kind byte) error {
 
 var errSide = invalid(`the side is "request", "response", "interim", "leftover", "messages", "browser-request" or "browser-response"`)
 
-func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, error) {
+func (p *reader) read(ctx context.Context, id int64, r ReadRequest) (*Reading, error) {
 	exchange, err := p.store.Exchange(ctx, id)
 	if err != nil {
 		return nil, err
@@ -261,7 +271,7 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 	if err != nil {
 		return nil, err
 	}
-	interim := newInterim(responses)
+	interim := p.interim(responses)
 	sent, received, err := p.store.BrowserSide(ctx, id)
 	if err != nil {
 		return nil, err
@@ -290,8 +300,8 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 		wanted := func(side string) bool { return r.Side == "" || r.Side == side }
 		for _, side := range sides {
 			if side.message != nil && wanted(side.name) {
-				content, _, _ := side.message.content()
-				v.grep(side.name, viewHead, side.message.head(), r)
+				content, _, _ := p.body(side.message)
+				v.grep(side.name, viewHead, p.head(side.message), r)
 				v.grep(side.name, viewBody, content, r)
 			}
 		}
@@ -299,35 +309,36 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 			v.grep(sideInterim, "", interim.bytes, r)
 		}
 		if leftover != nil && wanted(sideLeftover) {
-			v.grep(sideLeftover, "", leftover.Bytes, r)
+			data, _ := p.leftover(leftover)
+			v.grep(sideLeftover, "", data, r)
 		}
 		if sent != nil && wanted(sideBrowserRequest) {
-			v.grep(sideBrowserRequest, "", sent.Bytes, r)
+			v.grep(sideBrowserRequest, "", p.form(sent, false), r)
 		}
 		if received != nil && wanted(sideBrowserResponse) {
-			v.grep(sideBrowserResponse, "", received.Bytes, r)
+			v.grep(sideBrowserResponse, "", p.form(received, true), r)
 		}
 		if messages == 0 || !wanted(sideMessages) {
 			return v, nil
 		}
 		return v, p.store.Messages(ctx, id, 1, func(m store.Message) bool {
 			shown := len(v.Matches)
-			v.grep(sideMessages, "", m.Data, r)
+			v.grep(sideMessages, "", p.messageData(m), r)
 			for i := range v.Matches[shown:] {
 				v.Matches[shown+i].Message = m.Number
 			}
 			return ctx.Err() == nil
 		})
 	case r.Side == sideBrowserRequest:
-		v.BrowserRequest = browserForm(sent, false, r.From, length)
+		v.BrowserRequest = p.browserForm(sent, false, r.From, length)
 		return v, nil
 	case r.Side == sideBrowserResponse:
-		v.BrowserResponse = browserForm(received, true, r.From, length)
+		v.BrowserResponse = p.browserForm(received, true, r.From, length)
 		return v, nil
 	case r.Side == sideMessages && r.Message > 0:
 		v.Messages = &Messages{Count: messages, Shown: []WebSocketMessage{}}
 		return v, p.store.Messages(ctx, id, r.Message, func(m store.Message) bool {
-			v.Messages.Shown = append(v.Messages.Shown, newWebSocketMessage(m, r.From, length))
+			v.Messages.Shown = append(v.Messages.Shown, p.webSocketMessage(m, r.From, length))
 			return false
 		})
 	case r.Side == sideMessages:
@@ -337,7 +348,7 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 		v.Interim = interim.view(r.From, length)
 		return v, nil
 	case r.Side == sideLeftover:
-		v.Leftover = leftoverExcerpt(leftover, r.From, length)
+		v.Leftover = p.leftoverExcerpt(leftover, r.From, length)
 		return v, nil
 	case r.JSON != "":
 		from := resp
@@ -348,23 +359,39 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 			return nil, invalid("%s has no such message", r.ID)
 		}
 		content, _, problem := from.content()
-		value, err := jsonValue(content, r.JSON)
+		place, err := jsonValue(content, r.JSON)
 		if err != nil {
 			return nil, err
 		}
-		v.Value = excerpt(value, r.From, length)
+		// A secret may be a number, whose label is no JSON: it is masked last.
+		value := content[place.Start:place.End]
+		if !p.masked(value, false).Changed() && p.masked(content, false).Hides(place.Start, place.End) {
+			return nil, invalid("the value at %s is a piece of a secret", r.JSON)
+		}
+		v.Value = excerpt(p.text(value, false), r.From, length)
 		v.Value.Problem = problem
 		return v, nil
 	case r.View != "":
 		for _, side := range sides {
 			asked := r.Side == side.name || r.Side == "" && (r.View == viewHead || side.name == sideResponse)
 			if side.message != nil && asked {
-				*side.view = side.message.view(r.View, r.From, length)
+				*side.view = p.view(side.message, r.View, r.From, length)
 			}
 		}
 		return v, nil
 	}
 
+	if v.Secrets, err = p.named(ctx, id); err != nil {
+		return nil, err
+	}
+	for base := exchange.Base; base != 0 && len(v.Chain) < maxChain; {
+		e, err := p.store.Exchange(ctx, base)
+		if err != nil {
+			return nil, err
+		}
+		v.Chain = append(v.Chain, newExchange(e))
+		base = e.Base
+	}
 	v.Times = &Times{}
 	if req != nil {
 		v.Times.RequestStart, v.Times.RequestEnd = req.start, req.end
@@ -388,10 +415,10 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 	}
 	if r.Side == "" {
 		if sent != nil {
-			v.BrowserRequest = browserForm(sent, false, 0, headBudget/2)
+			v.BrowserRequest = p.browserForm(sent, false, 0, headBudget/2)
 		}
 		if received != nil {
-			v.BrowserResponse = browserForm(received, true, 0, headBudget/2)
+			v.BrowserResponse = p.browserForm(received, true, 0, headBudget/2)
 		}
 		if messages > 0 {
 			if v.Messages, err = p.messages(ctx, id, messages, 1, answerBudget); err != nil {
@@ -404,7 +431,7 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 			v.Interim = interim.view(0, minExcerpt)
 		}
 		if leftover != nil {
-			v.Leftover = leftoverExcerpt(leftover, 0, minExcerpt)
+			v.Leftover = p.leftoverExcerpt(leftover, 0, minExcerpt)
 		}
 	}
 	for _, side := range sides {
@@ -415,20 +442,20 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 		if r.Side != "" {
 			budget = readBudget - headBudget
 		}
-		view := side.message.view(viewHead, 0, headBudget)
-		view.Body = side.message.view(viewBody, 0, budget).Body
+		view := p.view(side.message, viewHead, 0, headBudget)
+		view.Body = p.view(side.message, viewBody, 0, budget).Body
 		*side.view = view
 	}
 	return v, nil
 }
 
 // messages returns those from a number, while they fit in a budget.
-func (p *project) messages(ctx context.Context, id int64, count, from, budget int) (*Messages, error) {
+func (p *reader) messages(ctx context.Context, id int64, count, from, budget int) (*Messages, error) {
 	// line is what each one takes beside its content.
 	const line = 60
 	v := &Messages{Count: count, Shown: []WebSocketMessage{}}
 	err := p.store.Messages(ctx, id, from, func(m store.Message) bool {
-		shown := newWebSocketMessage(m, 0, minExcerpt)
+		shown := p.webSocketMessage(m, 0, minExcerpt)
 		if budget -= shown.Content.Length() + line; budget < 0 && len(v.Shown) > 0 {
 			return false
 		}
@@ -438,8 +465,8 @@ func (p *project) messages(ctx context.Context, id int64, count, from, budget in
 	return v, err
 }
 
-func browserForm(stored *store.Request, response bool, from, length int) *BrowserForm {
-	f := &BrowserForm{Excerpt: excerpt(stored.Bytes, from, length)}
+func (v *reader) browserForm(stored *store.Request, response bool, from, length int) *BrowserForm {
+	f := &BrowserForm{Excerpt: excerpt(v.form(stored, response), from, length)}
 	if kept := int64(len(stored.Bytes)); stored.Size > kept {
 		f.Problem = fmt.Sprintf("only the first %d of %d bytes were kept", kept, stored.Size)
 	}
@@ -453,13 +480,13 @@ func browserForm(stored *store.Request, response bool, from, length int) *Browse
 	return f
 }
 
-func (m *message) view(name string, from, length int) *Message {
-	v := &Message{Size: m.size, Complete: m.Complete, Notices: newNotices(m.Notices)}
+func (r *reader) view(m *message, name string, from, length int) *Message {
+	v := &Message{Size: m.size, Complete: m.Complete, Notices: r.notices(m)}
 	if name == viewHead {
-		v.Head = excerpt(m.head(), from, length)
+		v.Head = excerpt(r.head(m), from, length)
 		return v
 	}
-	content, encoding, problem := m.content()
+	content, encoding, problem := r.body(m)
 	if len(content) > 0 || problem != "" {
 		v.Body = excerpt(content, from, length)
 		v.Body.Encoding, v.Body.Problem = encoding, problem
@@ -474,22 +501,23 @@ type interimHeads struct {
 	notices []Notice
 }
 
-func newInterim(responses []store.Response) *interimHeads {
+func (v *reader) interim(responses []store.Response) *interimHeads {
 	var all interimHeads
 	for i := range responses {
 		if !responses[i].Interim {
 			continue
 		}
 		all.count++
+		head := v.masked(responses[i].Head, false)
 		for _, n := range newNotices(newResponse(&responses[i]).Notices) {
-			n.Offset += len(all.bytes)
+			n.Offset = head.Offset(n.Offset) + len(all.bytes)
 			if at := slices.IndexFunc(all.notices, func(known Notice) bool { return known.Kind == n.Kind }); at >= 0 {
 				all.notices[at].Count += n.Count
 			} else {
 				all.notices = append(all.notices, n)
 			}
 		}
-		all.bytes = append(all.bytes, responses[i].Head...)
+		all.bytes = append(all.bytes, head.Bytes...)
 	}
 	if all.count == 0 {
 		return nil
@@ -531,160 +559,136 @@ func lower(data []byte) []byte {
 	return out
 }
 
-// jsonValue returns the bytes of the value at a path such as user.roles[0] or
-// ["a.b"].c, untouched.
-func jsonValue(document []byte, path string) ([]byte, error) {
-	value := jsontext.Value(document)
-	rest := strings.TrimPrefix(strings.TrimPrefix(path, "$"), ".")
-	for done := ""; rest != ""; done = path[:len(path)-len(rest)] {
-		var name string
-		index := -1
-		switch {
-		case strings.HasPrefix(rest, `["`):
-			quoted, err := strconv.QuotedPrefix(rest[1:])
-			if err != nil || !strings.HasPrefix(rest[1+len(quoted):], "]") {
-				return nil, invalid("the JSON path is malformed at %q", rest)
-			}
-			name, _ = strconv.Unquote(quoted)
-			rest = rest[len(quoted)+2:]
-		case rest[0] == '[':
-			digits, after, found := strings.Cut(rest[1:], "]")
-			n, err := strconv.Atoi(digits)
-			if !found || err != nil || n < 0 {
-				return nil, invalid("the JSON path is malformed at %q", rest)
-			}
-			index, rest = n, after
-		default:
-			end := strings.IndexAny(rest, ".[")
-			if end < 0 {
-				end = len(rest)
-			}
-			if end == 0 {
-				return nil, invalid("the JSON path is malformed at %q", rest)
-			}
-			name, rest = rest[:end], rest[end:]
-		}
-		rest = strings.TrimPrefix(rest, ".")
-		next, err := child(value, name, index)
-		if err != nil {
-			return nil, invalid("%s, after %q", err, done)
-		}
-		value = next
+// jsonValue finds the value at a path such as user.roles[0] or
+// ["a.b"].c. The last one counts when a name comes twice, as for most
+// parsers.
+func jsonValue(document []byte, path string) (place jsonpath.Place, err error) {
+	steps, err := jsonpath.Parse(path)
+	if err != nil {
+		return place, invalid("%s", err)
 	}
-	if !value.IsValid(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)) {
-		return nil, invalid("the body is not JSON")
+	places, err := jsonpath.Find(document, steps)
+	if err != nil {
+		return place, invalid("%s", err)
 	}
-	return bytes.TrimSpace(value), nil
+	return places[len(places)-1], nil
 }
 
-func child(value jsontext.Value, name string, index int) (jsontext.Value, error) {
-	lenient := json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
-	switch value.Kind() {
-	case '{':
-		if index >= 0 {
-			return nil, errors.New("an object, not an array")
-		}
-		var fields map[string]jsontext.Value
-		if err := json.Unmarshal(value, &fields, lenient); err != nil {
-			return nil, errors.New("the body is not valid JSON")
-		}
-		if field, found := fields[name]; found {
-			return field, nil
-		}
-		return nil, errors.New("no field named " + strconv.Quote(name))
-	case '[':
-		if index < 0 {
-			return nil, errors.New("an array: give an index such as [0]")
-		}
-		var items []jsontext.Value
-		if err := json.Unmarshal(value, &items, lenient); err != nil {
-			return nil, errors.New("the body is not valid JSON")
-		}
-		if index >= len(items) {
-			return nil, errors.New("an array of " + strconv.Itoa(len(items)) + " items")
-		}
-		return items[index], nil
-	}
-	return nil, errors.New("not an object nor an array")
+// Raw is the bytes of a side of an exchange as they were on the wire.
+type Raw struct {
+	Data []byte
+	// Cut is true when the end was not kept.
+	Cut bool
+	// Note says why the bytes are not the exact ones, which only happens to an
+	// agent.
+	Note string
 }
 
-// Raw returns the bytes of a side of an exchange as they were on the wire. cut
-// is true when the end was not kept.
-//
-// With the side "messages", message is the number of the one to return.
-func (s *Service) Raw(ctx context.Context, id, side string, message int) (data []byte, cut bool, err error) {
-	if (side == sideMessages) != (message > 0) {
-		return nil, false, invalid("the side \"messages\" goes with the number of one of them, from 1")
+// Raw returns the bytes of a side of an exchange. With the side "messages",
+// number is that of the one to return.
+func (s *Service) Raw(ctx context.Context, actor, id, side string, number int) (raw Raw, err error) {
+	if (side == sideMessages) != (number > 0) {
+		return raw, invalid("the side \"messages\" goes with the number of one of them, from 1")
 	}
-	number, err := parseExchangeID(id)
+	exchange, err := parseExchangeID(id)
 	if err != nil {
-		return nil, false, err
+		return raw, err
 	}
-	ctx, p, release, err := s.use(ctx)
+	ctx, v, release, err := s.useFor(ctx, actor)
 	if err != nil {
-		return nil, false, err
+		return raw, err
 	}
 	defer release()
+	defer show(v, &raw, &err)
+	if _, err := v.store.Exchange(ctx, exchange); err != nil {
+		return raw, wrap(err, id)
+	}
+	absent := func(what string) (Raw, error) {
+		return Raw{}, &Error{Kind: KindNotFound, Message: fmt.Sprintf("%s has no %s in this project", id, what)}
+	}
+	fail := func(err error) (Raw, error) { return Raw{}, wrap(err, id) }
+	one := func(m *message) (Raw, error) {
+		raw.Data, raw.Note = v.raw(m)
+		raw.Cut = m.size > m.kept
+		return raw, nil
+	}
 	switch side {
 	case sideRequest:
-		stored, err := p.store.Request(ctx, number)
-		if err != nil {
-			return nil, false, wrap(err, id)
+		stored, err := v.store.Request(ctx, exchange)
+		if errors.Is(err, store.ErrNotFound) {
+			return absent("request")
 		}
-		return stored.Bytes, stored.Size > int64(len(stored.Bytes)), nil
+		if err != nil {
+			return fail(err)
+		}
+		parsed, _ := engine.ParseRequest(stored.Bytes)
+		if len(parsed.Raw) < len(stored.Bytes) {
+			parsed.Raw = stored.Bytes // whatever the parser thinks of its end
+		}
+		return one(newRequest(parsed, stored))
 	case sideMessages:
 		found := false
-		err := p.store.Messages(ctx, number, message, func(m store.Message) bool {
-			data, cut, found = m.Data, m.Size > int64(len(m.Data)), true
+		err := v.store.Messages(ctx, exchange, number, func(m store.Message) bool {
+			raw, found = Raw{Data: v.messageData(m), Cut: m.Size > int64(len(m.Data))}, true
+			if !bytes.Equal(raw.Data, m.Data) {
+				raw.Note = noteMasked
+			}
 			return false
 		})
 		if err == nil && !found {
-			return nil, false, &Error{Kind: KindNotFound, Message: fmt.Sprintf("%s has no message %d in this project", id, message)}
+			return absent(fmt.Sprintf("message %d", number))
 		}
-		return data, cut, wrap(err, id)
+		return raw, wrap(err, id)
 	case sideBrowserRequest, sideBrowserResponse:
-		if _, err := p.store.Exchange(ctx, number); err != nil {
-			return nil, false, wrap(err, id)
-		}
-		form, received, err := p.store.BrowserSide(ctx, number)
+		form, received, err := v.store.BrowserSide(ctx, exchange)
 		if err != nil {
-			return nil, false, wrap(err, id)
+			return fail(err)
 		}
 		if side == sideBrowserResponse {
 			form = received
 		}
 		if form == nil {
-			return nil, false, &Error{Kind: KindNotFound, Message: fmt.Sprintf("%s has no %s of its own: no rule changed it", id, side)}
+			return Raw{}, &Error{Kind: KindNotFound, Message: fmt.Sprintf("%s has no %s of its own: no rule changed it", id, side)}
 		}
-		return form.Bytes, form.Size > int64(len(form.Bytes)), nil
+		raw = Raw{Data: v.form(form, side == sideBrowserResponse), Cut: form.Size > int64(len(form.Bytes))}
+		if !bytes.Equal(raw.Data, form.Bytes) {
+			raw.Note = noteMasked
+		}
+		return raw, nil
 	case sideLeftover:
-		leftover, err := p.store.Leftover(ctx, number)
+		leftover, err := v.store.Leftover(ctx, exchange)
 		if err != nil {
-			return nil, false, wrap(err, id)
+			return fail(err)
 		}
 		if leftover == nil {
-			return nil, false, &Error{Kind: KindNotFound, Message: id + " has no leftover in this project"}
+			return absent("leftover")
 		}
-		return leftover.Bytes, leftover.Size > int64(len(leftover.Bytes)), nil
+		raw.Data, raw.Note = v.leftover(leftover)
+		raw.Cut = leftover.Size > int64(len(leftover.Bytes))
+		return raw, nil
 	case sideResponse, sideInterim, "":
-		responses, err := p.store.Responses(ctx, number)
+		responses, err := v.store.Responses(ctx, exchange)
 		if err != nil {
-			return nil, false, wrap(err, id)
+			return fail(err)
 		}
 		if side == sideInterim {
-			interim := newInterim(responses)
+			interim := v.interim(responses)
 			if interim == nil {
-				return nil, false, &Error{Kind: KindNotFound, Message: id + " has no interim response in this project"}
+				return absent("interim response")
 			}
-			return interim.bytes, false, nil
+			return Raw{Data: interim.bytes}, nil
 		}
 		stored := finalResponse(responses)
 		if stored == nil {
-			return nil, false, &Error{Kind: KindNotFound, Message: id + " has no response in this project"}
+			return absent("response")
 		}
-		return stored.Raw(), stored.BodySize > int64(len(stored.Body)), nil
+		m := newResponse(stored)
+		if len(m.Raw) < len(stored.Head)+len(stored.Body) {
+			m.Raw = stored.Raw()
+		}
+		return one(m)
 	}
-	return nil, false, errSide
+	return Raw{}, errSide
 }
 
 // A NoteRequest comments or tags an exchange.
@@ -696,7 +700,7 @@ type NoteRequest struct {
 }
 
 // Note adds a comment and tags to an exchange, and returns its line.
-func (s *Service) Note(ctx context.Context, actor string, r NoteRequest) (*Exchange, error) {
+func (s *Service) Note(ctx context.Context, actor string, r NoteRequest) (answer *Exchange, err error) {
 	id, err := parseExchangeID(r.ID)
 	if err != nil {
 		return nil, err
@@ -709,11 +713,12 @@ func (s *Service) Note(ctx context.Context, actor string, r NoteRequest) (*Excha
 			return nil, invalid("%q cannot be a tag: it is one word, without a comma", tag)
 		}
 	}
-	ctx, p, release, err := s.use(ctx)
+	ctx, p, release, err := s.useFor(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	defer show(p, &answer, &err)
 	if err := p.store.Annotate(id, actor, store.Annotation{Text: r.Text, Tag: r.Tag, Untag: r.Untag}); err != nil {
 		return nil, wrap(err, r.ID)
 	}

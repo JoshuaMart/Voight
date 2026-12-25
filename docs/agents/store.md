@@ -26,6 +26,8 @@ Connections, sends, responses, and messages are facts. A request is a range of t
 | A response nobody asked for | An exchange without a request |
 | Bytes after the last response expected | On the connection, and read with the last exchange answered before them |
 | A refused request | An exchange without a send, with its bytes and the reason |
+| A replay | A link to the exchange it replays, on the sequence and on its exchanges |
+| A send with [placeholders](identities.md#placeholders) | The bytes sent, and the template beside them |
 
 The schema and its comments are in `internal/store/schema.go`. A send has its offset in the bytes of its connection, so that one request is found without reading the others.
 
@@ -78,7 +80,7 @@ Results without room stay in memory, and the sequence reads as `unwritten`. They
 
 ## Secrets
 
-The file holds them in clear: a replay needs them. Masking is done on the way out to the agent ([Identities](identities.md#masking)), never in the store.
+The file holds them in clear: a replay needs them. Masking is done on the way out to the agent ([Identities](identities.md#masking)), never in the store. The one exception is a copy: the export of an agent is a new file, blanked, then vacuumed twice so that no free page keeps a value.
 
 ## Actor
 

@@ -22,6 +22,10 @@ Un nom, jamais une valeur. Dans tout ce qu'il lit, le secret est remplacé par u
 
 Avant même que tu crées une identité, les cookies et l'en-tête `Authorization` sont masqués pour l'agent : il voit le nom du cookie, pas sa valeur. Un jeton placé ailleurs, dans un autre en-tête ou dans un corps, n'est masqué qu'une fois déclaré dans une identité.
 
+Deux sessions différentes ont deux étiquettes, pour que l'agent les distingue. Toi, tu vois toujours tout en clair.
+
+Le masquage évite les accidents. Un agent qui a un terminal sur ta machine peut lire le fichier du projet : pour qu'il ne voie rien, donne-lui seulement les outils de Voight.
+
 ## Garder une session vivante
 
 Au départ, une session expirée est signalée et tu la renouvelles. Rejouer automatiquement une connexion viendra si le besoin se confirme.

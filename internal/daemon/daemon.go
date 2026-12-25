@@ -4,8 +4,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -32,9 +30,6 @@ const (
 
 // watchEvery is how often the daemon looks whether the browser is recorded.
 const watchEvery = 2 * time.Second
-
-// owner is the actor of the token made at the first start.
-const owner = "owner"
 
 // stopTimeout bounds the end of the calls in progress, once their sequences are
 // cancelled and recorded.
@@ -101,12 +96,12 @@ func Run(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return err
 	}
-	if _, err := s.Configure(ctx, owner, o.Settings); err != nil {
+	if _, err := s.Configure(ctx, service.Owner, o.Settings); err != nil {
 		return err
 	}
 
 	server := &http.Server{
-		Handler:           api.New(s, int(address.Port()), onlyOwner(token)),
+		Handler:           api.New(s, int(address.Port()), o.Home.actors(token)),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
@@ -213,14 +208,4 @@ func listen(address string) (net.Listener, netip.AddrPort, error) {
 		return nil, netip.AddrPort{}, fmt.Errorf("%w: give another address with --listen", err)
 	}
 	return listener, listener.Addr().(*net.TCPAddr).AddrPort(), nil
-}
-
-// onlyOwner knows one token. Those of the agents come with the masking of
-// secrets, since any valid token gives full access.
-func onlyOwner(token string) api.Actors {
-	want := sha256.Sum256([]byte(token))
-	return func(given string) (string, bool) {
-		got := sha256.Sum256([]byte(given))
-		return owner, subtle.ConstantTimeCompare(got[:], want[:]) == 1
-	}
 }

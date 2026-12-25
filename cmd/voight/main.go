@@ -239,7 +239,7 @@ func (c *cli) client() (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	address, token, err := home.Find()
+	address, token, err := home.Find(os.Getenv("VOIGHT_AGENT"))
 	return &api.Client{Address: address, Token: token}, err
 }
 

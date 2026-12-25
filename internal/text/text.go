@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/JoshuaMart/voight/internal/compare"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 	"github.com/JoshuaMart/voight/internal/store"
@@ -146,6 +147,9 @@ func Exchange(e *service.Exchange) string {
 	if e.Assumed {
 		parts = append(parts, "pairing assumed")
 	}
+	if e.Base != "" {
+		parts = append(parts, "replays "+e.Base)
+	}
 	if e.Actor != "owner" {
 		parts = append(parts, "by "+e.Actor)
 	}
@@ -198,8 +202,17 @@ func (w *writer) excerpt(what string, e *service.Excerpt, more string) {
 
 func (w *writer) answer(a *service.Answer) {
 	w.line("%s", Exchange(&a.Exchange))
+	if len(a.Secrets) > 0 {
+		w.line("sent with the value of %s: the request has %d bytes, its body %d", strings.Join(a.Secrets, ", "), a.RequestSize, a.RequestBodySize)
+	}
 	w.notices("request", a.RequestNotices)
 	w.notices("response", a.ResponseNotices)
+	if a.Location != "" {
+		w.line("location: %s", inline(a.Location))
+	}
+	if len(a.SetCookies) > 0 {
+		w.line("sets the cookies: %s", inline(strings.Join(a.SetCookies, ", ")))
+	}
 	if a.Body != nil {
 		w.excerpt("body", a.Body, "read "+a.ID+" --body")
 	}
@@ -243,6 +256,121 @@ func Send(s *service.Sequence) string {
 		w.connectionEnd(&c)
 	}
 	return w.String()
+}
+
+// Replay writes the answer to a replay: what differs from the original first.
+func Replay(r *service.Replay) string {
+	w := newWriter()
+	w.comparison(r.Comparison, false)
+	for i, l := range r.Lost {
+		if i == maxLost {
+			w.line("cut: %d more losses of the conversion", len(r.Lost)-i)
+			break
+		}
+		field := ""
+		if l.Field != "" {
+			field = inline(l.Field) + ": "
+		}
+		w.line("lost in the conversion: %s%s", field, inline(l.What))
+	}
+	rest := Send(r.Sequence)
+	return rest + w.String()
+}
+
+// maxLost bounds the losses shown.
+const maxLost = 20
+
+// Comparison writes what differs between two exchanges.
+func Comparison(c *service.Comparison) string {
+	w := newWriter()
+	w.line("%s", Exchange(&c.Before))
+	w.line("%s", Exchange(&c.After))
+	w.comparison(c, true)
+	return w.String()
+}
+
+// comparison writes the differences. alone is false after a replay, where the
+// call that reads on is another one.
+func (w *writer) comparison(c *service.Comparison, alone bool) {
+	if c == nil {
+		return
+	}
+	var parts []string
+	change := func(what, before, after string) {
+		if before != after {
+			parts = append(parts, fmt.Sprintf("%s %s -> %s", what, before, after))
+		}
+	}
+	change("status", fmt.Sprint(c.Before.Status), fmt.Sprint(c.After.Status))
+	change("type", inline(c.Before.Type), inline(c.After.Type))
+	change("size", size(c.Before.ResponseSize), size(c.After.ResponseSize))
+	if c.Before.WaitMS != nil && c.After.WaitMS != nil {
+		change("time", millis(*c.Before.WaitMS), millis(*c.After.WaitMS))
+	}
+	if c.Before.Status == c.After.Status {
+		parts = append([]string{fmt.Sprintf("status %d for both", c.After.Status)}, parts...)
+	}
+	if c.SameBody {
+		parts = append(parts, "same body")
+	}
+	w.line("diff with %s: %s", c.Before.ID, strings.Join(parts, ", "))
+	switch {
+	case c.SameBody:
+	case c.How == compare.ByByte:
+		w.line("the bodies differ, and are not text")
+	case c.How == compare.Unlike:
+		w.line("the bodies have nothing in common")
+	case c.How == compare.ByMarkup:
+		w.line("the text of the page is the same, its markup is not")
+	}
+	if len(c.Headers)+len(c.Body) > 0 {
+		var b strings.Builder
+		for _, d := range c.Headers {
+			fmt.Fprintf(&b, "header %s\n", difference(&d))
+		}
+		for _, d := range c.Body {
+			fmt.Fprintf(&b, "%s\n", difference(&d))
+		}
+		w.data([]byte(b.String()))
+	}
+	if left := c.Count - c.From - len(c.Headers) - len(c.Body); left > 0 {
+		w.line("cut: %d of %d differences left, read on with: compare %s %s --from %d", left, c.Count, c.Before.ID, c.After.ID, c.Count-left)
+	} else if alone && c.Count == 0 && !c.SameBody && c.How != compare.ByByte && c.How != compare.Unlike {
+		w.line("nothing else differs than what changes by itself")
+	}
+	if c.NoiseFrom != "" {
+		w.line("the original was sent again as %s, and %s", c.NoiseFrom, noise(c))
+	}
+	if c.NoNoise != "" {
+		w.line("%s", c.NoNoise)
+	}
+}
+
+func noise(c *service.Comparison) string {
+	const most = 10
+	if len(c.Noise) == 0 {
+		return "nothing was left out"
+	}
+	var names []string
+	for _, n := range c.Noise[:min(len(c.Noise), most)] {
+		names = append(names, inline(n))
+	}
+	if more := len(c.Noise) - most; more > 0 {
+		names = append(names, fmt.Sprintf("%d more", more))
+	}
+	return "what changes by itself is left out: " + strings.Join(names, ", ")
+}
+
+func difference(d *compare.Difference) string {
+	switch {
+	case d.Before == nil:
+		return d.Where + ": added " + *d.After
+	case d.After == nil:
+		return d.Where + ": removed " + *d.Before
+	case strings.Contains(*d.Before+*d.After, "\n"):
+		return d.Where + ":\n- " + strings.ReplaceAll(*d.Before, "\n", "\n- ") + "\n+ " + strings.ReplaceAll(*d.After, "\n", "\n+ ")
+	}
+	return d.Where + ": " + *d.Before + " -> " + *d.After
 }
 
 const leftover = "leftover, after the last response asked for"
@@ -363,6 +491,12 @@ func Reading(r *service.Reading) string {
 	if r.Connection != nil {
 		w.line("made by %s, %s, connected to %s%s", r.Exchange.Actor, r.Exchange.At.Format(time.RFC3339), r.Connection.Remote, secured(r.Connection.TLS))
 	}
+	for i := range r.Chain {
+		w.line("replays %s", Exchange(&r.Chain[i]))
+	}
+	if len(r.Secrets) > 0 {
+		w.line("sent with the value of %s", strings.Join(r.Secrets, ", "))
+	}
 	if r.Times != nil {
 		for _, rule := range r.Exchange.Rules {
 			w.line("rule %s", inline(rule))
@@ -402,11 +536,11 @@ func Reading(r *service.Reading) string {
 			}
 		}
 		if next := r.Asked.From + len(r.Matches); next < *r.Found {
-			w.line("cut: %d places left, read on with: %s --grep %s --from %d", *r.Found-next, again, argument(r.Asked.Grep), next)
+			w.line("cut: %d places left, read on with: %s --grep %s --from %d", *r.Found-next, again, Argument(r.Asked.Grep), next)
 		}
 	}
 	if r.Value != nil {
-		w.excerpt("value", r.Value, again+" --json-path "+argument(r.Asked.JSON))
+		w.excerpt("value", r.Value, again+" --json-path "+Argument(r.Asked.JSON))
 	}
 	return w.String()
 }
@@ -456,8 +590,8 @@ func (w *writer) messages(all *service.Messages, alone bool, more string) {
 	}
 }
 
-// argument writes a value for a command line.
-func argument(s string) string {
+// Argument writes a value for a command line.
+func Argument(s string) string {
 	safe := func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-/:@,", r)
 	}
@@ -525,32 +659,32 @@ func (w *writer) rules(all []proxy.Rule) {
 
 // rule writes a rule in words.
 func rule(r *proxy.Rule) string {
-	part := map[string]string{"line": "the start line", "body": "the body", "header": "the header " + argument(r.Name)}[r.Part]
-	find := argument(r.Find)
+	part := map[string]string{"line": "the start line", "body": "the body", "header": "the header " + Argument(r.Name)}[r.Part]
+	find := Argument(r.Find)
 	if r.Regexp {
 		find = "what matches " + find
 	}
 	what := ""
 	switch {
 	case r.Action == "add" && r.Part == "header":
-		what = part + " with " + argument(r.With)
+		what = part + " with " + Argument(r.With)
 	case r.Action == "add":
-		what = argument(r.With) + " to " + part
+		what = Argument(r.With) + " to " + part
 	case r.Find == "" && r.Action == "remove":
 		what = part
 	case r.Find == "":
-		what = "the value of " + part + " with " + argument(r.With)
+		what = "the value of " + part + " with " + Argument(r.With)
 	case r.Action == "remove" && r.Part == "header":
 		what = part + " when it has " + find
 	case r.Action == "remove":
 		what = find + " from " + part
 	default:
-		what = find + " with " + argument(r.With) + " in " + part
+		what = find + " with " + Argument(r.With) + " in " + part
 	}
 	line := fmt.Sprintf("%s: on a %s, %s %s", r.ID, r.On, r.Action, what)
 	for _, c := range []struct{ name, value string }{{"host", r.If.Host}, {"method", r.If.Method}, {"path", r.If.Path}, {"status", r.If.Status}, {"type", r.If.Type}} {
 		if c.value != "" {
-			line += fmt.Sprintf(", if %s %s", c.name, argument(c.value))
+			line += fmt.Sprintf(", if %s %s", c.name, Argument(c.value))
 		}
 	}
 	return line
@@ -593,7 +727,7 @@ func ProxyStatus(s *service.ProxyStatus) string {
 		w.line("%s", line)
 	}
 	if i := slices.IndexFunc(s.Ignored, func(h service.IgnoredHost) bool { return !h.Excluded }); i >= 0 {
-		w.line("to add one: configure --allow %s", argument(strings.Join(append(slices.Clone(s.Allowed), s.Ignored[i].Host), ",")))
+		w.line("to add one: configure --allow %s", Argument(strings.Join(append(slices.Clone(s.Allowed), s.Ignored[i].Host), ",")))
 	}
 	for _, p := range s.Problems {
 		line := fmt.Sprintf("%s  %s  %d times", inline(p.Host), problems[p.Kind], p.Count)
@@ -671,10 +805,22 @@ func Project(p *service.Project) string {
 	return line
 }
 
+// Export writes where a copy of the project is.
+func Export(e *service.Export) string {
+	if e.Blank {
+		return "exported to " + e.Path + ", with stars in place of the secrets: a replay from it is not authenticated\n"
+	}
+	return "exported to " + e.Path + "\n"
+}
+
 // HAR writes what became of an export, and what the file lacks.
 func HAR(e *service.HARExport) string {
 	w := newWriter()
-	w.line("%d exchanges exported to %s, with their secrets in clear", e.Exchanges, e.File)
+	secrets := "with their secrets in clear"
+	if e.Masked {
+		secrets = "with labels in place of the secrets"
+	}
+	w.line("%d exchanges exported to %s, %s", e.Exchanges, e.File, secrets)
 	for _, l := range e.Lost {
 		w.line("missing from %d of them: %s", l.Exchanges, l.What)
 	}
