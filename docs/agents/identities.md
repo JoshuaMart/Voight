@@ -47,7 +47,7 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 - Search runs on real bytes, so a search for a guessed secret would confirm it. Refuse a match that falls inside a masked value.
 - Masking shifts offsets. Those given to an agent refer to the masked text, and the read operation translates them.
 - Values under 6 bytes are not masked: they would match everywhere.
-- Two values of one name have two labels, `[secret:cookie.session]` and `[secret:cookie.session#2]`: an agent has to tell two sessions apart.
+- Two values of one name have two labels, `[secret:cookie.session]` and `[secret:cookie.session#2]`: an agent has to tell two sessions apart. The numbers hold while the daemon runs, and may change when it starts again.
 
 ### In the code
 

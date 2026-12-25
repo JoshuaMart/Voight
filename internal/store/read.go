@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -701,8 +703,9 @@ type Change struct {
 func (s *Store) Set(actor string, values map[string]any) error {
 	return s.update(func(tx *sql.Tx) error {
 		now := time.Now().UnixNano()
-		for name, value := range values {
-			text, err := json.Marshal(value)
+		// In order: the history of the changes reads the same each time.
+		for _, name := range slices.Sorted(maps.Keys(values)) {
+			text, err := json.Marshal(values[name])
 			if err != nil {
 				return err
 			}

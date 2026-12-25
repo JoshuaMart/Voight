@@ -18,7 +18,8 @@ import (
 
 const agent = AgentPrefix + "test"
 
-// A script is a server that answers each request with what a function says.
+// A script is a server that answers the request of each connection, once its head
+// is whole, with what a function says.
 type script struct {
 	Target
 	mu       sync.Mutex
@@ -41,13 +42,19 @@ func newScript(t *testing.T, answer func(request string) string) *script {
 			}
 			go func() {
 				defer conn.Close()
-				buf := make([]byte, 1<<16)
-				n, _ := conn.Read(buf)
+				buf, n := make([]byte, 1<<16), 0
+				for !strings.Contains(string(buf[:n]), "\n\r\n") && !strings.Contains(string(buf[:n]), "\n\n") {
+					more, err := conn.Read(buf[n:])
+					if err != nil {
+						return
+					}
+					n += more
+				}
 				l.mu.Lock()
 				l.received = append(l.received, string(buf[:n]))
 				l.mu.Unlock()
 				io.WriteString(conn, answer(string(buf[:n])))
-				conn.Read(buf)
+				io.Copy(io.Discard, conn)
 			}()
 		}
 	}()
