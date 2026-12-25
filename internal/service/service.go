@@ -75,8 +75,17 @@ type project struct {
 // New prepares a service. [Service.Open] opens its first project.
 func New(options Options) (*Service, error) {
 	s := &Service{options: options}
-	return s, os.MkdirAll(s.projectsDir(), 0o700)
+	// A process killed during the export of an agent leaves a copy in clear.
+	left, err := filepath.Glob(filepath.Join(options.Dir, exportPrefix+"*"))
+	for _, path := range left {
+		err = errors.Join(err, os.Remove(path))
+	}
+	return s, errors.Join(err, os.MkdirAll(s.projectsDir(), 0o700))
 }
+
+// exportPrefix begins the name of the copy from which an export takes the secrets
+// out.
+const exportPrefix = ".export-"
 
 func (s *Service) projectsDir() string { return filepath.Join(s.options.Dir, "projects") }
 
@@ -333,7 +342,7 @@ func (s *Service) Export(ctx context.Context, actor, path string) (answer *Expor
 	if v.secrets == nil {
 		err = v.store.Export(ctx, path)
 	} else {
-		work := filepath.Join(s.options.Dir, ".export-"+rand.Text())
+		work := filepath.Join(s.options.Dir, exportPrefix+rand.Text())
 		err = v.store.ExportBlank(ctx, path, work, v.blanker())
 	}
 	if errors.Is(err, fs.ErrExist) {

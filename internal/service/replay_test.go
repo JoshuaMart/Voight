@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -352,5 +354,28 @@ func TestRedirection(t *testing.T) {
 	}
 	if got := strings.Count(l.bytes(), "GET "); got != 2 {
 		t.Errorf("%d requests", got)
+	}
+}
+
+func TestLeftoverOfExport(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{exportPrefix + "A", exportPrefix + "A-wal"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := New(Options{Dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 || left[0].Name() != "projects" {
+		t.Errorf("got %v, %v", left, err)
+	}
+	// Nor does an export that ends leave one.
+	s := newTest(t)
+	if _, err := s.Export(t.Context(), agent, filepath.Join(dir, "copy.db")); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.options.Dir, exportPrefix+"*")); left != nil {
+		t.Errorf("got %q", left)
 	}
 }
