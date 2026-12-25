@@ -607,3 +607,47 @@ func TestInvalidSequences(t *testing.T) {
 		t.Error("a nil dialer was accepted")
 	}
 }
+
+// A generous connection gives all that it has at once, as the system does with
+// what came in one go.
+type generous struct {
+	net.Conn
+	answer []byte
+	asked  chan struct{}
+	once   sync.Once
+}
+
+func (g *generous) Write(p []byte) (int, error) {
+	g.once.Do(func() { close(g.asked) })
+	return len(p), nil
+}
+
+func (g *generous) Read(p []byte) (int, error) {
+	<-g.asked
+	if len(g.answer) == 0 {
+		return g.Conn.Read(p)
+	}
+	n := copy(p, g.answer)
+	g.answer = nil // the rest comes too late: the sequence has closed
+	return n, nil
+}
+
+// What comes along with the last response is not cut by the size of a read.
+func TestLeftoverAtOnce(t *testing.T) {
+	near, far := net.Pipe()
+	defer far.Close()
+	const first = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	rest := strings.Repeat("x", 20_000)
+	conn := &generous{Conn: near, answer: []byte(first + rest), asked: make(chan struct{})}
+	dial := func(context.Context, string, string) (net.Conn, error) { return conn, nil }
+	result, err := engine.Run(t.Context(), dial, engine.Sequence{
+		Target:      engine.Target{Scheme: engine.SchemeHTTP, Host: "a", Port: 80},
+		Connections: []engine.Connection{{Steps: []engine.Step{engine.Send{Data: []byte("GET / HTTP/1.1\r\nHost: a\r\n\r\n")}, engine.Read{Responses: 1, Timeout: 5 * time.Second}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(result.Connections[0].Leftover); got != len(rest) {
+		t.Errorf("%d bytes are left over, of %d", got, len(rest))
+	}
+}

@@ -265,3 +265,35 @@ func TestUnicodeHost(t *testing.T) {
 		equal(t, "SNI", strings.ToLower(<-names), strings.ToLower(want))
 	}
 }
+
+// A client that has said everything still reads its answer.
+func TestCloseWrite(t *testing.T) {
+	for _, scheme := range []string{engine.SchemeHTTP, engine.SchemeHTTPS} {
+		t.Run(scheme, func(t *testing.T) {
+			const get = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+			p := startPeer(t, scheme, func(c *peerConn) {
+				c.drain() // until the client has closed its side
+				c.say("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+			})
+			conn, err := engine.Dial(t.Context(), new(net.Dialer).DialContext, p.target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			io.WriteString(conn, get)
+			if err := conn.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := conn.ReadResponse()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body, err := io.ReadAll(resp); string(body) != "ok" || err != nil {
+				t.Errorf("got %q, %v", body, err)
+			}
+			if got := p.received(1)[0]; got != get {
+				t.Errorf("got %q", got)
+			}
+		})
+	}
+}

@@ -47,7 +47,7 @@ func Run(ctx context.Context, dial DialFunc, sequence Sequence) (*Result, error)
 			number: i, observer: sequence.Observer,
 			inbox: inbox{limit: limit, changed: make(chan struct{})},
 		}
-		conn.in.received = p.received
+		conn.in.received, conn.in.eager = p.received, true
 		players[i] = p
 	}
 	if sequence.Observer != nil {

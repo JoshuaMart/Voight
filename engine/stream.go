@@ -7,17 +7,26 @@ import (
 	"time"
 )
 
-// readSize is how much is asked of a connection at once.
-const readSize = 32 << 10
+// How much is asked of a connection at once: a little while nothing comes, since
+// a caller may hold thousands of idle connections, and more once much does.
+const (
+	idleSize = 4 << 10
+	readSize = 32 << 10
+)
 
 // An intake reads the messages that come from one side of a connection: the head
 // whole, then the body as it arrives.
 type intake struct {
 	source   io.Reader
 	received func(data []byte, at time.Time) // called with the bytes that come, if set
+	// eager reads much from the start, and does not free its memory: a sequence
+	// closes the connection once it has its responses, and what came with them must
+	// be there.
+	eager bool
 
 	storage  []byte    // backs buf
 	buf      []byte    // received and not consumed yet
+	full     bool      // the last read left no room: more waits
 	consumed int64     // bytes consumed since the start
 	arrivals []arrival // when the bytes in buf came
 	last     time.Time // when the last bytes came
@@ -36,6 +45,9 @@ type arrival struct {
 func (in *intake) readHead() (head []byte, offset int64, err error) {
 	if in.unread() {
 		return nil, 0, ErrUnreadBody
+	}
+	if len(in.buf) == 0 && cap(in.storage) > idleSize && !in.eager {
+		in.storage, in.buf = nil, nil // the wait may be long
 	}
 	for {
 		size := in.head.scan(in.buf)
@@ -93,8 +105,12 @@ func (in *intake) fill() error {
 	if len(in.buf) == 0 {
 		in.buf = in.storage[:0]
 	}
-	if cap(in.buf)-len(in.buf) < readSize/2 {
-		in.storage = make([]byte, len(in.buf), 2*len(in.buf)+readSize)
+	if size := cap(in.storage); in.full && size < readSize || cap(in.buf)-len(in.buf) < min(size, readSize)/2 || size == 0 {
+		room := min(max(4*size, idleSize), readSize)
+		if in.eager {
+			room = readSize
+		}
+		in.storage = make([]byte, len(in.buf), 2*len(in.buf)+room)
 		copy(in.storage, in.buf)
 		in.buf = in.storage
 	}
@@ -106,6 +122,7 @@ func (in *intake) fill() error {
 				in.received(in.buf[len(in.buf):len(in.buf)+n], in.last)
 			}
 			in.buf = in.buf[:len(in.buf)+n]
+			in.full = len(in.buf) == cap(in.buf)
 			in.arrivals = append(in.arrivals, arrival{end: in.consumed + int64(len(in.buf)), at: in.last})
 		}
 		if err != nil && !isTimeout(err) {

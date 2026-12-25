@@ -16,7 +16,7 @@ type Transcript struct {
 	Arrivals []Arrival
 	// Expected is how many responses were asked for, interim ones not counted.
 	// What comes after them is left over. A negative number stands for all, up to
-	// [MaxResponses].
+	// [MaxResponses] or to a 101.
 	Expected int
 	// Closed is true when the peer closed the connection, which ends a body
 	// without a length.
@@ -83,6 +83,9 @@ func (t *Transcript) Read() Reading {
 		r.Exchanges[final].Response = resp
 		tunnel = resp.Framing == FramingTunnel
 		final++
+		if t.Expected < 0 && resp.Status == 101 {
+			break // what follows is in another protocol
+		}
 	}
 	if at < len(t.Received) {
 		r.Leftover, r.LeftoverAt = t.Received[at:], t.receivedAt(at)

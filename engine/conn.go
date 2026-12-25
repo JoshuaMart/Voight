@@ -248,6 +248,19 @@ func (c *Conn) SetReadDeadline(t time.Time) error { return c.stream.SetReadDeadl
 // was cut.
 func (c *Conn) SetWriteDeadline(t time.Time) error { return c.stream.SetWriteDeadline(t) }
 
+// CloseWrite tells the peer that nothing more will come, as a client that closes
+// does. The answers in progress can still be read.
+func (c *Conn) CloseWrite() error {
+	var err error
+	if c.stream != c.transport {
+		err = c.stream.(*tls.Conn).CloseWrite()
+	}
+	if half, ok := c.transport.(interface{ CloseWrite() error }); ok {
+		err = errors.Join(err, half.CloseWrite())
+	}
+	return err
+}
+
 // Close closes the connection and unblocks the calls in progress. With TLS, it
 // first says so to the peer.
 func (c *Conn) Close() error { return c.stream.Close() }
