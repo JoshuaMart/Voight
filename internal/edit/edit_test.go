@@ -313,6 +313,25 @@ func TestMethods(t *testing.T) {
 	}
 }
 
+// A form and a multipart body hold the same fields: nothing is renamed or lost.
+func TestFlatBodies(t *testing.T) {
+	const form = "id=0012&user%5Bname%5D=bob&id=3&a.b=%FF%00&empty=&%5B=x"
+	multipart, losses, err := apply(t, post("application/x-www-form-urlencoded", form), `{"op":"convert","to":"multipart"}`)
+	if strings.Count(multipart, `name="id"`) != 2 || !strings.Contains(multipart, `name="user[name]"`) || len(losses) != 0 || err != nil {
+		t.Errorf("got %q, %q, %v", multipart, losses, err)
+	}
+	if back, losses, err := apply(t, multipart, `{"op":"convert","to":"form"}`); !strings.HasSuffix(back, "\r\n\r\n"+form) || len(losses) != 0 || err != nil {
+		t.Errorf("got %q, %q, %v", back, losses, err)
+	}
+	upload := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.png\"\r\n\r\n1\r\n--b--"
+	for _, to := range []string{"form", "GET"} {
+		got, losses, err := apply(t, post("multipart/form-data; boundary=b", upload), `{"op":"convert","to":"`+to+`"}`)
+		if !strings.Contains(got, "f=1") || len(losses) != 1 || !strings.Contains(fmt.Sprint(losses), "x.png") || err != nil {
+			t.Errorf("%s: got %q, %q, %v", to, got, losses, err)
+		}
+	}
+}
+
 // What is read back from a multipart body is what was written, files included.
 func TestMultipart(t *testing.T) {
 	got, losses, err := apply(t, post("application/json", `{"a\"\n":"1\r\n--x","b":["2","3"]}`), `{"op":"convert","to":"multipart"}`)

@@ -80,27 +80,35 @@ func (d *draft) convert(e Edit) error {
 	case kind == to:
 		return fmt.Errorf("the body is already in this format: %s", to)
 	}
-	tree, err := d.read(kind, content, r.contentType(), e)
-	if err != nil {
-		return err
-	}
 	var body []byte
 	contentType := ""
-	switch e.To {
-	case kindForm:
-		contentType = "application/x-www-form-urlencoded"
-		body, err = writeForm(d.flatten(tree, e.Dots))
-	case kindJSON:
-		contentType = "application/json"
-		body, err = d.writeJSON(nil, tree, "", e.Types && kind != kindJSON)
-	case kindXML:
-		contentType = "application/xml"
-		body, err = d.writeXML(tree)
-	case kindMultipart:
-		body, contentType = writeMultipart(d.flatten(tree, e.Dots))
-	}
-	if err != nil {
-		return err
+	if e.To == kindForm || e.To == kindMultipart {
+		fields, err := d.flat(kind, content, r.contentType(), e)
+		if err != nil {
+			return err
+		}
+		if e.To == kindMultipart {
+			body, contentType = writeMultipart(fields)
+		} else if body, err = d.writeForm(fields); err != nil {
+			return err
+		} else {
+			contentType = "application/x-www-form-urlencoded"
+		}
+	} else {
+		tree, err := d.read(kind, content, r.contentType(), e)
+		if err != nil {
+			return err
+		}
+		if e.To == kindJSON {
+			contentType = "application/json"
+			body, err = d.writeJSON(nil, tree, "", e.Types && kind != kindJSON)
+		} else {
+			contentType = "application/xml"
+			body, err = d.writeXML(tree)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if err := setContentType(r, contentType); err != nil {
 		return err
@@ -148,11 +156,11 @@ func (d *draft) toGet(r *request, content []byte, kind string, e Edit) error {
 		if kind == "" {
 			return fmt.Errorf("the format of the body is not known: its Content-Type is %q", r.contentType())
 		}
-		tree, err := d.read(kind, content, r.contentType(), e)
+		all, err := d.flat(kind, content, r.contentType(), e)
 		if err != nil {
 			return err
 		}
-		if fields, err = writeForm(d.flatten(tree, e.Dots)); err != nil {
+		if fields, err = d.writeForm(all); err != nil {
 			return err
 		}
 	}
@@ -210,34 +218,53 @@ func (d *draft) read(kind string, content []byte, contentType string, e Edit) (*
 		return d.readJSON(content)
 	case kindXML:
 		return d.readXML(content)
-	case kindMultipart:
-		parts, err := parseMultipart(content, contentType)
-		if err != nil {
-			return nil, err
-		}
-		var fields []*node
-		for _, p := range parts {
-			f := &node{kind: text, name: p.name, text: string(content[p.start:p.end])}
-			if p.file != nil {
-				f.file = p.file
-			}
-			fields = append(fields, f)
-		}
-		return d.group(fields, e.Nested), nil
 	}
-	var fields []*node
+	fields, err := d.fields(kind, content, contentType)
+	if err != nil {
+		return nil, err
+	}
+	var nodes []*node
+	for _, f := range fields {
+		nodes = append(nodes, &node{kind: text, name: f.name, text: f.value, file: f.file})
+	}
+	return d.group(nodes, e.Nested), nil
+}
+
+// flat returns the fields of a body for a format that has nothing else. Those of
+// another such format stay as they are: their names, their order, and those that
+// come twice.
+func (d *draft) flat(kind string, content []byte, contentType string, e Edit) ([]field, error) {
+	if kind == kindForm || kind == kindMultipart {
+		return d.fields(kind, content, contentType)
+	}
+	tree, err := d.read(kind, content, contentType, e)
+	if err != nil {
+		return nil, err
+	}
+	return d.flatten(tree, e.Dots), nil
+}
+
+// fields reads a form or a multipart body.
+func (d *draft) fields(kind string, content []byte, contentType string) (fields []field, err error) {
+	if kind == kindMultipart {
+		parts, err := parseMultipart(content, contentType)
+		for _, p := range parts {
+			fields = append(fields, field{name: p.name, value: string(content[p.start:p.end]), file: p.file})
+		}
+		return fields, err
+	}
 	for pair := range bytes.SplitSeq(content, []byte("&")) {
 		if len(pair) == 0 {
 			continue
 		}
 		name, value, assigned := bytes.Cut(pair, []byte("="))
-		f := &node{kind: text, name: string(decodeQuery(name)), text: string(decodeQuery(value))}
+		f := field{name: string(decodeQuery(name)), value: string(decodeQuery(value))}
 		if !assigned {
 			d.lose(f.name, "it had no = sign: it is an empty value")
 		}
 		fields = append(fields, f)
 	}
-	return d.group(fields, e.Nested), nil
+	return fields, nil
 }
 
 // group makes one value of the fields of a form: those with the same name are an
@@ -411,9 +438,10 @@ func (d *draft) flatten(root *node, dots bool) []field {
 	return all
 }
 
-func writeForm(fields []field) ([]byte, error) {
+func (d *draft) writeForm(fields []field) ([]byte, error) {
 	var b []byte
 	for i, f := range fields {
+		d.dropFile(f.name, f.file)
 		if i > 0 {
 			b = append(b, '&')
 		}
@@ -425,11 +453,15 @@ func writeForm(fields []field) ([]byte, error) {
 	return b, nil
 }
 
+func (d *draft) dropFile(path string, f *file) {
+	if f != nil && f.name != "" {
+		d.lose(path, "the name of the file, %q, is dropped", f.name)
+	}
+}
+
 // readable returns a text for a format that only holds valid characters.
 func (d *draft) readable(n *node, path string, holds func(string) bool) string {
-	if n.file != nil && n.file.name != "" {
-		d.lose(path, "the name of the file, %q, is dropped", n.file.name)
-	}
+	d.dropFile(path, n.file)
 	if holds(n.text) {
 		return n.text
 	}

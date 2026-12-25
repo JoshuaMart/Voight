@@ -41,7 +41,9 @@ Every body is read into an ordered list of (path, value, type), then written.
 | JSON to XML | A root element `root`, repeated elements for an array, no attribute | Yes |
 | XML to anything | Attributes become `@name`; comments and entities are dropped | Yes |
 | Multipart file to JSON or XML | Its content as a string, base64 when it is not UTF-8; the file name is dropped | Yes |
+| Multipart file to form | Its content, encoded; the file name is dropped | Yes |
 | Any body to multipart | A random boundary, absent from the body | No |
+| Form to multipart, and back | The same fields, in their order, with their names and those that come twice | No |
 | Body that does not parse | An error with the offset; the request is not sent | |
 
 An XML element with both a text and children keeps the text as `#text`. A name that XML does not allow has its other characters replaced by `_`, and is reported. A name that cannot be read as a path, such as `a[b`, stays a literal key.
