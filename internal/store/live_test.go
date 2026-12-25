@@ -405,6 +405,7 @@ func TestCloseLosesTheBrowser(t *testing.T) {
 	s := openTest(t)
 	l := s.Live(opened)
 	asks(l, page, 100)
+	written(t, s) // the end of the request too, which nothing waits for
 	if err := s.LimitSize(4096); err != nil {
 		t.Fatal(err)
 	}
