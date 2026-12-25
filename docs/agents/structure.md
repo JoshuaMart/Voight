@@ -12,11 +12,11 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `internal/decode` | Decompression of bodies for display and search | Standard library, a brotli and a zstd module |
 | `internal/scope` | The optional host filter and rate | Standard library, `golang.org/x/net/idna` |
 | `internal/store` | The SQLite project file | `engine` |
-| `internal/proxy` | Listener, TLS interception, rules | `engine` |
+| `internal/proxy` | Listener, TLS interception, rules | `engine`, `decode`, `scope` |
 | `internal/service` | Every operation, one method each | All of the above |
 | `internal/text` | The answers as text, for the CLI and the agent | `service` |
 | `internal/api`, `internal/mcp`, `cmd/voight` | Transport only: decode, call the service, encode | `service`, `text` |
-| `internal/daemon` | The life of the process: folder, lock, token, start, stop | `service`, `api` |
+| `internal/daemon` | The life of the process: folder, lock, token, authority, start, stop | `service`, `api`, `proxy` |
 | `bench/` | Vulnerable labs that the tests attack, each with its license | `engine`, from its test |
 | `web/` | The interface, embedded with `go:embed` | The API, over HTTP |
 
@@ -71,8 +71,8 @@ The proxy port and the API port are distinct. A request through the proxy to eit
 | --- | --- |
 | One per folder | A lock of the system on `daemon.lock`. It disappears with the process, so it is never stale |
 | Finding it | A command tries the lock before it trusts `daemon.json`. After a crash another program may hold the port, and would receive the token |
-| Listening | A loopback address only |
-| Stopping | The service first: it cancels the sequences and records them, and their callers get an answer. Then the HTTP server |
+| Listening | A loopback address only for the API. The proxy takes any, with a warning: a phone may be under test, and it gives nothing of what Voight knows |
+| Stopping | The service first: it cancels the sequences and the connections of the browser, and records them. Then the servers |
 | Changing project | The new file opens before the old one closes, so that a failure changes nothing. Refused while [results wait](store.md#full-disk). Once it has changed, a problem is a warning in the answer, never an error |
 
 The API gives one token, the owner's. Those of the agents come with the masking of secrets, since any token gives full access.
