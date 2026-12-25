@@ -1,0 +1,585 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/JoshuaMart/voight/engine"
+)
+
+// An Exchange is a line of the history.
+type Exchange struct {
+	ID         int64
+	Sequence   int64 // 0 without one
+	Connection int64 // 0 when none was opened
+	Base       int64 // the exchange it replays, or 0
+	Actor      string
+	At         time.Time
+	Scheme     string
+	Host       string
+	Port       int
+	Method     string
+	Path       string
+	Status     int
+	Type       string
+	Assumed    bool
+	Unsent     string // why nothing left, or empty
+	Outcome    string // how the response ended, or empty while it is open
+	// RequestSize is that of the whole request, ResponseSize that of the body.
+	RequestSize, ResponseSize int64
+	// Wait is from the last byte sent to the first received, negative when
+	// unknown.
+	Wait time.Duration
+	Tags []string
+}
+
+const exchangeColumns = `e.id, coalesce(e.sequence_id, 0), coalesce(e.connection_id, 0), coalesce(e.base_id, 0), e.actor, e.at,
+	e.scheme, e.host, e.port, e.method, e.path, e.status, e.type, e.assumed, e.unsent, coalesce(e.outcome, ''),
+	e.request_size, e.response_size, coalesce(e.wait, -1),
+	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name))`
+
+func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
+	var e Exchange
+	var at, wait int64
+	var tags string
+	err := row.Scan(&e.ID, &e.Sequence, &e.Connection, &e.Base, &e.Actor, &at, &e.Scheme, &e.Host, &e.Port, &e.Method, &e.Path,
+		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &tags)
+	if err != nil {
+		return e, err
+	}
+	e.At, e.Wait = time.Unix(0, at), time.Duration(wait)
+	return e, json.Unmarshal([]byte(tags), &e.Tags)
+}
+
+// A Filter selects exchanges. Its zero fields select all.
+type Filter struct {
+	Host   string // exact, or "*.example.com" for its subdomains, in the form of the scope
+	Path   string // a part of the path, ignoring case
+	Method string
+	Status []Range
+	Type   string // a part of the content type
+	Size   *Range // of the response body
+	Actor  string
+	Tag    string
+	Unsent *bool
+	// Sequence keeps the exchanges of one sequence.
+	Sequence int64
+	// Before keeps the exchanges older than this one.
+	Before int64
+}
+
+// A Range is two bounds, both included.
+type Range struct{ Min, Max int64 }
+
+func (f *Filter) where() (string, []any) {
+	conditions, args := []string{"1"}, []any{}
+	add := func(condition string, values ...any) {
+		conditions, args = append(conditions, condition), append(args, values...)
+	}
+	if parent, wildcard := strings.CutPrefix(f.Host, "*"); wildcard {
+		add("length(e.host) > length(?) AND substr(e.host, -length(?)) = ?", parent, parent, parent)
+	} else if f.Host != "" {
+		add("e.host = ?", f.Host)
+	}
+	if f.Path != "" {
+		add("instr(lower(e.path), lower(?)) > 0", f.Path)
+	}
+	if f.Method != "" {
+		add("e.method = ? COLLATE NOCASE", f.Method)
+	}
+	if len(f.Status) > 0 {
+		var ranges []string
+		var bounds []any
+		for _, r := range f.Status {
+			ranges, bounds = append(ranges, "e.status BETWEEN ? AND ?"), append(bounds, r.Min, r.Max)
+		}
+		add("("+strings.Join(ranges, " OR ")+")", bounds...)
+	}
+	if f.Type != "" {
+		add("instr(e.type, lower(?)) > 0", f.Type)
+	}
+	if f.Size != nil {
+		add("e.response_size BETWEEN ? AND ?", f.Size.Min, f.Size.Max)
+	}
+	if f.Actor != "" {
+		add("e.actor = ?", f.Actor)
+	}
+	if f.Tag != "" {
+		add("EXISTS (SELECT 1 FROM tag WHERE exchange_id = e.id AND name = ?)", f.Tag)
+	}
+	if f.Unsent != nil {
+		add("(e.unsent <> '') = ?", *f.Unsent)
+	}
+	if f.Sequence != 0 {
+		add("e.sequence_id = ?", f.Sequence)
+	}
+	if f.Before != 0 {
+		add("e.id < ?", f.Before)
+	}
+	return strings.Join(conditions, " AND "), args
+}
+
+// Search returns the exchanges that match, the last ones first, at most limit.
+func (s *Store) Search(ctx context.Context, filter Filter, limit int) ([]Exchange, error) {
+	where, args := filter.where()
+	rows, err := s.reads.QueryContext(ctx, "SELECT "+exchangeColumns+" FROM exchange e WHERE "+where+" ORDER BY e.id DESC LIMIT ?", append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := []Exchange{}
+	for rows.Next() {
+		e, err := scanExchange(rows)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, e)
+	}
+	return all, rows.Err()
+}
+
+// Exchange returns one exchange.
+func (s *Store) Exchange(ctx context.Context, id int64) (Exchange, error) {
+	e, err := scanExchange(s.reads.QueryRowContext(ctx, "SELECT "+exchangeColumns+" FROM exchange e WHERE e.id = ?", id))
+	return e, notFound(err)
+}
+
+func notFound(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// A Request is the bytes of a request as recorded.
+type Request struct {
+	Bytes []byte
+	// Size is the size of the request. It is larger than Bytes when the end was
+	// not kept.
+	Size int64
+	// Next is the start of what the connection sent after it, which may show that
+	// the request does not stop where it says.
+	Next       []byte
+	Complete   bool
+	Start, End time.Time
+}
+
+// maxNext is the length of [Request.Next].
+const maxNext = 64 << 10
+
+// Request returns the request of an exchange.
+func (s *Store) Request(ctx context.Context, exchange int64) (*Request, error) {
+	return request(ctx, s.reads, exchange)
+}
+
+func request(ctx context.Context, db reader, exchange int64) (*Request, error) {
+	var r Request
+	var connection, start, blob, startedAt, endedAt sql.NullInt64
+	err := db.QueryRowContext(ctx, "SELECT connection_id, start, size, blob_id, started_at, ended_at, complete FROM request WHERE exchange_id = ?", exchange).
+		Scan(&connection, &start, &r.Size, &blob, &startedAt, &endedAt, &r.Complete)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	r.Start, r.End = toTime(startedAt), toTime(endedAt)
+	if !start.Valid {
+		err := db.QueryRowContext(ctx, "SELECT data FROM blob WHERE id = ?", blob.Int64).Scan(&r.Bytes)
+		return &r, err
+	}
+	rows, err := db.QueryContext(ctx, "SELECT coalesce(s.written, b.size), b.id FROM send s JOIN blob b ON b.id = s.blob_id WHERE s.connection_id = ? ORDER BY s.id", connection.Int64)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type piece struct{ blob, from, size int64 }
+	var pieces []piece
+	from, to, at := start.Int64, start.Int64+r.Size+maxNext, int64(0)
+	for rows.Next() {
+		var size, id int64
+		if err := rows.Scan(&size, &id); err != nil {
+			return nil, err
+		}
+		if low, high := max(from, at), min(to, at+size); low < high {
+			pieces = append(pieces, piece{id, low - at, high - low})
+		}
+		at += size
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, p := range pieces {
+		var data []byte
+		if err := db.QueryRowContext(ctx, "SELECT substr(data, ?, ?) FROM blob WHERE id = ?", p.from+1, p.size, p.blob).Scan(&data); err != nil {
+			return nil, err
+		}
+		r.Bytes = append(r.Bytes, data...)
+		if int64(len(data)) < p.size {
+			break // the rest was not kept
+		}
+	}
+	if int64(len(r.Bytes)) > r.Size {
+		r.Bytes, r.Next = r.Bytes[:r.Size:r.Size], r.Bytes[r.Size:]
+	}
+	return &r, nil
+}
+
+// A Response is the bytes of a response as recorded.
+type Response struct {
+	Head []byte
+	Body []byte // as on the wire
+	// Blob identifies the body: two responses with the same body share it. It is 0
+	// without a body.
+	Blob int64
+	// BodySize is larger than Body when the end was not kept.
+	BodySize int64
+	// Method is that of the request it was read as an answer to.
+	Method     string
+	Interim    bool
+	Complete   bool
+	Start, End time.Time
+}
+
+// Raw returns the head and the body in one piece.
+func (r *Response) Raw() []byte { return append(r.Head[:len(r.Head):len(r.Head)], r.Body...) }
+
+// Responses returns the responses of an exchange, the interim ones first.
+func (s *Store) Responses(ctx context.Context, exchange int64) ([]Response, error) {
+	return responses(ctx, s.reads, exchange)
+}
+
+func responses(ctx context.Context, db reader, exchange int64) ([]Response, error) {
+	rows, err := db.QueryContext(ctx, `SELECT r.head, b.data, coalesce(b.id, 0), coalesce(b.size, 0), r.method, r.interim, r.complete, r.started_at, r.ended_at
+		FROM response r LEFT JOIN blob b ON b.id = r.blob_id WHERE r.exchange_id = ? ORDER BY r.id`, exchange)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []Response
+	for rows.Next() {
+		var r Response
+		var start, end sql.NullInt64
+		if err := rows.Scan(&r.Head, &r.Body, &r.Blob, &r.BodySize, &r.Method, &r.Interim, &r.Complete, &start, &end); err != nil {
+			return nil, err
+		}
+		r.Start, r.End = toTime(start), toTime(end)
+		all = append(all, r)
+	}
+	return all, rows.Err()
+}
+
+type reader interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// A Sequence is a sequence as recorded.
+type Sequence struct {
+	ID          int64
+	Actor       string
+	At, End     time.Time // End is zero while it runs
+	Scheme      string
+	Host        string
+	Port        int
+	Outcome     string
+	Error       string
+	Connections []Connection
+	Exchanges   []Exchange
+}
+
+// A Connection is a connection as recorded.
+type Connection struct {
+	ID              int64
+	Name            string
+	Local, Remote   string
+	Dialed          time.Time
+	Connected       time.Time
+	Ready           time.Time
+	End             time.Time
+	TLS             *TLS
+	Outcome, Error  string
+	Steps           []Step
+	Leftover        []byte
+	LeftoverSize    int64
+	LeftoverStarted time.Time
+}
+
+// A Step is a step as recorded. The last fields are those of a send.
+type Step struct {
+	Kind       string
+	Detail     StepDetail
+	Outcome    string // empty while the sequence runs
+	Error      string
+	Start, End time.Time
+	Responses  int
+	Size       int64
+	Written    int64 // -1 when unknown
+	Writes     int
+}
+
+// Sequence returns one sequence with its steps and its exchanges.
+func (s *Store) Sequence(ctx context.Context, id int64) (*Sequence, error) {
+	q := Sequence{ID: id}
+	var at, end sql.NullInt64
+	err := s.reads.QueryRowContext(ctx, "SELECT actor, at, ended_at, scheme, host, port, coalesce(outcome, ''), error FROM sequence WHERE id = ?", id).
+		Scan(&q.Actor, &at, &end, &q.Scheme, &q.Host, &q.Port, &q.Outcome, &q.Error)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	q.At, q.End = toTime(at), toTime(end)
+	rows, err := s.reads.QueryContext(ctx, `SELECT c.id, c.name, c.local, c.remote, c.dialed_at, c.connected_at, c.ready_at, c.ended_at, c.tls,
+		coalesce(c.outcome, ''), c.error, b.data, coalesce(b.size, 0), c.leftover_at
+		FROM connection c LEFT JOIN blob b ON b.id = c.leftover_id WHERE c.sequence_id = ? ORDER BY c.position`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c Connection
+		var dialed, connected, ready, end, leftover sql.NullInt64
+		var secured sql.NullString
+		if err := rows.Scan(&c.ID, &c.Name, &c.Local, &c.Remote, &dialed, &connected, &ready, &end, &secured,
+			&c.Outcome, &c.Error, &c.Leftover, &c.LeftoverSize, &leftover); err != nil {
+			return nil, err
+		}
+		c.Dialed, c.Connected, c.Ready, c.End, c.LeftoverStarted = toTime(dialed), toTime(connected), toTime(ready), toTime(end), toTime(leftover)
+		if secured.Valid {
+			if err := json.Unmarshal([]byte(secured.String), &c.TLS); err != nil {
+				return nil, err
+			}
+		}
+		q.Connections = append(q.Connections, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range q.Connections {
+		if q.Connections[i].Steps, err = s.steps(ctx, q.Connections[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	list, err := s.reads.QueryContext(ctx, "SELECT "+exchangeColumns+" FROM exchange e WHERE e.sequence_id = ? ORDER BY e.id", id)
+	if err != nil {
+		return nil, err
+	}
+	defer list.Close()
+	for list.Next() {
+		e, err := scanExchange(list)
+		if err != nil {
+			return nil, err
+		}
+		q.Exchanges = append(q.Exchanges, e)
+	}
+	return &q, list.Err()
+}
+
+func (s *Store) steps(ctx context.Context, connection int64) ([]Step, error) {
+	rows, err := s.reads.QueryContext(ctx, `SELECT t.kind, t.detail, coalesce(t.outcome, ''), t.error, t.started_at, t.ended_at, t.responses,
+		coalesce(b.size, 0), coalesce(s.written, -1), coalesce(json_array_length(s.writes), 0)
+		FROM step t LEFT JOIN send s ON s.connection_id = t.connection_id AND s.step = t.position LEFT JOIN blob b ON b.id = s.blob_id
+		WHERE t.connection_id = ? ORDER BY t.position`, connection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []Step
+	for rows.Next() {
+		var t Step
+		var detail string
+		var start, end sql.NullInt64
+		if err := rows.Scan(&t.Kind, &detail, &t.Outcome, &t.Error, &start, &end, &t.Responses, &t.Size, &t.Written, &t.Writes); err != nil {
+			return nil, err
+		}
+		t.Start, t.End = toTime(start), toTime(end)
+		if err := json.Unmarshal([]byte(detail), &t.Detail); err != nil {
+			return nil, err
+		}
+		all = append(all, t)
+	}
+	return all, rows.Err()
+}
+
+// A Note is a comment on an exchange.
+type Note struct {
+	Actor string
+	At    time.Time
+	Text  string
+}
+
+// Notes returns the comments of an exchange, in their order.
+func (s *Store) Notes(ctx context.Context, exchange int64) ([]Note, error) {
+	rows, err := s.reads.QueryContext(ctx, "SELECT actor, at, text FROM note WHERE exchange_id = ? ORDER BY id", exchange)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := []Note{}
+	for rows.Next() {
+		var n Note
+		var at int64
+		if err := rows.Scan(&n.Actor, &at, &n.Text); err != nil {
+			return nil, err
+		}
+		n.At = time.Unix(0, at)
+		all = append(all, n)
+	}
+	return all, rows.Err()
+}
+
+// An Annotation is what to add to an exchange, and to remove from it.
+type Annotation struct {
+	Text  string // a comment, unless empty
+	Tag   []string
+	Untag []string
+}
+
+// Annotate adds a comment and tags to an exchange. The exchange itself does not
+// change.
+func (s *Store) Annotate(exchange int64, actor string, a Annotation) error {
+	return s.update(func(tx *sql.Tx) error {
+		now := time.Now().UnixNano()
+		if err := tx.QueryRow("SELECT id FROM exchange WHERE id = ?", exchange).Scan(new(int64)); err != nil {
+			return notFound(err)
+		}
+		if a.Text != "" {
+			if _, err := insert(tx, "INSERT INTO note (exchange_id, actor, at, text) VALUES (?, ?, ?, ?)", exchange, actor, now, a.Text); err != nil {
+				return err
+			}
+		}
+		for _, tag := range a.Untag {
+			if _, err := tx.Exec("DELETE FROM tag WHERE exchange_id = ? AND name = ?", exchange, tag); err != nil {
+				return err
+			}
+		}
+		for _, tag := range a.Tag {
+			if _, err := tx.Exec("INSERT INTO tag (exchange_id, name, actor, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", exchange, tag, actor, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// A Change is one value that a setting took.
+type Change struct {
+	Name  string
+	Value json.RawMessage
+	Actor string
+	At    time.Time
+}
+
+// Set records the values of some settings, together.
+func (s *Store) Set(actor string, values map[string]any) error {
+	return s.update(func(tx *sql.Tx) error {
+		now := time.Now().UnixNano()
+		for name, value := range values {
+			text, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			if _, err := insert(tx, "INSERT INTO setting (name, value, actor, at) VALUES (?, ?, ?, ?)", name, string(text), actor, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Setting reads the value in force of a setting into value, which stays as it is
+// when the setting was never given.
+func (s *Store) Setting(ctx context.Context, name string, value any) error {
+	var text string
+	err := s.reads.QueryRowContext(ctx, "SELECT value FROM setting WHERE name = ? ORDER BY id DESC LIMIT 1", name).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(text), value)
+}
+
+// Changes returns the last changes of settings, the most recent first.
+func (s *Store) Changes(ctx context.Context, limit int) ([]Change, error) {
+	rows, err := s.reads.QueryContext(ctx, "SELECT name, value, actor, at FROM setting ORDER BY id DESC LIMIT ?", limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := []Change{}
+	for rows.Next() {
+		var c Change
+		var value string
+		var at int64
+		if err := rows.Scan(&c.Name, &value, &c.Actor, &at); err != nil {
+			return nil, err
+		}
+		c.Value, c.At = json.RawMessage(value), time.Unix(0, at)
+		all = append(all, c)
+	}
+	return all, rows.Err()
+}
+
+// rebuildGroup is how many exchanges are rebuilt in one change, so that the
+// other changes do not wait for long.
+const rebuildGroup = 200
+
+// Rebuild computes again what is derived from the bytes, and returns the number
+// of exchanges that changed.
+func (s *Store) Rebuild(ctx context.Context) (changed int, err error) {
+	for last, more := int64(0), true; more; {
+		if err := ctx.Err(); err != nil {
+			return changed, err
+		}
+		if err := s.update(func(tx *sql.Tx) error {
+			ids, err := column[int64](tx, "SELECT id FROM exchange WHERE id > ? ORDER BY id LIMIT ?", last, rebuildGroup)
+			if err != nil {
+				return err
+			}
+			more = len(ids) == rebuildGroup
+			for _, id := range ids {
+				last = id
+				n, err := rebuild(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				changed += n
+			}
+			return nil
+		}); err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
+}
+
+func rebuild(ctx context.Context, tx *sql.Tx, id int64) (int, error) {
+	var req *engine.Request
+	var resp *engine.Response
+	stored, err := request(ctx, tx, id)
+	if err == nil && len(stored.Bytes) == 0 && stored.Size > 0 {
+		return 0, nil // its bytes were not kept: what is there is all we know
+	}
+	if err == nil {
+		req, _ = engine.ParseRequest(stored.Bytes)
+	} else if !errors.Is(err, ErrNotFound) {
+		return 0, err
+	}
+	all, err := responses(ctx, tx, id)
+	if err != nil {
+		return 0, err
+	}
+	if n := len(all); n > 0 && !all[n-1].Interim {
+		resp, _ = engine.ParseResponse(all[n-1].Raw(), all[n-1].Method)
+	}
+	d := derive(req, resp)
+	result, err := tx.Exec("UPDATE exchange SET method = ?1, path = ?2, status = ?3, type = ?4 WHERE id = ?5 AND (method, path, status, type) IS NOT (?1, ?2, ?3, ?4)",
+		d.method, d.path, d.status, d.contentType, id)
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	return int(n), err
+}

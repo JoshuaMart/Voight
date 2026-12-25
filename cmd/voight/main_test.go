@@ -1,0 +1,327 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The test binary is voight itself when asked, so that a real process can be
+// killed.
+func TestMain(m *testing.M) {
+	if os.Getenv("VOIGHT_TEST_RUN") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+// A daemon is a voight serve process with its own folder.
+type daemonProcess struct {
+	t       *testing.T
+	home    string
+	process *exec.Cmd
+	log     *lockedBuffer
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func start(t *testing.T, home string, args ...string) *daemonProcess {
+	t.Helper()
+	d := &daemonProcess{t: t, home: home, log: &lockedBuffer{}}
+	d.process = exec.Command(os.Args[0], append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
+	d.process.Env = append(os.Environ(), "VOIGHT_TEST_RUN=1", "VOIGHT_HOME="+home)
+	d.process.Stderr = d.log
+	if err := d.process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.process.Process.Kill(); d.process.Wait() })
+	waitFor(t, "the daemon", func() bool { return strings.Contains(d.log.String(), "listens on") })
+	return d
+}
+
+func waitFor(t *testing.T, what string, ready func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !ready(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s is still awaited", what)
+		}
+	}
+}
+
+// voight runs a command and returns what it prints.
+func (d *daemonProcess) voight(want int, input string, args ...string) (stdout, stderr string) {
+	d.t.Helper()
+	d.t.Setenv("VOIGHT_HOME", d.home)
+	var out, failure bytes.Buffer
+	c := &cli{stdin: strings.NewReader(input), stdout: &out, stderr: &failure}
+	if code := c.run(context.Background(), args); code != want {
+		d.t.Fatalf("voight %s: exit code %d, want %d\n%s%s", strings.Join(args, " "), code, want, &out, &failure)
+	}
+	return out.String(), failure.String()
+}
+
+func (d *daemonProcess) stop() {
+	d.t.Helper()
+	d.process.Process.Signal(syscall.SIGTERM)
+	if err := d.process.Wait(); err != nil {
+		d.t.Errorf("the daemon stopped with %v\n%s", err, d.log)
+	}
+}
+
+// lab answers each read of a connection with the next answer, then stays silent.
+func lab(t *testing.T, answers ...string) (url string, received func() string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	log := &lockedBuffer{}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				buf := make([]byte, 1<<16)
+				for i := 0; ; i++ {
+					n, err := conn.Read(buf)
+					log.Write(buf[:n])
+					if err != nil {
+						return
+					}
+					if i < len(answers) {
+						io.WriteString(conn, answers[i])
+					}
+				}
+			}()
+		}
+	}()
+	return "http://" + listener.Addr().String(), log.String
+}
+
+const found = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\n\r\nthe needle!"
+
+func contains(t *testing.T, text string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(text, part) {
+			t.Errorf("%q is not in\n%s", part, text)
+		}
+	}
+}
+
+func TestCommands(t *testing.T) {
+	d := start(t, t.TempDir(), "--project", "acme", "--exclude", "cdn.test")
+	url, received := lab(t, found)
+
+	out, _ := d.voight(0, "", "send", url+"/a?b=1", "-H", "X: y")
+	contains(t, out, "e1  GET "+url+"/a?b=1  200  text/plain  11 B", "the needle!")
+	contains(t, received(), "GET /a?b=1 HTTP/1.1\r\n", "\r\nX: y\r\n")
+	out, _ = d.voight(0, "GET /raw HTTP/1.1\nHost: \xff\n\n", "send", "--to", url, "--raw", "-")
+	contains(t, out, "bare-lf at offset 17")
+	contains(t, received(), "GET /raw HTTP/1.1\nHost: \xff\n\n")
+
+	// What is sent is found.
+	out, _ = d.voight(0, "", "search", "NEEDLE", "--host", "127.0.0.1", "--limit", "1")
+	contains(t, out, "e2  GET", "more: add --before e2")
+	out, _ = d.voight(0, "", "search", "--path", "/a", "--status", "2xx,404", "--json")
+	var result struct {
+		Exchanges []struct{ ID string }
+	}
+	if err := json.Unmarshal([]byte(out), &result, json.MatchCaseInsensitiveNames(true)); err != nil || len(result.Exchanges) != 1 || result.Exchanges[0].ID != "e1" {
+		t.Errorf("got %s, %v", out, err)
+	}
+
+	// Out of the scope, nothing leaves, and the refusal is recorded.
+	_, refusal := d.voight(1, "", "send", "http://cdn.test/x")
+	contains(t, refusal, `not sent: host "cdn.test" is outside the scope`, "recorded as e3")
+	out, _ = d.voight(0, "", "search", "--not-sent")
+	contains(t, out, "e3  GET http://cdn.test/x  not sent")
+	d.voight(0, "", "configure", "--exclude", "")
+	out, _ = d.voight(0, "", "configure", "--history")
+	contains(t, out, "project: acme", "excluded hosts: none", `"cdn.test"`, "by owner")
+
+	out, _ = d.voight(0, "", "read", "e1", "--request", "--raw")
+	if !strings.HasPrefix(out, "GET /a?b=1 HTTP/1.1\r\nHost: ") || !strings.HasSuffix(out, "\r\nX: y\r\n\r\n") {
+		t.Errorf("got %q", out)
+	}
+	out, _ = d.voight(0, "", "read", "--grep", "needle", "e1")
+	contains(t, out, "found 1 times", "response body at offset 4")
+	d.voight(0, "", "note", "e1", "--tag", "x,y", "--", "--odd text")
+	out, _ = d.voight(0, "", "read", "e1")
+	contains(t, out, "[x, y]", "--odd text")
+
+	sequence := fmt.Sprintf(`{"target":{"scheme":"http","host":"127.0.0.1","port":%s},"connections":[
+		{"id":"attack","steps":[{"send":{"text":"GET /s HTTP/1.1\r\nHost: a\r\n\r\n","split":[3],"gap_ms":1}},{"read":{"responses":1}},{"signal":"go"}]},
+		{"id":"victim","steps":[{"wait":"go"},{"send":{"text":"GET /v HTTP/1.1\r\nHost: a\r\n\r\n"}},{"read":{"responses":1,"timeout_ms":5000}}]}]}`, url[strings.LastIndexByte(url, ':')+1:])
+	out, _ = d.voight(0, sequence, "sequence", "-")
+	contains(t, out, "s4  "+url+"  complete", "connection victim", "in 2 writes", "read 1 of 1 responses", "/s  200", "/v  200")
+	again, _ := d.voight(0, "", "read", "s4")
+	contains(t, again, "connection victim", "/v  200")
+
+	d.voight(0, "", "rebuild")
+	copied := filepath.Join(t.TempDir(), "copy.db")
+	d.voight(0, "", "projects", "export", copied)
+	d.voight(1, "", "projects", "export", copied)
+	d.voight(0, "", "projects", "create", "second")
+	out, _ = d.voight(0, "", "search")
+	contains(t, out, "no exchange matches")
+	out, _ = d.voight(0, "", "projects")
+	contains(t, out, "acme  ", "second  open")
+
+	for _, args := range [][]string{
+		{"nothing"}, {"send", "a", "b"}, {"read"}, {"read", "--nothing"}, {"send", url, "-H", "no colon"}, {"send", "--to", "a:80", "--raw", "-"},
+		{"projects", "open"}, {"projects", "remove", "a"}, {"read", "e1", "--raw", "--head"},
+	} {
+		d.voight(2, "", args...)
+	}
+	d.voight(1, `{"targt":{}}`, "sequence", "-")
+	out, _ = d.voight(0, "", "help")
+	contains(t, out, "voight serve")
+	d.voight(0, "", "search", "--help")
+
+	// The last project is opened again.
+	d.stop()
+	if _, err := os.Stat(filepath.Join(d.home, "daemon.json")); err == nil {
+		t.Error("the daemon left its address behind")
+	}
+	_, failure := d.voight(1, "", "search")
+	contains(t, failure, "not running")
+	d = start(t, d.home)
+	contains(t, d.log.String(), "project second")
+	if token, _ := os.ReadFile(filepath.Join(d.home, "token")); strings.Contains(d.log.String(), strings.TrimSpace(string(token))) {
+		t.Error("the token is in the log")
+	}
+}
+
+func TestSecondDaemon(t *testing.T) {
+	d := start(t, t.TempDir())
+	_, failure := d.voight(1, "", "serve", "--listen", "127.0.0.1:0")
+	contains(t, failure, "already runs", fmt.Sprintf("process %d", d.process.Process.Pid))
+	d.voight(0, "", "search") // the first one still answers
+
+	other := &daemonProcess{t: t, home: t.TempDir()}
+	_, failure = other.voight(1, "", "serve", "--listen", "0.0.0.0:0")
+	contains(t, failure, "reachable from other machines")
+}
+
+func TestPrivateFiles(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := start(t, home)
+	d.voight(1, "", "send", "http://127.0.0.1:1/")
+	err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s has mode %v", path, info.Mode())
+		}
+		return err
+	})
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+// A clean stop cancels what runs, records it, and leaves one whole file.
+func TestStopDuringSequence(t *testing.T) {
+	d := start(t, t.TempDir())
+	url, received := lab(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf")
+	answer := make(chan string, 1)
+	go func() {
+		out, _ := d.voight(0, "", "send", url+"/slow", "--timeout", "1m")
+		answer <- out
+	}()
+	waitFor(t, "the request", func() bool { return received() != "" })
+	time.Sleep(50 * time.Millisecond)
+	d.stop()
+	contains(t, <-answer, "/slow  200", "ended by: cancelled")
+	if left, _ := filepath.Glob(filepath.Join(d.home, "projects", "*")); len(left) != 1 {
+		t.Errorf("the project is made of %v", left)
+	}
+	d = start(t, d.home)
+	if strings.Contains(d.log.String(), "interrupted") {
+		t.Errorf("a clean stop is taken for a crash:\n%s", d.log)
+	}
+	out, _ := d.voight(0, "", "search", "half")
+	contains(t, out, "/slow  200", "ended by: cancelled")
+}
+
+// Killed in the middle of a sequence, Voight has recorded what was sent, what
+// came back, and what may have left.
+func TestKill(t *testing.T) {
+	d := start(t, t.TempDir())
+	url, received := lab(t, found, "HTTP/1.1 500 Oops\r\nContent-Length: 100\r\n\r\nhalf")
+	d.voight(0, "", "send", url+"/before")
+	port := url[strings.LastIndexByte(url, ':')+1:]
+	request := func(path string) string { return "GET " + path + " HTTP/1.1\r\nHost: a\r\n\r\n" }
+	text := fmt.Sprintf(`{"target":{"scheme":"http","host":"127.0.0.1","port":%s},"timeout_ms":60000,"connections":[{"id":"main","steps":[
+		{"send":{"text":%q}},{"read":{"responses":1}},{"send":{"text":%q}},{"read":{"responses":1}},{"send":{"text":%q}}]}]}`,
+		port, request("/first"), request("/second"), request("/third"))
+	// The command loses its daemon.
+	lost := make(chan struct{})
+	go func() {
+		defer close(lost)
+		d.voight(1, text, "sequence", "-")
+	}()
+	waitFor(t, "the second request", func() bool { return strings.Contains(received(), "/second") })
+	time.Sleep(200 * time.Millisecond) // the answer arrives, and is written
+	d.process.Process.Kill()
+	d.process.Wait()
+	<-lost
+
+	// Another program may have the port now: no command speaks to it.
+	_, failure := d.voight(1, "", "search")
+	contains(t, failure, "not running")
+
+	d = start(t, d.home)
+	contains(t, d.log.String(), "a crash interrupted: 1,")
+	out, _ := d.voight(0, "", "search")
+	contains(t, out, "e1  GET "+url+"/before  200", "e2  GET "+url+"/first  200", "e3  GET "+url+"/second  500", "e4  GET "+url+"/third  no response", "ended by: interrupted")
+	out, _ = d.voight(0, "", "read", "e2", "--raw")
+	if out != found {
+		t.Errorf("got %q", out)
+	}
+	out, _ = d.voight(0, "", "read", "e3", "--raw")
+	if !strings.HasSuffix(out, "\r\n\r\nhalf") {
+		t.Errorf("got %q", out)
+	}
+	out, _ = d.voight(0, "", "read", "s2")
+	contains(t, out, "interrupted", "send 32 of 32 bytes in 1 writes  complete", "send an unknown number of 32 bytes in 0 writes  interrupted")
+	if strings.Contains(received(), "/third") {
+		t.Error("the third request left")
+	}
+}

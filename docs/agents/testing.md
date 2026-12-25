@@ -31,6 +31,8 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Reads | Each end of a read: complete, timeout, closed, reset, limit, leftover |
 | Ends | A deadline, a cancelled context, and a peer that dies or stops reading leave no goroutine and no connection |
 | Single packet | The endings leave in one `Write` and one TLS record: wrap the connection and count. The packet itself is checked by hand with a capture |
+| Record | The target never holds a byte that the store does not have. Kill the process in the middle of a sequence: what was sent, what came back, and what may have left are all found (`TestKill`) |
+| Daemon | A second start, a clean stop during a sequence, files private to the user, a file of an older and of a newer format |
 | Scope | Without a list, everything goes and is recorded. With one, a refused sequence opens no connection, and a `Host` header out of scope is still sent |
 | Masking | Plant a secret, call every tool, search the answers for each of its encodings |
 | Imports | `engine` imports nothing outside the standard library and `golang.org/x/net`, and not `net/http`. Check direct imports: `golang.org/x/net/http2` imports `net/http` itself, for its transport |
@@ -40,6 +42,8 @@ The check command runs the fuzz tests on their seeds only. After a change to the
 ```bash
 go test ./engine -run '^$' -fuzz FuzzParseRequests -fuzztime 30s
 ```
+
+The tests of `cmd/voight` run the real program: the test binary acts as `voight` when an environment variable asks for it, so that a process can be killed. Each has its own folder.
 
 ## Pitfalls
 

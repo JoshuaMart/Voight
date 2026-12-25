@@ -18,11 +18,13 @@ Pour les agents : [Store](../agents/store.md).
 | Réglages | Les changements de scope, de débit, d'identités et de règles, avec leur auteur |
 | Notes | Une étiquette ou un commentaire, de toi ou de l'agent |
 
-Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent cite, et ce que tu tapes pour le retrouver.
+Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent cite, et ce que tu tapes pour le retrouver. Une séquence en a un aussi, comme `s7` : elle montre ses étapes et ses échanges.
+
+Un envoi est enregistré avant de partir. Si Voight est coupé en pleine séquence, l'historique garde ce qui est parti, ce qui est revenu, et signale ce qui est peut-être parti.
 
 ## Rechercher
 
-Par hôte, chemin, méthode, statut, type, taille, auteur, identité, étiquette, ou texte présent dans la requête ou la réponse. L'agent et l'UI utilisent la même recherche.
+Par hôte, chemin, méthode, statut, type, taille, auteur, identité, étiquette, ou texte présent dans la requête ou la réponse. L'agent et l'UI utilisent la même recherche. Le texte est cherché dans les corps décompressés, sans tenir compte des majuscules, sauf si tu le demandes.
 
 ## Projets
 

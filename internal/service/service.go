@@ -1,0 +1,319 @@
+// Package service holds every operation of Voight. The API, and later the MCP
+// tools, only decode a call, make it here, and encode the answer.
+//
+// It is the only place that records what is sent and checks the scope.
+package service
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/JoshuaMart/voight/internal/scope"
+	"github.com/JoshuaMart/voight/internal/store"
+)
+
+// DefaultProject is the project opened when none was ever chosen.
+const DefaultProject = "default"
+
+// Options configures a [Service].
+type Options struct {
+	// Dir holds the projects. It is created if needed.
+	Dir string
+	// Own are the addresses that Voight listens on. Nothing is sent to them: a
+	// target could reach the API through Voight otherwise.
+	Own []netip.AddrPort
+}
+
+// A Service runs the operations on the open project, one at a time.
+type Service struct {
+	options Options
+
+	// changing is held while the project changes, and mu while the pointer does.
+	changing sync.Mutex
+	mu       sync.RWMutex
+	project  *project
+	stopped  bool
+}
+
+// A project is an open project with what is running on it.
+type project struct {
+	name    string
+	store   *store.Store
+	ctx     context.Context // ends when the project closes
+	cancel  context.CancelCauseFunc
+	running sync.WaitGroup
+	limiter scope.Limiter
+
+	mu       sync.RWMutex
+	settings Settings
+}
+
+// New prepares a service. [Service.Open] opens its first project.
+func New(options Options) (*Service, error) {
+	s := &Service{options: options}
+	return s, os.MkdirAll(s.projectsDir(), 0o700)
+}
+
+func (s *Service) projectsDir() string { return filepath.Join(s.options.Dir, "projects") }
+
+// use returns the open project, which stays open until release. The context
+// returned ends with the project too.
+func (s *Service) use(ctx context.Context) (_ context.Context, p *project, release func(), err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch {
+	case s.stopped:
+		return nil, nil, nil, errStopping
+	case s.project == nil:
+		return nil, nil, nil, &Error{Kind: KindNotFound, Message: "no project is open"}
+	}
+	p = s.project
+	p.running.Add(1)
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(p.ctx, func() { cancel(context.Cause(p.ctx)) })
+	return ctx, p, func() {
+		stop()
+		cancel(nil)
+		p.running.Done()
+	}, nil
+}
+
+// close stops what is running on the project, waits until its results are
+// recorded, and closes the file.
+func (p *project) close(cause error) error {
+	p.cancel(cause)
+	p.running.Wait()
+	return p.store.Close()
+}
+
+// Stop cancels what is running, records it, and closes the project. The calls in
+// progress return, and the next ones fail.
+func (s *Service) Stop() error {
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	s.mu.Lock()
+	p := s.project
+	s.project, s.stopped = nil, true
+	s.mu.Unlock()
+	if p == nil {
+		return nil
+	}
+	return p.close(errStopping)
+}
+
+// A Project is a project file.
+type Project struct {
+	Name     string    `json:"name"`
+	Open     bool      `json:"open"`
+	Path     string    `json:"path"`
+	Size     int64     `json:"size"`
+	Modified time.Time `json:"modified"`
+	// Recovered is the number of sequences that a crash had interrupted, completed
+	// when the project was opened. Only the answer to an opening has it.
+	Recovered int `json:"recovered,omitzero"`
+}
+
+const extension = ".db"
+
+var projectName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
+func (s *Service) projectPath(name string) (string, error) {
+	if !projectName.MatchString(name) {
+		return "", invalid("%q cannot name a project: use letters, digits, dots, dashes and underscores", name)
+	}
+	return filepath.Join(s.projectsDir(), name+extension), nil
+}
+
+// Projects lists the projects, by name.
+func (s *Service) Projects() ([]Project, error) {
+	files, err := filepath.Glob(filepath.Join(s.projectsDir(), "*"+extension))
+	if err != nil {
+		return nil, wrap(err, "")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	all := []Project{}
+	for _, path := range files {
+		name := strings.TrimSuffix(filepath.Base(path), extension)
+		info, err := os.Stat(path)
+		if err != nil || !projectName.MatchString(name) {
+			continue // removed meanwhile, or not one of ours
+		}
+		all = append(all, describe(name, path, info, s.project))
+	}
+	slices.SortFunc(all, func(a, b Project) int { return strings.Compare(a.Name, b.Name) })
+	return all, nil
+}
+
+func describe(name, path string, info fs.FileInfo, current *project) Project {
+	p := Project{
+		Name: name, Path: path, Size: info.Size(), Modified: info.ModTime(),
+		Open: current != nil && isFile(current.store.Path(), info),
+	}
+	// An open project keeps its last changes in a file beside.
+	if recent, err := os.Stat(path + "-wal"); err == nil {
+		p.Size += recent.Size()
+		if recent.ModTime().After(p.Modified) {
+			p.Modified = recent.ModTime()
+		}
+	}
+	return p
+}
+
+// isFile compares files and not names, which may differ by case for one file.
+func isFile(path string, info fs.FileInfo) bool {
+	other, err := os.Stat(path)
+	return err == nil && os.SameFile(other, info)
+}
+
+// LastProject is the name of the project opened last.
+func (s *Service) LastProject() string {
+	name, err := os.ReadFile(s.lastPath())
+	if err != nil || !projectName.Match(name) {
+		return DefaultProject
+	}
+	return string(name)
+}
+
+func (s *Service) lastPath() string { return filepath.Join(s.options.Dir, "project") }
+
+// Creation says what [Service.Open] does with the file.
+type Creation int
+
+const (
+	// MustExist fails when the project does not exist.
+	MustExist Creation = iota
+	// MustCreate fails when it does.
+	MustCreate
+	// MayCreate creates the project if needed.
+	MayCreate
+)
+
+// Open opens a project and closes the one that was open, with its connections.
+// When it fails, the open project stays open.
+func (s *Service) Open(name string, creation Creation) (*Project, error) {
+	path, err := s.projectPath(name)
+	if err != nil {
+		return nil, err
+	}
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	info, err := os.Stat(path)
+	switch exists := err == nil; {
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return nil, wrap(err, "")
+	case exists && creation == MustCreate:
+		return nil, invalid("the project %q already exists", name)
+	case !exists && creation == MustExist:
+		return nil, &Error{Kind: KindNotFound, Message: "no project is named \"" + name + "\""}
+	case exists:
+		s.mu.RLock()
+		current := s.project
+		s.mu.RUnlock()
+		if d := describe(name, path, info, current); d.Open {
+			return &d, nil
+		}
+	}
+	p, err := openProject(name, path, creation != MustExist)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	previous, stopped := s.project, s.stopped
+	if !stopped {
+		s.project = p
+	}
+	s.mu.Unlock()
+	if stopped {
+		return nil, errors.Join(errStopping, p.close(errStopping))
+	}
+	if previous != nil {
+		if err := previous.close(errProjectClosed); err != nil {
+			return nil, wrap(err, "")
+		}
+	}
+	if err := os.WriteFile(s.lastPath(), []byte(name), 0o600); err != nil {
+		return nil, wrap(err, "")
+	}
+	if info, err = os.Stat(path); err != nil {
+		return nil, wrap(err, "")
+	}
+	d := describe(name, path, info, p)
+	d.Recovered = p.store.Recovered()
+	return &d, nil
+}
+
+func openProject(name, path string, create bool) (*project, error) {
+	file, err := store.Open(path, create)
+	if err != nil {
+		return nil, wrap(err, "")
+	}
+	p := &project{name: name, store: file}
+	p.ctx, p.cancel = context.WithCancelCause(context.Background())
+	if err := p.loadSettings(); err != nil {
+		return nil, errors.Join(wrap(err, ""), file.Close())
+	}
+	return p, nil
+}
+
+// Export copies the open project to a new file, complete on its own.
+func (s *Service) Export(ctx context.Context, path string) error {
+	ctx, p, release, err := s.use(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if !filepath.IsAbs(path) {
+		return invalid("%q is not an absolute path", path)
+	}
+	err = p.store.Export(ctx, path)
+	if errors.Is(err, fs.ErrExist) {
+		return invalid("%s already exists", path)
+	}
+	return wrap(err, "")
+}
+
+// Rebuild computes again what the history derives from the bytes, and returns
+// how many exchanges changed.
+func (s *Service) Rebuild(ctx context.Context) (int, error) {
+	ctx, p, release, err := s.use(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	changed, err := p.store.Rebuild(ctx)
+	return changed, wrap(err, "")
+}
+
+var errOwnAddress = errors.New("this is Voight itself, which sends nothing to its own address")
+
+// dial opens the connections of the engine. It ignores the proxy variables of
+// the environment, which may name Voight.
+func (s *Service) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	dialer := net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
+		// The address is the one resolved, whatever name was asked for.
+		to, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return err
+		}
+		for _, own := range s.options.Own {
+			same := to.Addr().Unmap() == own.Addr().Unmap() || to.Addr().IsUnspecified()
+			if same && to.Port() == own.Port() {
+				return errOwnAddress
+			}
+		}
+		return nil
+	}}
+	return dialer.DialContext(ctx, network, address)
+}

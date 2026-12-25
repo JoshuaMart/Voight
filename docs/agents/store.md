@@ -26,6 +26,24 @@ Connections, sends, responses, and messages are facts. A request is a range of t
 | A response nobody asked for | An exchange without a request |
 | A refused request | An exchange without a send, with its bytes and the reason |
 
+The schema and its comments are in `internal/store/schema.go`. It already has the browser's traffic and the WebSocket messages.
+
+## Recording a sequence
+
+1. The whole plan is written, with the bytes of every send, before anything opens. Writing each send just before it leaves would put the disk between a barrier and the last byte of a race.
+2. While it runs, what the engine observes goes to `journal`, without making it wait.
+3. At the end, one change writes the facts and the readings, and removes the journal.
+
+At the opening of a file, a sequence without an end was cut by a crash. It is completed from its journal, and its outcome is `interrupted`.
+
+| Case | What the record says |
+| --- | --- |
+| A send in the journal | It left |
+| A send that is not there | `written` is NULL: it may have left just before the crash. Its requests appear in the history, without a response |
+| The scope refuses, or a connection cannot open | The exchanges are recorded with the reason, in `unsent` |
+
+If the journal cannot be written, the sequence is stopped: sending without a record is worse than half a test.
+
 ## Contracts
 
 | Rule | Why |
@@ -34,7 +52,7 @@ Connections, sends, responses, and messages are facts. A request is a range of t
 | A send is recorded before its first byte leaves | A crash must not leave traffic without a trace |
 | If the record fails, the send does not happen | Same reason. The browser's traffic is the exception: it goes on, and the gap is shown |
 | Method, host, path, status, and type are derived columns, rebuilt by a command | A better parser must be able to run on old projects |
-| Bodies are stored once, by SHA-256 of the received bytes | The same bundle is downloaded a hundred times |
+| Bodies and sends are stored once, by SHA-256 of the bytes on the wire | The same bundle is downloaded a hundred times |
 | A body is kept whole up to 10 MB, then cut. A cut body keeps its full size, its hash, and a flag | A comparison must not say that two cut bodies are equal |
 | An identifier (`e412`) is per project and never reused | The agent and the owner quote it |
 
@@ -43,6 +61,9 @@ Connections, sends, responses, and messages are facts. A request is a range of t
 - Driver `modernc.org/sqlite`: no cgo, so one static binary. Slower than the C one, which does not matter here.
 - WAL mode, one writer goroutine that groups inserts, many readers.
 - The proxy hands over data and never waits on a query, except for the rule above on sends from the agent.
+- A change of format is a new entry of `migrations`, run in one transaction. Never edit one that was released. A file made by a newer version is refused and left as it is.
+- `synchronous` is FULL: a commit waits for the disk. Grouping keeps it cheap.
+- Text has no index. It would weigh more than the traffic, and a scan on several cores reads 10,000 pages of 90 KB in about two seconds. Filters on columns run first.
 - With WAL, copying the main file alone loses the latest writes. An export uses `VACUUM INTO`.
 
 ## Secrets

@@ -1,0 +1,102 @@
+package scope
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestContains(t *testing.T) {
+	tests := []struct {
+		allowed, excluded string
+		in, out           string
+	}{
+		{"", "", "lab.test 10.0.0.1 ::1", ""},
+		{"lab.test", "", "lab.test LAB.test. ", "a.lab.test xlab.test lab.test.evil"},
+		{"*.lab.test", "", "a.lab.test a.b.LAB.test", "lab.test xlab.test"},
+		{"", "cdn.lab.test", "lab.test other.test", "cdn.lab.test"},
+		{"*.lab.test", "admin.lab.test", "a.lab.test", "admin.lab.test other.test"},
+		{"bücher.test", "", "xn--bcher-kva.test BÜCHER.test", "bucher.test"},
+		{"127.0.0.1,[::1]", "", "127.0.0.1 ::1 [::1] 0:0:0:0:0:0:0:1 ::ffff:127.0.0.1", "127.0.0.2 localhost"},
+	}
+	list := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return r == ',' })
+	}
+	for _, test := range tests {
+		s, err := New(list(test.allowed), list(test.excluded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for host := range strings.FieldsSeq(test.in) {
+			if !s.Contains(host) {
+				t.Errorf("%+v: %s is out of scope", s, host)
+			}
+		}
+		for host := range strings.FieldsSeq(test.out) {
+			if s.Contains(host) {
+				t.Errorf("%+v: %s is in scope", s, host)
+			}
+		}
+	}
+}
+
+func TestInvalidPatterns(t *testing.T) {
+	for _, p := range []string{"", "*", "*.", "a.*.test", "https://lab.test", "lab.test:80", "lab.test/a", "*.10.0.0.1", "a b"} {
+		if s, err := New([]string{p}, nil); err == nil {
+			t.Errorf("%q was accepted as %v", p, s.Allowed)
+		}
+		if _, err := New(nil, []string{p}); err == nil {
+			t.Errorf("%q was accepted as an exclusion", p)
+		}
+	}
+}
+
+func TestRefusal(t *testing.T) {
+	s, _ := New([]string{"*.Lab.test"}, []string{"admin.lab.test"})
+	want := `host "cdn.example.com" is outside the scope of Voight (allowed: *.lab.test; excluded: admin.lab.test)`
+	if got := s.Refusal("CDN.example.com"); got != want {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestLimiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		var l Limiter
+		wait := func(host string, n int, want time.Duration) {
+			t.Helper()
+			got, err := l.Reserve(ctx, host, n)
+			if err != nil || (got-want).Abs() > time.Millisecond {
+				t.Errorf("%d requests to %s waited %v, %v, want %v", n, host, got, err, want)
+			}
+		}
+		wait("a", 1000, 0) // no limit
+		l.SetRate(2)
+		wait("a", 1, 0)
+		wait("A.", 1, 0)
+		wait("a", 1, 500*time.Millisecond)
+		wait("b", 1, 0) // another host has its own
+		time.Sleep(time.Minute)
+		wait("a", 10, 0) // a full bucket lets a large sequence go
+		wait("a", 1, 4500*time.Millisecond)
+
+		// A reservation given up costs nothing to the next one.
+		time.Sleep(time.Minute)
+		wait("a", 2, 0)
+		short, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+		defer cancel()
+		if _, err := l.Reserve(short, "a", 2); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("got %v", err)
+		}
+		wait("a", 1, 490*time.Millisecond)
+
+		l.SetRate(0.5) // slower than one per second
+		wait("a", 1, 0)
+		wait("a", 1, 2*time.Second)
+		l.SetRate(0)
+		wait("a", 1000, 0)
+	})
+}

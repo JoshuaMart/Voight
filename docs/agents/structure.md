@@ -10,11 +10,13 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | --- | --- | --- |
 | `engine/` | Sequences, HTTP/1.1 and HTTP/2 on the wire, parsers, notices. Public | Standard library, `golang.org/x/net` |
 | `internal/decode` | Decompression of bodies for display and search | Standard library, a brotli and a zstd module |
-| `internal/scope` | The optional host filter and rate | `engine` |
+| `internal/scope` | The optional host filter and rate | Standard library, `golang.org/x/net/idna` |
 | `internal/store` | The SQLite project file | `engine` |
 | `internal/proxy` | Listener, TLS interception, rules | `engine` |
 | `internal/service` | Every operation, one method each | All of the above |
-| `internal/api`, `internal/mcp`, `cmd/voight` | Transport only: decode, call the service, encode | `service` |
+| `internal/text` | The answers as text, for the CLI and the agent | `service` |
+| `internal/api`, `internal/mcp`, `cmd/voight` | Transport only: decode, call the service, encode | `service`, `text` |
+| `internal/daemon` | The life of the process: folder, lock, token, start, stop | `service`, `api` |
 | `bench/` | Vulnerable labs that the tests attack, each with its license | `engine`, from its test |
 | `web/` | The interface, embedded with `go:embed` | The API, over HTTP |
 
@@ -54,7 +56,23 @@ Any page open in the owner's browser can send requests to `127.0.0.1`. The API t
 2. A `Host` header check against the listening address, which stops DNS rebinding.
 3. No permissive CORS header.
 
+Each operation is a `POST` with a JSON body, since even a search has a dozen fields. `Accept: text/plain` gives the text of the CLI and of the tools, rendered by the daemon: the CLI holds no format of its own.
+
+The JSON is read strictly. An unknown field is an error, and so is text that is not valid UTF-8: the usual decoder replaces it in silence, which would change a payload. Hence `encoding/json/v2`.
+
 The proxy port and the API port are distinct. A request through the proxy to either of them is refused, or a target page could reach the API or loop.
+
+## Daemon
+
+| Point | Rule |
+| --- | --- |
+| One per folder | A lock of the system on `daemon.lock`. It disappears with the process, so it is never stale |
+| Finding it | A command tries the lock before it trusts `daemon.json`. After a crash another program may hold the port, and would receive the token |
+| Listening | A loopback address only |
+| Stopping | The service first: it cancels the sequences and records them, and their callers get an answer. Then the HTTP server |
+| Changing project | The new file opens before the old one closes, so that a failure changes nothing |
+
+The API gives one token, the owner's. Those of the agents come with the masking of secrets, since any token gives full access.
 
 ## Web interface
 

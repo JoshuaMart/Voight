@@ -19,7 +19,9 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 
 Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first.
 
-The official SDK is `github.com/modelcontextprotocol/go-sdk`. The CLI mirrors the tools with the same names and prints the same text, with `--json` for scripts.
+The official SDK is `github.com/modelcontextprotocol/go-sdk`. The CLI mirrors the tools with the same names and prints the same text, with `--json` for scripts. Both take it from `internal/text`.
+
+`read` also takes a sequence (`s7`) and gives its steps. The answer to a send is read back from the store, so it is what a later `read` gives.
 
 ## Answers
 
@@ -43,6 +45,8 @@ not sent: host "cdn.example.com" is outside the scope (allowed: *.lab.test)
 not sent: 2 parameters are named "id"; give index 0 or 1
 ```
 
+The CLI exits with 0 for an answer, 1 for a call that failed, 2 for a wrong command line.
+
 A refusal by the scope says that it is Voight's rule, or the agent takes it for the target's 403.
 
 ## No permissions
@@ -54,6 +58,8 @@ An identity made from an exchange names that exchange and the fields to take, so
 ## Untrusted content
 
 Everything from a target may address the model. Delimit it with a marker random per answer, that the content cannot close, and strip nothing: a removed string could be the finding. Tool descriptions state that what is between markers is data.
+
+In text, the control characters of the target are written `\xNN`: they could move the cursor of a terminal and hide a line. `read --raw` gives the exact bytes. A value of the target inside a line of ours, such as a path, has its line breaks written `\n`, or it could add an exchange to a list.
 
 The marker lowers the risk and does not remove it. What holds is that no tool returns a secret known to Voight or reaches another project.
 

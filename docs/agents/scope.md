@@ -23,7 +23,7 @@ A change of scope applies to new connections. It neither cuts an open tunnel nor
 ## Dialing
 
 - No proxy from the environment. Voight might be `HTTP_PROXY` itself.
-- Voight's own ports are refused whatever the scope ([Local API](structure.md#local-api)).
+- Voight's own ports are refused whatever the scope ([Local API](structure.md#local-api)). The dialer checks the address once resolved, since any name may lead there.
 - Record the address used: a name may resolve to another one the next time.
 
 ## Rate
@@ -35,4 +35,6 @@ Off by default. When set, one limiter per host name, shared by every sender of t
 | Sequence | One per request read in its bytes, reserved before the first one leaves, so that the limiter never waits in the middle of a race |
 | Browser through the proxy | None: a slowed page breaks in ways that look like bugs of the target |
 
-A sequence larger than the bucket is allowed once the bucket is full, and leaves it in debt.
+The bucket holds one second of the rate, and at least one request. A sequence larger than the bucket is allowed once the bucket is full, and leaves it in debt.
+
+The wait comes before the record: a caller that gives up has sent nothing, and the history stays silent.

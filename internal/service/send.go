@@ -1,0 +1,358 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/JoshuaMart/voight/engine"
+	"github.com/JoshuaMart/voight/internal/scope"
+	"github.com/JoshuaMart/voight/internal/store"
+)
+
+// A Target is where connections go. What the bytes say does not change it.
+type Target struct {
+	Scheme string `json:"scheme"`
+	Host   string `json:"host"`
+	Port   int    `json:"port,omitzero"` // the default of the scheme when 0
+}
+
+// A Field is a header.
+type Field struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// A SendRequest is one send and one read. It has two forms: Target and Raw send
+// the bytes as given; Method, URL, Headers and Body write a well-formed request.
+type SendRequest struct {
+	Target *Target `json:"target,omitzero"`
+	Raw    *Bytes  `json:"raw,omitzero"`
+
+	Method  string  `json:"method,omitzero"`
+	URL     string  `json:"url,omitzero"`
+	Headers []Field `json:"headers,omitzero"`
+	Body    *Bytes  `json:"body,omitzero"`
+
+	// Responses is how many to wait for, 1 by default.
+	Responses int `json:"responses,omitzero"`
+	// TimeoutMS bounds the read, 10 seconds by default.
+	TimeoutMS int64 `json:"timeout_ms,omitzero"`
+}
+
+// A SequenceRequest is one or several connections with their steps.
+type SequenceRequest struct {
+	Target      Target              `json:"target"`
+	Connections []ConnectionRequest `json:"connections"`
+	// TimeoutMS bounds the whole, 30 seconds by default.
+	TimeoutMS int64 `json:"timeout_ms,omitzero"`
+}
+
+// A ConnectionRequest is the plan of one connection.
+type ConnectionRequest struct {
+	ID    string        `json:"id"`
+	Steps []StepRequest `json:"steps"`
+}
+
+// A StepRequest has exactly one field.
+type StepRequest struct {
+	Send    *SendStep  `json:"send,omitzero"`
+	Read    *ReadStep  `json:"read,omitzero"`
+	Sleep   *int64     `json:"sleep,omitzero"` // milliseconds
+	Signal  *string    `json:"signal,omitzero"`
+	Wait    *NamedStep `json:"wait,omitzero"`
+	Barrier *NamedStep `json:"barrier,omitzero"`
+	Close   *bool      `json:"close,omitzero"`
+}
+
+// A SendStep writes bytes, cut at the offsets of Split with a pause at each.
+type SendStep struct {
+	Text   *string `json:"text,omitzero"`
+	Base64 []byte  `json:"base64,omitzero"`
+	Split  []int   `json:"split,omitzero"`
+	GapMS  int64   `json:"gap_ms,omitzero"`
+}
+
+// A ReadStep waits for complete responses.
+type ReadStep struct {
+	Responses int   `json:"responses"`
+	TimeoutMS int64 `json:"timeout_ms,omitzero"`
+}
+
+const defaultReadTimeout = 10 * time.Second
+
+// sendMargin is what a plain send may take beside its read: opening the
+// connection, and writing.
+const sendMargin = 30 * time.Second
+
+// maxTimeout keeps the milliseconds far from an overflow.
+const maxTimeout = int64(24 * time.Hour / time.Millisecond)
+
+func millis(ms int64) time.Duration { return time.Duration(min(ms, maxTimeout)) * time.Millisecond }
+
+// Send sends one request, or the bytes given for one, and reads the answer.
+func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (*Sequence, error) {
+	target, data, err := r.build()
+	if err != nil {
+		return nil, err
+	}
+	if r.Responses < 0 || r.TimeoutMS < 0 {
+		return nil, invalid("the number of responses and the timeout are positive")
+	}
+	timeout := defaultReadTimeout
+	if r.TimeoutMS > 0 {
+		timeout = millis(r.TimeoutMS)
+	}
+	return s.run(ctx, actor, engine.Sequence{
+		Target:  target.engine(),
+		Timeout: timeout + sendMargin,
+		Connections: []engine.Connection{{Steps: []engine.Step{
+			engine.Send{Data: data}, engine.Read{Responses: max(r.Responses, 1), Timeout: timeout},
+		}}},
+	})
+}
+
+func (r *SendRequest) build() (Target, []byte, error) {
+	structured := r.Method != "" || r.URL != "" || len(r.Headers) > 0 || r.Body != nil
+	switch {
+	case r.Raw != nil && structured:
+		return Target{}, nil, invalid("give raw bytes with a target, or a method, a URL, headers and a body, not both")
+	case r.Raw != nil && r.Target == nil:
+		return Target{}, nil, invalid("raw bytes need a target: scheme, host and port")
+	case r.Raw != nil:
+		data, err := r.Raw.Data()
+		if err != nil {
+			return Target{}, nil, invalid("raw: %s", err)
+		}
+		return *r.Target, data, nil
+	case r.URL == "":
+		return Target{}, nil, invalid("give a URL, or raw bytes with a target")
+	}
+	target, authority, path, err := splitURL(r.URL)
+	if err != nil {
+		return Target{}, nil, err
+	}
+	if r.Target != nil {
+		target = *r.Target // a request for a host sent to another
+	}
+	var body []byte
+	if r.Body != nil {
+		if body, err = r.Body.Data(); err != nil {
+			return Target{}, nil, invalid("body: %s", err)
+		}
+	}
+	method := r.Method
+	if method == "" {
+		method = "GET"
+		if len(body) > 0 {
+			method = "POST"
+		}
+	}
+	var fields []engine.Field
+	if !slices.ContainsFunc(r.Headers, func(h Field) bool { return strings.EqualFold(h.Name, "Host") }) {
+		fields = append(fields, engine.Field{Name: "Host", Value: authority})
+	}
+	for _, h := range r.Headers {
+		fields = append(fields, engine.Field(h))
+	}
+	return target, engine.BuildRequest(method, path, fields, body), nil
+}
+
+// splitURL reads a URL without decoding nor cleaning anything: what follows the
+// authority is the target of the request, byte for byte.
+func splitURL(url string) (target Target, authority, path string, err error) {
+	scheme, rest, found := strings.Cut(url, "://")
+	scheme = strings.ToLower(scheme)
+	if !found || scheme != engine.SchemeHTTP && scheme != engine.SchemeHTTPS {
+		return target, "", "", invalid("%q is not a URL that starts with http:// or https://", url)
+	}
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	authority, path = rest[:end], rest[end:]
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if strings.Contains(authority, "@") {
+		return target, "", "", invalid("the URL holds credentials: give them in a header")
+	}
+	target, err = ParseTarget(scheme + "://" + authority)
+	return target, authority, path, err
+}
+
+// ParseTarget reads a target written as scheme://host:port.
+func ParseTarget(s string) (Target, error) {
+	scheme, authority, _ := strings.Cut(s, "://")
+	t := Target{Scheme: strings.ToLower(scheme), Host: strings.TrimSuffix(authority, "/")}
+	port := ""
+	if i := strings.LastIndexByte(t.Host, ':'); i > strings.LastIndexByte(t.Host, ']') {
+		t.Host, port = t.Host[:i], t.Host[i+1:]
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return t, invalid("%q is not a port", port)
+		}
+		t.Port = int(n)
+	}
+	t.Host = strings.TrimSuffix(strings.TrimPrefix(t.Host, "["), "]")
+	if t.Scheme != engine.SchemeHTTP && t.Scheme != engine.SchemeHTTPS || t.Host == "" || strings.ContainsAny(t.Host, "/?#@ []") {
+		return t, invalid("%q is not a target such as https://lab.test:8443", s)
+	}
+	return t, nil
+}
+
+func (t Target) engine() engine.Target {
+	target := engine.Target{Scheme: t.Scheme, Host: t.Host, Port: t.Port}
+	if target.Port == 0 && t.Scheme == engine.SchemeHTTP {
+		target.Port = 80
+	} else if target.Port == 0 {
+		target.Port = 443
+	}
+	return target
+}
+
+// Sequence plays a sequence.
+func (s *Service) Sequence(ctx context.Context, actor string, r SequenceRequest) (*Sequence, error) {
+	sequence := engine.Sequence{Target: r.Target.engine(), Timeout: millis(r.TimeoutMS)}
+	for _, c := range r.Connections {
+		connection := engine.Connection{ID: c.ID}
+		for i, step := range c.Steps {
+			built, err := step.build()
+			if err != nil {
+				return nil, invalid("connection %q, step %d: %s", c.ID, i, err)
+			}
+			connection.Steps = append(connection.Steps, built)
+		}
+		sequence.Connections = append(sequence.Connections, connection)
+	}
+	return s.run(ctx, actor, sequence)
+}
+
+func (r *StepRequest) build() (engine.Step, error) {
+	var steps []engine.Step
+	if r.Send != nil {
+		data, err := Bytes{Text: r.Send.Text, Base64: r.Send.Base64}.Data()
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, engine.Send{Data: data, Split: r.Send.Split, Gap: millis(r.Send.GapMS)})
+	}
+	if r.Read != nil {
+		steps = append(steps, engine.Read{Responses: r.Read.Responses, Timeout: millis(r.Read.TimeoutMS)})
+	}
+	if r.Sleep != nil {
+		steps = append(steps, engine.Sleep{Duration: millis(*r.Sleep)})
+	}
+	if r.Signal != nil {
+		steps = append(steps, engine.Signal{Name: *r.Signal})
+	}
+	if r.Wait != nil {
+		steps = append(steps, engine.Wait{Name: r.Wait.Name, Timeout: millis(r.Wait.TimeoutMS)})
+	}
+	if r.Barrier != nil {
+		steps = append(steps, engine.Barrier{Name: r.Barrier.Name, Timeout: millis(r.Barrier.TimeoutMS)})
+	}
+	if r.Close != nil && *r.Close {
+		steps = append(steps, engine.Close{})
+	}
+	if len(steps) != 1 {
+		return nil, errors.New("a step is one of send, read, sleep, signal, wait, barrier, and close: true")
+	}
+	return steps[0], nil
+}
+
+// run checks the scope, records the sequence, plays it, and records what
+// happened. Everything that Voight sends on its own goes through it.
+func (s *Service) run(ctx context.Context, actor string, sequence engine.Sequence) (*Sequence, error) {
+	if err := sequence.Check(); err != nil {
+		return nil, invalid("%s", strings.TrimPrefix(err.Error(), "engine: "))
+	}
+	caller := ctx
+	ctx, p, release, err := s.use(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	plan := store.Plan{
+		Actor: actor, Scheme: sequence.Target.Scheme, Host: scope.Host(sequence.Target.Host), Port: sequence.Target.Port,
+		Connections: sequence.Connections,
+	}
+	if hosts := p.currentSettings().scope(); !hosts.Contains(plan.Host) {
+		reason := hosts.Refusal(plan.Host)
+		id, err := p.store.Refuse(plan, reason)
+		if err != nil {
+			return nil, wrap(err, "")
+		}
+		return nil, p.notSent(id, reason)
+	}
+	waited, err := p.limiter.Reserve(ctx, plan.Host, countRequests(sequence.Connections))
+	if err != nil {
+		return nil, stopped(err)
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	recording, err := p.store.Begin(plan, func(err error) {
+		cancel(fmt.Errorf("the sequence was stopped, its record cannot be written: %w", err))
+	})
+	if err != nil {
+		return nil, &Error{Kind: KindInternal, Message: "nothing was sent, the record cannot be written: " + err.Error()}
+	}
+	sequence.Observer = recording
+	result, runErr := engine.Run(ctx, s.dial, sequence)
+	if err := recording.Finish(result, runErr); err != nil {
+		return nil, &Error{Kind: KindInternal, Message: fmt.Sprintf("s%d ran, but its results cannot be written: %s", recording.ID(), err)}
+	}
+	if result == nil {
+		return nil, p.notSent(recording.ID(), strings.TrimPrefix(runErr.Error(), "engine: "))
+	}
+	// A project that closes, or a caller that left, does not prevent the answer.
+	answer, err := p.sequence(context.WithoutCancel(caller), recording.ID())
+	if err != nil {
+		return nil, err
+	}
+	answer.WaitedMS = toMillis(waited)
+	return answer, nil
+}
+
+// notSent is the error for a sequence that sent nothing, with the exchanges
+// recorded for it.
+func (p *project) notSent(sequence int64, reason string) error {
+	e := &Error{Kind: KindNotSent, Message: "not sent: " + reason, Exchanges: []string{}}
+	recorded, err := p.store.Sequence(context.Background(), sequence)
+	if err != nil {
+		return wrap(err, "")
+	}
+	for _, exchange := range recorded.Exchanges {
+		e.Exchanges = append(e.Exchanges, exchangeID(exchange.ID))
+	}
+	return e
+}
+
+func stopped(err error) error {
+	var known *Error
+	if errors.As(err, &known) {
+		return known
+	}
+	return &Error{Kind: KindStopped, Message: "nothing was sent: " + err.Error()}
+}
+
+// countRequests is what a sequence costs to the rate.
+func countRequests(connections []engine.Connection) int {
+	count := 0
+	for _, c := range connections {
+		var data []byte
+		for _, step := range c.Steps {
+			if send, ok := step.(engine.Send); ok {
+				data = append(data, send.Data...)
+			}
+		}
+		requests, _ := engine.ParseRequests(data)
+		count += len(requests)
+	}
+	return count
+}

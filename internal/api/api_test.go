@@ -1,0 +1,134 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/JoshuaMart/voight/internal/service"
+)
+
+func newServer(t *testing.T) http.Handler {
+	t.Helper()
+	s, err := service.New(service.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open("test", service.MayCreate); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Stop() })
+	return New(s, 8484, func(token string) (string, bool) { return "owner", token == "secret" })
+}
+
+func post(h http.Handler, change func(*http.Request), path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "/api/"+path, strings.NewReader(body))
+	r.Host = "127.0.0.1:8484"
+	r.Header.Set("Authorization", "Bearer secret")
+	if change != nil {
+		change(r)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestProtection(t *testing.T) {
+	h := newServer(t)
+	for name, test := range map[string]struct {
+		change func(*http.Request)
+		want   int
+	}{
+		"valid":            {nil, 200},
+		"localhost":        {func(r *http.Request) { r.Host = "LOCALHOST:8484" }, 200},
+		"rebinding":        {func(r *http.Request) { r.Host = "evil.test:8484" }, 403},
+		"other port":       {func(r *http.Request) { r.Host = "127.0.0.1:80" }, 403},
+		"no host":          {func(r *http.Request) { r.Host = "" }, 403},
+		"no token":         {func(r *http.Request) { r.Header.Del("Authorization") }, 401},
+		"wrong token":      {func(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }, 401},
+		"token in the URL": {func(r *http.Request) { r.Header.Del("Authorization"); r.URL.RawQuery = "token=secret" }, 401},
+		"preflight":        {func(r *http.Request) { r.Method = "OPTIONS"; r.Header.Del("Authorization") }, 401},
+	} {
+		w := post(h, func(r *http.Request) {
+			r.Header.Set("Origin", "https://evil.test")
+			if test.change != nil {
+				test.change(r)
+			}
+		}, "projects", "{}")
+		if w.Code != test.want {
+			t.Errorf("%s: got %d, want %d", name, w.Code, test.want)
+		}
+		for header := range w.Header() {
+			if strings.HasPrefix(header, "Access-Control-") {
+				t.Errorf("%s: got header %s", name, header)
+			}
+		}
+	}
+}
+
+func TestStrictCalls(t *testing.T) {
+	h := newServer(t)
+	for body, want := range map[string]int{
+		`{"text":"a"}`:              200,
+		`{"txt":"a"}`:               400,
+		`{"text":"a"} {}`:           400,
+		`{"text":"a","text":"b"}`:   400,
+		`{"text":3}`:                400,
+		``:                          400,
+		"{\"text\":\"caf\xe9\"}":    400, // it would be replaced in silence
+		`{"text":"\udc00"}`:         400,
+		`{"limit":-1}`:              400,
+		`{"text":"a","limit":1000}`: 200,
+	} {
+		if w := post(h, nil, "search", body); w.Code != want {
+			t.Errorf("%q: got %d, want %d: %s", body, w.Code, want, w.Body)
+		}
+	}
+	if w := post(h, nil, "nothing", "{}"); w.Code != 404 {
+		t.Errorf("got %d", w.Code)
+	}
+	if w := post(h, nil, "raw", `{"id":"e1"}`); w.Code != 404 || !strings.Contains(w.Body.String(), `"not-found"`) {
+		t.Errorf("got %d %s", w.Code, w.Body)
+	}
+	text := func(r *http.Request) { r.Header.Set("Accept", "text/plain") }
+	if w := post(h, text, "read", `{"id":"e1"}`); w.Code != 404 || w.Body.String() != "e1 does not exist in this project\n" {
+		t.Errorf("got %d %q", w.Code, w.Body)
+	}
+	huge := io.MultiReader(strings.NewReader(`{"text":"`), bytes.NewReader(bytes.Repeat([]byte("a"), maxRequest)))
+	if w := post(h, func(r *http.Request) { r.Body = io.NopCloser(huge) }, "search", ""); w.Code != 400 || !strings.Contains(w.Body.String(), "larger than") {
+		t.Errorf("got %d", w.Code)
+	}
+}
+
+func TestClient(t *testing.T) {
+	var seen *http.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r
+		switch r.URL.Path {
+		case "/api/cut":
+			w.Header().Set(cutHeader, "true")
+		case "/api/wrong":
+			w.WriteHeader(400)
+		}
+		w.Write([]byte("answer"))
+	}))
+	defer server.Close()
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1") // may be Voight itself
+	c := &Client{Address: strings.TrimPrefix(server.URL, "http://"), Token: "secret", JSON: true}
+	answer, err := c.Call(context.Background(), "search", struct{}{})
+	if string(answer) != "answer" || err != nil || seen.Header.Get("Authorization") != "Bearer secret" || seen.Header.Get("Accept") != "application/json" {
+		t.Errorf("got %q, %v", answer, err)
+	}
+	if answer, err = c.Call(context.Background(), "cut", struct{}{}); string(answer) != "answer" || !errors.Is(err, ErrCut) {
+		t.Errorf("got %q, %v", answer, err)
+	}
+	var failed *AnswerError
+	if _, err = c.Call(context.Background(), "wrong", struct{}{}); !errors.As(err, &failed) || string(failed.Answer) != "answer" {
+		t.Errorf("got %v", err)
+	}
+}

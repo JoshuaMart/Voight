@@ -1,0 +1,194 @@
+package store
+
+// applicationID marks a project file, so that another SQLite file is not taken
+// for one. It reads "Voig".
+const applicationID = 0x566f6967
+
+// migrations bring a file from one version to the next. A file of version n has
+// run the first n. Never change one that was released: add another.
+//
+// Times are nanoseconds since 1970, and NULL when unknown. A column named
+// something_id refers to the table something.
+var migrations = []string{`
+-- The bytes of bodies and sends, once each. data stops at 10 MB: it is cut when
+-- it is shorter than size. The hash is that of all the bytes.
+CREATE TABLE blob (
+	id   INTEGER PRIMARY KEY,
+	hash BLOB NOT NULL UNIQUE,
+	size INTEGER NOT NULL,
+	data BLOB NOT NULL
+) STRICT;
+
+CREATE TABLE sequence (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	actor    TEXT NOT NULL,
+	at       INTEGER NOT NULL,
+	ended_at INTEGER, -- NULL while it runs
+	scheme   TEXT NOT NULL,
+	host     TEXT NOT NULL,
+	port     INTEGER NOT NULL,
+	outcome  TEXT,
+	error    TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX sequence_running ON sequence(id) WHERE ended_at IS NULL;
+
+CREATE TABLE connection (
+	id              INTEGER PRIMARY KEY AUTOINCREMENT,
+	sequence_id     INTEGER REFERENCES sequence, -- NULL for the browser
+	position        INTEGER NOT NULL DEFAULT 0,  -- in the sequence
+	name            TEXT NOT NULL DEFAULT '',
+	actor           TEXT NOT NULL,
+	scheme          TEXT NOT NULL,
+	host            TEXT NOT NULL,
+	port            INTEGER NOT NULL,
+	protocol        TEXT NOT NULL DEFAULT 'http/1.1',
+	client_protocol TEXT NOT NULL DEFAULT '', -- on the browser's side
+	local           TEXT NOT NULL DEFAULT '',
+	remote          TEXT NOT NULL DEFAULT '',
+	dialed_at       INTEGER,
+	connected_at    INTEGER,
+	ready_at        INTEGER,
+	tls             TEXT, -- JSON
+	client_tls      TEXT, -- JSON, on the browser's side
+	ended_at        INTEGER,
+	outcome         TEXT,
+	error           TEXT NOT NULL DEFAULT '',
+	leftover_id     INTEGER REFERENCES blob,
+	leftover_at     INTEGER
+) STRICT;
+CREATE INDEX connection_sequence ON connection(sequence_id);
+
+CREATE TABLE step (
+	connection_id INTEGER NOT NULL REFERENCES connection,
+	position      INTEGER NOT NULL,
+	kind          TEXT NOT NULL,
+	detail        TEXT NOT NULL, -- JSON
+	started_at    INTEGER,
+	ended_at      INTEGER,
+	outcome       TEXT,
+	responses     INTEGER NOT NULL DEFAULT 0,
+	error         TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (connection_id, position)
+) STRICT, WITHOUT ROWID;
+
+-- Recorded before its first byte leaves. The bytes sent on a connection are the
+-- first "written" bytes of each send, in the order of id.
+CREATE TABLE send (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	connection_id INTEGER NOT NULL REFERENCES connection,
+	step          INTEGER, -- NULL for the browser
+	at            INTEGER NOT NULL,
+	blob_id       INTEGER NOT NULL REFERENCES blob,
+	written       INTEGER, -- NULL when nobody knows: it runs, or a crash hid it
+	writes        TEXT     -- JSON
+) STRICT;
+CREATE INDEX send_connection ON send(connection_id);
+
+-- What the pairing found. The columns from method on are derived from the bytes
+-- and can be rebuilt.
+CREATE TABLE exchange (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	sequence_id   INTEGER REFERENCES sequence,
+	connection_id INTEGER REFERENCES connection,
+	base_id       INTEGER REFERENCES exchange, -- the exchange it replays
+	actor         TEXT NOT NULL,
+	at            INTEGER NOT NULL,
+	scheme        TEXT NOT NULL,
+	host          TEXT NOT NULL,
+	port          INTEGER NOT NULL,
+	assumed       INTEGER NOT NULL DEFAULT 0,
+	unsent        TEXT NOT NULL DEFAULT '', -- why nothing left
+	outcome       TEXT, -- how the response ended, NULL while it is open
+	request_size  INTEGER NOT NULL DEFAULT 0,
+	response_size INTEGER NOT NULL DEFAULT 0, -- of the body received
+	wait          INTEGER, -- from the last byte sent to the first received, in ns, 0 if it came before
+	method        TEXT NOT NULL DEFAULT '',
+	path          TEXT NOT NULL DEFAULT '',
+	status        INTEGER NOT NULL DEFAULT 0,
+	type          TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX exchange_sequence ON exchange(sequence_id);
+CREATE INDEX exchange_connection ON exchange(connection_id);
+CREATE INDEX exchange_host ON exchange(host);
+
+-- A range of the bytes sent on the connection. blob_id holds bytes that did not
+-- leave: those of an unsent request, or those of the browser when a rule changed
+-- them.
+CREATE TABLE request (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	exchange_id   INTEGER NOT NULL UNIQUE REFERENCES exchange,
+	connection_id INTEGER REFERENCES connection,
+	start         INTEGER, -- NULL when it did not leave
+	size          INTEGER NOT NULL,
+	blob_id       INTEGER REFERENCES blob,
+	started_at    INTEGER,
+	ended_at      INTEGER,
+	complete      INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE response (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	exchange_id   INTEGER NOT NULL REFERENCES exchange,
+	connection_id INTEGER NOT NULL REFERENCES connection,
+	interim       INTEGER NOT NULL, -- an exchange has at most one that is not
+	start         INTEGER NOT NULL, -- in the bytes received on the connection
+	head          BLOB NOT NULL,
+	blob_id       INTEGER REFERENCES blob, -- NULL without a body
+	method        TEXT NOT NULL, -- of the request it was read as an answer to
+	started_at    INTEGER,
+	ended_at      INTEGER,
+	complete      INTEGER NOT NULL
+) STRICT;
+CREATE INDEX response_exchange ON response(exchange_id);
+CREATE UNIQUE INDEX response_final ON response(exchange_id) WHERE interim = 0;
+
+-- WebSocket messages.
+CREATE TABLE message (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	connection_id INTEGER NOT NULL REFERENCES connection,
+	at            INTEGER NOT NULL,
+	outgoing      INTEGER NOT NULL, -- towards the target
+	opcode        INTEGER NOT NULL,
+	blob_id       INTEGER NOT NULL REFERENCES blob
+) STRICT;
+CREATE INDEX message_connection ON message(connection_id);
+
+CREATE TABLE tag (
+	exchange_id INTEGER NOT NULL REFERENCES exchange,
+	name        TEXT NOT NULL,
+	actor       TEXT NOT NULL,
+	at          INTEGER NOT NULL,
+	PRIMARY KEY (exchange_id, name)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE note (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	exchange_id INTEGER NOT NULL REFERENCES exchange,
+	actor       TEXT NOT NULL,
+	at          INTEGER NOT NULL,
+	text        TEXT NOT NULL
+) STRICT;
+CREATE INDEX note_exchange ON note(exchange_id);
+
+-- Every change of a setting. The last one of each name is in force.
+CREATE TABLE setting (
+	id    INTEGER PRIMARY KEY AUTOINCREMENT,
+	name  TEXT NOT NULL,
+	value TEXT NOT NULL, -- JSON
+	actor TEXT NOT NULL,
+	at    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX setting_name ON setting(name, id);
+
+-- What a running sequence did so far, removed once its results are recorded.
+CREATE TABLE journal (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	connection_id INTEGER NOT NULL REFERENCES connection,
+	step          INTEGER, -- of the write, NULL for bytes received
+	started_at    INTEGER NOT NULL,
+	ended_at      INTEGER NOT NULL,
+	size          INTEGER NOT NULL,
+	data          BLOB     -- the bytes received
+) STRICT;
+CREATE INDEX journal_connection ON journal(connection_id);
+`}

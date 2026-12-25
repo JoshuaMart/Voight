@@ -1,0 +1,504 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/JoshuaMart/voight/engine"
+	"github.com/JoshuaMart/voight/internal/decode"
+	"github.com/JoshuaMart/voight/internal/store"
+)
+
+func exchangeID(id int64) string { return "e" + strconv.FormatInt(id, 10) }
+
+func sequenceID(id int64) string { return "s" + strconv.FormatInt(id, 10) }
+
+// parseID reads an identifier such as e412 or s7.
+func parseID(id string) (kind byte, number int64, err error) {
+	if len(id) > 1 && (id[0] == 'e' || id[0] == 's') {
+		if number, err = strconv.ParseInt(id[1:], 10, 64); err == nil && number > 0 {
+			return id[0], number, nil
+		}
+	}
+	return 0, 0, invalid("%q is not an identifier such as e412 for an exchange or s7 for a sequence", id)
+}
+
+func parseExchangeID(id string) (int64, error) {
+	kind, number, err := parseID(id)
+	if err == nil && kind != 'e' {
+		return 0, invalid("%s is a sequence, not an exchange", id)
+	}
+	return number, err
+}
+
+func toMillis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// An Exchange is a line of the history.
+type Exchange struct {
+	ID       string    `json:"id"`
+	Sequence string    `json:"sequence,omitzero"`
+	Base     string    `json:"base,omitzero"` // the exchange it replays
+	Actor    string    `json:"actor"`
+	At       time.Time `json:"at"`
+	Scheme   string    `json:"scheme"`
+	Host     string    `json:"host"`
+	Port     int       `json:"port"`
+	Method   string    `json:"method"`
+	Path     string    `json:"path"`
+	Status   int       `json:"status,omitzero"`
+	Type     string    `json:"type,omitzero"`
+	// Outcome is "complete" for a whole response, else how it ended.
+	Outcome string `json:"outcome,omitzero"`
+	// Assumed is true when nothing proves that the response answers the request.
+	Assumed bool `json:"assumed,omitzero"`
+	// NotSent is why nothing left.
+	NotSent      string `json:"not_sent,omitzero"`
+	RequestSize  int64  `json:"request_size"`
+	ResponseSize int64  `json:"response_size"` // of the body, as received
+	// WaitMS is from the last byte sent to the first received.
+	WaitMS *float64 `json:"wait_ms,omitzero"`
+	Tags   []string `json:"tags,omitempty"`
+}
+
+func newExchange(e store.Exchange) Exchange {
+	v := Exchange{
+		ID: exchangeID(e.ID), Actor: e.Actor, At: e.At, Scheme: e.Scheme, Host: e.Host, Port: e.Port,
+		Method: e.Method, Path: e.Path, Status: e.Status, Type: e.Type, Outcome: e.Outcome, Assumed: e.Assumed, NotSent: e.Unsent,
+		RequestSize: e.RequestSize, ResponseSize: e.ResponseSize, Tags: e.Tags,
+	}
+	if e.Sequence != 0 {
+		v.Sequence = sequenceID(e.Sequence)
+	}
+	if e.Base != 0 {
+		v.Base = exchangeID(e.Base)
+	}
+	if e.Wait >= 0 {
+		wait := toMillis(e.Wait)
+		v.WaitMS = &wait
+	}
+	return v
+}
+
+// A Notice is an anomaly in a message.
+type Notice struct {
+	Kind   string `json:"kind"`
+	Offset int    `json:"offset"` // in the bytes on the wire
+	Count  int    `json:"count"`
+	Detail string `json:"detail"`
+}
+
+func newNotices(all []engine.Notice) []Notice {
+	var views []Notice
+	for _, n := range all {
+		views = append(views, Notice{Kind: string(n.Kind), Offset: n.Offset, Count: n.Count, Detail: n.Detail})
+	}
+	return views
+}
+
+// maxDecoded bounds a decompressed body.
+const maxDecoded = 32 << 20
+
+// A message is a recorded request or response, parsed.
+type message struct {
+	engine.Message
+	kept  int64 // bytes recorded
+	size  int64 // bytes on the wire, more than kept when the end was cut
+	start time.Time
+	end   time.Time
+}
+
+// content returns the body as a reader sees it: without chunks nor compression.
+// problem says why some of it is missing or still compressed.
+func (m *message) content() (body []byte, encoding, problem string) {
+	var codings []string
+	for _, h := range m.Lookup("Content-Encoding") {
+		codings = append(codings, h.Value.String())
+	}
+	encoding = strings.Join(codings, ", ")
+	body, err := decode.Body(m.Content(), encoding, maxDecoded)
+	var problems []string
+	if m.size > m.kept {
+		problems = append(problems, fmt.Sprintf("only the first %d of %d bytes were kept", m.kept, m.size))
+	}
+	if err != nil {
+		problems = append(problems, err.Error())
+	}
+	return body, encoding, strings.Join(problems, "; ")
+}
+
+func (m *message) head() []byte { return m.Raw[:len(m.Raw)-len(m.Body.Bytes)] }
+
+// request reads the request that resp answers, if any.
+func (p *project) request(ctx context.Context, exchange int64, resp *message) (*message, error) {
+	stored, err := p.store.Request(ctx, exchange)
+	if err != nil {
+		return nil, err
+	}
+	parsed, _ := engine.ParseRequest(stored.Bytes)
+	if len(stored.Next) > 0 && len(stored.Bytes) > 0 && (resp == nil || resp.Framing != engine.FramingTunnel) {
+		// What follows tells whether the length announced is right.
+		if all, _ := engine.ParseRequests(slices.Concat(stored.Bytes, stored.Next)); len(all[0].Raw) == len(parsed.Raw) {
+			parsed = all[0]
+		}
+	}
+	m := &message{Message: parsed.Message, kept: int64(len(stored.Bytes)), size: stored.Size, start: stored.Start, end: stored.End}
+	m.finish(stored.Complete)
+	return m, nil
+}
+
+// finish corrects what the parser concluded from bytes that were not all kept.
+func (m *message) finish(complete bool) {
+	m.Complete = complete
+	if m.size > m.kept {
+		m.Notices = slices.DeleteFunc(m.Notices, func(n engine.Notice) bool {
+			return n.Kind == engine.NoticeIncomplete || n.Kind == engine.NoticeLengthMismatch
+		})
+	}
+}
+
+func newResponse(r *store.Response) *message {
+	parsed, _ := engine.ParseResponse(r.Raw(), r.Method)
+	m := &message{Message: parsed.Message, start: r.Start, end: r.End}
+	m.kept, m.size = int64(len(r.Head)+len(r.Body)), int64(len(r.Head))+r.BodySize
+	m.finish(r.Complete)
+	return m
+}
+
+// final returns the response that answers the request, or nil.
+func final(responses []store.Response) *message {
+	if r := finalResponse(responses); r != nil {
+		return newResponse(r)
+	}
+	return nil
+}
+
+func finalResponse(responses []store.Response) *store.Response {
+	if n := len(responses); n > 0 && !responses[n-1].Interim {
+		return &responses[n-1]
+	}
+	return nil
+}
+
+// An Excerpt is a part of a content, or its description when it is binary.
+type Excerpt struct {
+	// Content is empty for binary data, which Binary describes.
+	Content Bytes  `json:"content,omitzero"`
+	Binary  string `json:"binary,omitzero"`
+	// From is where Content starts in the whole, which has Size bytes. A body is
+	// counted without its chunks and its compression.
+	From int `json:"from"`
+	Size int `json:"size"`
+	// Encoding is the compression undone, and Problem why the content is not whole
+	// or not decoded.
+	Encoding string `json:"encoding,omitzero"`
+	Problem  string `json:"problem,omitzero"`
+}
+
+// Length is the number of bytes shown.
+func (e *Excerpt) Length() int {
+	if e.Content.Text != nil {
+		return len(*e.Content.Text)
+	}
+	return len(e.Content.Base64)
+}
+
+// excerpt takes at most length bytes from an offset. It cuts between two
+// characters when it can.
+func excerpt(content []byte, from, length int) *Excerpt {
+	e := &Excerpt{From: min(from, len(content)), Size: len(content)}
+	part := content[e.From:]
+	if len(part) > length {
+		end := length
+		for back := 0; back < utf8.UTFMax-1 && end > 1 && !utf8.RuneStart(part[end]); back++ {
+			end--
+		}
+		if !utf8.RuneStart(part[end]) {
+			end = length
+		}
+		part = part[:end]
+	}
+	if !isText(part) {
+		e.Binary = fmt.Sprintf("binary data, starts with %x", part[:min(len(part), 16)])
+		return e
+	}
+	e.Content = NewBytes(part)
+	return e
+}
+
+// isText tells what can be read from what cannot. Old character sets are text
+// although they are not valid UTF-8.
+func isText(data []byte) bool {
+	sample := data[:min(len(data), 4096)]
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return false
+	}
+	odd := 0
+	for _, c := range sample {
+		if c < ' ' && !strings.ContainsRune("\t\n\r\f\x1b", rune(c)) || c == 0x7f {
+			odd++
+		}
+	}
+	return odd*50 <= len(sample)
+}
+
+// An Answer is an exchange just made, with the start of its response.
+type Answer struct {
+	Exchange
+	// RequestNotices are the anomalies of what was sent, ResponseNotices those of
+	// what came back.
+	RequestNotices  []Notice `json:"request_notices,omitempty"`
+	ResponseNotices []Notice `json:"response_notices,omitempty"`
+	Body            *Excerpt `json:"body,omitzero"`
+	// Reflections are the places, out of the excerpt, where a value sent comes
+	// back.
+	Reflections []Reflection `json:"reflections,omitempty"`
+}
+
+// A Reflection is a value of the request found in the body of the response.
+type Reflection struct {
+	Value  string `json:"value"`
+	Offset int    `json:"offset"` // in the content of the body
+	Around Bytes  `json:"around"`
+}
+
+// A Sequence is a sequence with what became of it.
+type Sequence struct {
+	ID         string    `json:"id"`
+	Actor      string    `json:"actor"`
+	At         time.Time `json:"at"`
+	Scheme     string    `json:"scheme"`
+	Host       string    `json:"host"`
+	Port       int       `json:"port"`
+	Outcome    string    `json:"outcome"` // "running" while it runs
+	Error      string    `json:"error,omitzero"`
+	DurationMS float64   `json:"duration_ms"`
+	// WaitedMS is how long the rate held the sequence back.
+	WaitedMS    float64      `json:"waited_ms,omitzero"`
+	Connections []Connection `json:"connections"`
+	Exchanges   []Answer     `json:"exchanges"`
+}
+
+// A Connection is a connection with what became of its steps.
+type Connection struct {
+	ID      string     `json:"id"`
+	Remote  string     `json:"remote,omitzero"`
+	TLS     *store.TLS `json:"tls,omitzero"`
+	Outcome string     `json:"outcome,omitzero"`
+	Error   string     `json:"error,omitzero"`
+	OpenMS  float64    `json:"open_ms,omitzero"` // to open it, TLS included
+	Steps   []Step     `json:"steps"`
+	// Exchanges are the identifiers of those of the connection.
+	Exchanges []string `json:"exchanges,omitempty"`
+	// Leftover is what came after the last response asked for.
+	Leftover *Excerpt `json:"leftover,omitzero"`
+}
+
+// A Step is a step with what became of it.
+type Step struct {
+	Kind string `json:"kind"`
+	store.StepDetail
+	Outcome string `json:"outcome,omitzero"`
+	Error   string `json:"error,omitzero"`
+	// StartMS and EndMS count from the start of the sequence. They are absent for a
+	// step that did not run, or that a crash hid.
+	StartMS *float64 `json:"start_ms,omitzero"`
+	EndMS   *float64 `json:"end_ms,omitzero"`
+	Got     int      `json:"got,omitzero"`     // responses read
+	Size    int64    `json:"size,omitzero"`    // bytes to send
+	Written *int64   `json:"written,omitzero"` // bytes sent, absent when unknown
+	Writes  int      `json:"writes,omitzero"`
+}
+
+const (
+	// answerBudget is what the bodies of an answer may take, about 500 tokens.
+	answerBudget = 1600
+	// minExcerpt is what each body gets however many there are.
+	minExcerpt = 160
+	// maxDetailed bounds the exchanges of an answer that come with their body.
+	maxDetailed = 20
+	// maxReflections bounds those of an answer.
+	maxReflections = 3
+)
+
+// sequence loads what was recorded: the answer to a send is what a later read
+// gives.
+func (p *project) sequence(ctx context.Context, id int64) (*Sequence, error) {
+	stored, err := p.store.Sequence(ctx, id)
+	if err != nil {
+		return nil, wrap(err, sequenceID(id))
+	}
+	v := &Sequence{
+		ID: sequenceID(id), Actor: stored.Actor, At: stored.At, Scheme: stored.Scheme, Host: stored.Host, Port: stored.Port,
+		Outcome: stored.Outcome, Error: stored.Error, Connections: []Connection{}, Exchanges: []Answer{},
+	}
+	if stored.End.IsZero() {
+		v.Outcome = "running"
+	} else {
+		v.DurationMS = toMillis(stored.End.Sub(stored.At))
+	}
+	for _, c := range stored.Connections {
+		v.Connections = append(v.Connections, newConnection(c, stored))
+	}
+	budget := max(answerBudget/max(1, len(stored.Exchanges)), minExcerpt)
+	for i, e := range stored.Exchanges {
+		answer := Answer{Exchange: newExchange(e)}
+		if i < maxDetailed {
+			if err := p.detail(ctx, &answer, e.ID, budget); err != nil {
+				return nil, wrap(err, exchangeID(e.ID))
+			}
+		}
+		v.Exchanges = append(v.Exchanges, answer)
+	}
+	return v, nil
+}
+
+func newConnection(c store.Connection, s *store.Sequence) Connection {
+	v := Connection{ID: c.Name, Remote: c.Remote, TLS: c.TLS, Outcome: c.Outcome, Error: c.Error, Steps: []Step{}}
+	if !c.Ready.IsZero() {
+		v.OpenMS = toMillis(c.Ready.Sub(c.Dialed))
+	}
+	for _, t := range c.Steps {
+		step := Step{Kind: t.Kind, StepDetail: t.Detail, Outcome: t.Outcome, Error: t.Error, Got: t.Responses, Size: t.Size, Writes: t.Writes}
+		if !t.Start.IsZero() {
+			start, end := toMillis(t.Start.Sub(s.At)), toMillis(t.End.Sub(s.At))
+			step.StartMS, step.EndMS = &start, &end
+		}
+		if t.Kind == "send" && t.Written >= 0 {
+			step.Written = &t.Written
+		}
+		v.Steps = append(v.Steps, step)
+	}
+	for _, e := range s.Exchanges {
+		if e.Connection == c.ID {
+			v.Exchanges = append(v.Exchanges, exchangeID(e.ID))
+		}
+	}
+	if c.LeftoverSize > 0 {
+		v.Leftover = excerpt(c.Leftover, 0, minExcerpt)
+	}
+	return v
+}
+
+// detail adds the notices and the start of the body.
+func (p *project) detail(ctx context.Context, a *Answer, id int64, budget int) error {
+	responses, err := p.store.Responses(ctx, id)
+	if err != nil {
+		return err
+	}
+	resp := final(responses)
+	req, err := p.request(ctx, id, resp)
+	if err == nil {
+		a.RequestNotices = newNotices(req.Notices)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if resp == nil {
+		return nil
+	}
+	a.ResponseNotices = newNotices(resp.Notices)
+	content, encoding, problem := resp.content()
+	if len(content) == 0 {
+		return nil
+	}
+	a.Body = excerpt(content, 0, budget)
+	a.Body.Encoding, a.Body.Problem = encoding, problem
+	if req != nil && a.Body.Binary == "" && a.Body.Length() < len(content) {
+		a.Reflections = reflections(sentValues(req), content, a.Body.Length())
+	}
+	return nil
+}
+
+// reflections finds the values after an offset, once each.
+func reflections(values []string, content []byte, from int) []Reflection {
+	const around = 40
+	var all []Reflection
+	for _, value := range values {
+		if len(all) == maxReflections {
+			break
+		}
+		at := bytes.Index(content[from:], []byte(value))
+		if at < 0 || bytes.Contains(content[:from], []byte(value)) {
+			continue
+		}
+		at += from
+		end := min(at+len(value), at+4*around)
+		all = append(all, Reflection{Value: value, Offset: at, Around: NewBytes(content[max(at-around, 0):min(end+around, len(content))])})
+	}
+	return all
+}
+
+// minReflected is the length from which a value found in a page means something.
+const minReflected = 4
+
+// sentValues returns the values of the parameters of a request, as given and
+// decoded: a page shows one or the other.
+func sentValues(req *message) []string {
+	var values []string
+	add := func(value string) {
+		if len(value) >= minReflected && !slices.Contains(values, value) {
+			values = append(values, value)
+		}
+	}
+	form := func(fields string) {
+		for field := range strings.SplitSeq(fields, "&") {
+			_, value, _ := strings.Cut(field, "=")
+			add(value)
+			add(unescape(value))
+		}
+	}
+	line, _, _ := bytes.Cut(req.Raw, []byte("\n"))
+	if parts := strings.Fields(string(line)); len(parts) > 1 {
+		if _, query, found := strings.Cut(parts[1], "?"); found {
+			form(query)
+		}
+	}
+	body, _, _ := req.content()
+	if len(body) > answerBudget*10 {
+		return values // an upload, not parameters
+	}
+	var fields map[string]any
+	if json.Unmarshal(body, &fields) == nil {
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			if value, ok := fields[name].(string); ok {
+				add(value)
+			}
+		}
+	} else if isText(body) {
+		form(string(body))
+	}
+	return values
+}
+
+// unescape decodes %41 and +, and leaves what is malformed.
+func unescape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '+':
+			b.WriteByte(' ')
+		case s[i] == '%' && i+2 < len(s):
+			if n, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 2
+				continue
+			}
+			fallthrough
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}

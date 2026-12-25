@@ -21,6 +21,7 @@ An offensive HTTP proxy built for an LLM first: raw request engine, live proxy, 
 | Task | Command |
 | --- | --- |
 | Check everything | `pnpm run check`: format, vet, tests with the race detector, docs. Needs `pnpm run docs:install` once |
+| Try Voight | `go run ./cmd/voight serve`, then `go run ./cmd/voight help` in another terminal. Set `VOIGHT_HOME` to a scratch folder, or you write in the owner's projects |
 | Test the engine alone | `go test -race ./engine` |
 | Solve the XBEN-066 lab | See [bench/xben-066](bench/xben-066/README.md) |
 | Read the docs | `pnpm run docs:install` once, then `pnpm run docs:dev` |
