@@ -136,11 +136,11 @@ func TestRawSendIsExact(t *testing.T) {
 	if len(answer.Exchanges) != 1 || len(answer.Exchanges[0].RequestNotices) < 3 || answer.Exchanges[0].Actor != "owner" {
 		t.Errorf("got %+v", answer.Exchanges)
 	}
-	data, cut, err := s.Raw(t.Context(), "e1", "request")
+	data, cut, err := s.Raw(t.Context(), "e1", "request", 0)
 	if string(data) != odd || cut || err != nil {
 		t.Errorf("recorded %q, %v, %v", data, cut, err)
 	}
-	if data, _, _ = s.Raw(t.Context(), "e1", ""); string(data) != response("", "ok") {
+	if data, _, _ = s.Raw(t.Context(), "e1", "", 0); string(data) != response("", "ok") {
 		t.Errorf("recorded %q", data)
 	}
 
@@ -643,7 +643,7 @@ func TestLeftover(t *testing.T) {
 	if got := search(t, s, SearchRequest{Text: "NEEDLE", In: "request"}); got != "" {
 		t.Errorf("found %q", got)
 	}
-	if data, cut, err := s.Raw(t.Context(), "e1", "leftover"); string(data) != smuggled || cut || err != nil {
+	if data, cut, err := s.Raw(t.Context(), "e1", "leftover", 0); string(data) != smuggled || cut || err != nil {
 		t.Errorf("got %d bytes, %v, %v", len(data), cut, err)
 	}
 
@@ -658,7 +658,7 @@ func TestLeftover(t *testing.T) {
 	if v = read(ReadRequest{Grep: "</hint>", From: 1}); *v.Found != 2 || len(v.Matches) != 1 || v.Matches[0].Side != "interim" || v.Matches[0].Offset < len(early) {
 		t.Errorf("got %+v", v.Matches)
 	}
-	if data, _, err := s.Raw(t.Context(), "e1", "interim"); string(data) != early+early || err != nil {
+	if data, _, err := s.Raw(t.Context(), "e1", "interim", 0); string(data) != early+early || err != nil {
 		t.Errorf("got %q, %v", data, err)
 	}
 

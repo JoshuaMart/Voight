@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/JoshuaMart/voight/internal/api"
 	"github.com/JoshuaMart/voight/internal/daemon"
+	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 )
 
@@ -41,7 +43,9 @@ const usage = `Voight sends exact bytes, and remembers everything.
   voight search [TEXT]            find exchanges, the last ones first
   voight read ID                  read a part of an exchange (e412) or a sequence (s7)
   voight note ID [TEXT]           comment or tag an exchange
-  voight configure                show or change the scope and the rate
+  voight configure                show or change the scope, the rate, and the rules of the proxy
+  voight proxy                    show what goes on in the live proxy
+  voight proxy certificate [FILE] show the certificate that a browser has to trust, and how
   voight projects                 list, create, open or export projects, in HAR too
   voight rebuild                  compute again what the history derives from the bytes
 
@@ -55,6 +59,27 @@ voight projects open NAME      open a project, and close the current one
 voight projects export FILE    copy the open project to a new file
 voight projects export FILE --har [TEXT]
                                write exchanges to a new HAR file
+
+`
+
+const proxyUsage = `voight proxy                       show what goes on in the live proxy
+voight proxy certificate           show the certificate of Voight, and how to use it
+voight proxy certificate FILE      write the certificate to a new file
+
+`
+
+const configureUsage = `voight configure                   show the settings, and change those given
+
+A rule of the proxy changes one thing in what goes through it. In JSON:
+  "on"      "request" or "response"
+  "part"    "line" for the start line, "header", or "body"
+  "action"  "replace", "add" or "remove"
+  "name"    the header concerned
+  "find"    the text to replace or remove; for a header, all of it without it
+  "regexp"  true when "find" is a regular expression, with $1 in "with"
+  "with"    the text to put or add
+  "if"      {"host", "method", "path", "status", "type"}: all those given must match
+Example: --add-rule '{"on":"request","part":"header","action":"add","name":"X-Role","with":"admin","if":{"host":"lab.test"}}'
 
 `
 
@@ -81,7 +106,7 @@ func usageError(format string, args ...any) error { return errUsage{fmt.Errorf(f
 func (c *cli) run(ctx context.Context, args []string) int {
 	commands := map[string]func(context.Context, *flag.FlagSet, []string) error{
 		"serve": c.serve, "send": c.send, "sequence": c.sequence, "search": c.search, "read": c.read,
-		"note": c.note, "configure": c.configure, "projects": c.projects, "rebuild": c.rebuild,
+		"note": c.note, "configure": c.configure, "proxy": c.proxy, "projects": c.projects, "rebuild": c.rebuild,
 	}
 	if len(args) == 0 || slices.Contains([]string{"help", "-h", "-help", "--help"}, args[0]) {
 		fmt.Fprint(c.stdout, usage)
@@ -107,7 +132,7 @@ func (c *cli) run(ctx context.Context, args []string) int {
 		return 2
 	case errors.As(err, &answer):
 		c.stderr.Write(answer.Answer)
-	case ctx.Err() != nil:
+	case ctx.Err() != nil && args[0] != "serve": // which may tell what it loses
 		fmt.Fprintln(c.stderr, "interrupted: what was sent is in the history")
 	default:
 		fmt.Fprintf(c.stderr, "%s\n", err)
@@ -195,6 +220,7 @@ func settings(allowed, excluded *list, rate float64) service.ConfigureRequest {
 func (c *cli) serve(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	project := flags.String("project", "", "`name` of the project, created if needed; the last one by default")
 	address := flags.String("listen", daemon.DefaultAddress, "`address` of the API, on this machine")
+	through := flags.String("proxy", daemon.DefaultProxy, "`address` of the live proxy, or off")
 	allowed, excluded, rate := hosts(flags)
 	if _, err := parse(flags, args, 0, 0); err != nil {
 		return err
@@ -204,21 +230,26 @@ func (c *cli) serve(ctx context.Context, flags *flag.FlagSet, args []string) err
 		return err
 	}
 	return daemon.Run(ctx, daemon.Options{
-		Home: home, Address: *address, Project: *project, Settings: settings(allowed, excluded, *rate), Log: c.stderr,
+		Home: home, Address: *address, Proxy: *through, Project: *project, Settings: settings(allowed, excluded, *rate), Log: c.stderr,
 	})
+}
+
+func (c *cli) client() (*api.Client, error) {
+	home, err := daemon.DefaultHome()
+	if err != nil {
+		return nil, err
+	}
+	address, token, err := home.Find()
+	return &api.Client{Address: address, Token: token}, err
 }
 
 // call makes a call to the daemon and prints the answer.
 func (c *cli) call(ctx context.Context, name string, request any, asJSON bool) error {
-	home, err := daemon.DefaultHome()
+	client, err := c.client()
 	if err != nil {
 		return err
 	}
-	address, token, err := home.Find()
-	if err != nil {
-		return err
-	}
-	client := &api.Client{Address: address, Token: token, JSON: asJSON}
+	client.JSON = asJSON
 	answer, err := client.Call(ctx, name, request)
 	if _, e := c.stdout.Write(answer); e != nil {
 		return e
@@ -367,22 +398,43 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	response := flags.Bool("response", false, "the response only")
 	interim := flags.Bool("interim", false, "the interim responses only, 100 to 199, as one text")
 	leftover := flags.Bool("leftover", false, "only what came after the last response asked for")
+	browser := flags.Bool("browser", false, "with --request or --response, what the browser sent or received when a rule changed it")
+	messages := flags.Bool("messages", false, "the messages of a WebSocket; with a number after the ID, that one")
 	head := flags.Bool("head", false, "the head only")
 	body := flags.Bool("body", false, "the body only, without its chunks and compression; that of the response by default")
-	flags.IntVar(&r.From, "from", 0, "first `byte` to show of the head, the body, the interim responses, the leftover, or the JSON value; first place with --grep")
+	flags.IntVar(&r.From, "from", 0, "first `byte` to show of the head, the body, the interim responses, the leftover, or the JSON value; first place with --grep, first message with --messages")
 	flags.IntVar(&r.Length, "length", 0, "`number` of bytes to show")
 	flags.StringVar(&r.Grep, "grep", "", "show the places where this `text` is, whatever its case")
 	flags.StringVar(&r.JSON, "json-path", "", "show the value at this `path` of a JSON body, such as user.roles[0]")
-	raw := flags.Bool("raw", false, "write the exact bytes of the response, or of the request, the interim responses or the leftover with their option")
+	raw := flags.Bool("raw", false, "write the exact bytes of the response, or of the request, the interim responses, the leftover, or one message with their option")
 	asJSON := jsonFlag(flags)
-	others, err := parse(flags, args, 1, 1)
+	others, err := parse(flags, args, 1, 2)
 	if err != nil {
 		return err
 	}
 	r.ID = others[0]
+	if len(others) == 2 {
+		if r.Message, err = strconv.Atoi(others[1]); err != nil || r.Message < 1 || !*messages {
+			return usageError("unexpected argument %q: only the number of a message goes after the ID, with --messages", others[1])
+		}
+	}
+	alone := 0
+	for _, given := range []bool{*interim, *leftover, *messages} {
+		if given {
+			alone++
+		}
+	}
 	switch {
-	case *interim && *leftover, (*interim || *leftover) && (*request || *response || *head || *body):
-		return usageError("--interim and --leftover each go alone")
+	case alone > 1, alone == 1 && (*request || *response || *head || *body || *browser):
+		return usageError("--interim, --leftover and --messages each go alone")
+	case *browser && (*request == *response || *head || *body):
+		return usageError("--browser goes with --request or --response, and no other view")
+	case *browser && *request:
+		r.Side = "browser-request"
+	case *browser:
+		r.Side = "browser-response"
+	case *messages:
+		r.Side = "messages"
 	case *interim:
 		r.Side = "interim"
 	case *leftover:
@@ -403,10 +455,13 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	if !*raw {
 		return c.call(ctx, "read", r, *asJSON)
 	}
-	if r != (service.ReadRequest{ID: r.ID, Side: r.Side}) || *asJSON {
-		return usageError("--raw gives all the bytes: it only goes with --request, --response, --interim or --leftover")
+	if r != (service.ReadRequest{ID: r.ID, Side: r.Side, Message: r.Message}) || *asJSON {
+		return usageError("--raw gives all the bytes: it only goes with the options that name a side")
 	}
-	return c.call(ctx, "raw", api.RawRequest{ID: r.ID, Side: r.Side}, false)
+	if *messages && r.Message == 0 {
+		return usageError("--raw gives one message: add its number after the ID")
+	}
+	return c.call(ctx, "raw", api.RawRequest{ID: r.ID, Side: r.Side, Message: r.Message}, false)
 }
 
 func (c *cli) note(ctx context.Context, flags *flag.FlagSet, args []string) error {
@@ -427,15 +482,81 @@ func (c *cli) note(ctx context.Context, flags *flag.FlagSet, args []string) erro
 
 func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	allowed, excluded, rate := hosts(flags)
+	never := &list{commas: true}
+	flags.Var(never, "never-decrypt", "`hosts` that the proxy lets through unread; empty for none")
+	added, removed := &list{}, &list{commas: true}
+	flags.Var(added, "add-rule", "`rule` of the proxy in JSON, or @file; may be repeated. See voight configure --help")
+	flags.Var(removed, "remove-rule", "`rules` to remove, such as r1")
 	history := flags.Bool("history", false, "show the last changes, and who made them")
 	before := flags.Int64("before", 0, "with --history, only the changes older than this `one`, to read on")
 	asJSON := jsonFlag(flags)
+	flags.Usage = func() {
+		fmt.Fprint(flags.Output(), configureUsage)
+		flags.PrintDefaults()
+	}
 	if _, err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}
 	r := settings(allowed, excluded, *rate)
 	r.History, r.Before = *history, *before
+	r.NeverDecrypt, r.RemoveRules = never.optional(), removed.values
+	for _, text := range added.values {
+		content := []byte(text)
+		if name, isFile := strings.CutPrefix(text, "@"); isFile {
+			var err error
+			if content, err = c.content(name); err != nil {
+				return err
+			}
+		}
+		var rule proxy.Rule
+		if err := json.Unmarshal(content, &rule, json.RejectUnknownMembers(true)); err != nil {
+			return usageError("the rule is not valid: %s", strings.TrimPrefix(err.Error(), "json: "))
+		}
+		r.AddRules = append(r.AddRules, rule)
+	}
 	return c.call(ctx, "configure", r, *asJSON)
+}
+
+func (c *cli) proxy(ctx context.Context, flags *flag.FlagSet, args []string) error {
+	asJSON := jsonFlag(flags)
+	flags.Usage = func() {
+		fmt.Fprint(flags.Output(), proxyUsage)
+		flags.PrintDefaults()
+	}
+	others, err := parse(flags, args, 0, 2)
+	switch {
+	case err != nil:
+		return err
+	case len(others) == 0:
+		return c.call(ctx, "proxy", struct{}{}, *asJSON)
+	case others[0] != "certificate":
+		return usageError("unknown action %q: see voight proxy --help", others[0])
+	case len(others) == 1:
+		return c.call(ctx, "proxy/certificate", struct{}{}, *asJSON)
+	}
+	client, err := c.client()
+	if err != nil {
+		return err
+	}
+	client.JSON = true
+	answer, err := client.Call(ctx, "proxy/certificate", struct{}{})
+	if err != nil {
+		return err
+	}
+	var certificate service.Certificate
+	if err := json.Unmarshal(answer, &certificate); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(others[1], os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(certificate.PEM)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "%s written to %s, without its private key\n", certificate.Name, others[1])
+	return nil
 }
 
 func (c *cli) projects(ctx context.Context, flags *flag.FlagSet, args []string) error {

@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/scope"
@@ -32,7 +34,8 @@ type SearchRequest struct {
 	Sequence string `json:"sequence,omitzero"`
 	// Text is looked for in the heads and the decoded bodies, ignoring the case of
 	// ASCII letters unless Exact is set. In keeps it to the "request" or the
-	// "response", interim ones and leftover included.
+	// "response", interim ones and leftover included. So are the messages of a
+	// WebSocket each way, and what the browser had when a rule changed it.
 	Text  string `json:"text,omitzero"`
 	Exact bool   `json:"exact,omitzero"`
 	In    string `json:"in,omitzero"`
@@ -56,6 +59,9 @@ type SearchResult struct {
 	// Unwritten are the sequences that are over and whose exchanges are not here,
 	// since they cannot be written yet.
 	Unwritten []string `json:"unwritten,omitempty"`
+	// Recording says what is missing from the browser's traffic, over the time
+	// that these exchanges cover.
+	Recording Recording `json:"recording,omitzero"`
 }
 
 func (r *SearchRequest) filter() (store.Filter, error) {
@@ -155,6 +161,19 @@ func (s *Service) Search(ctx context.Context, r SearchRequest) (*SearchResult, e
 		}
 		result.Exchanges = append(result.Exchanges, newExchange(e))
 	}
+	var from time.Time
+	if result.Before != "" {
+		from = found[limit-1].At
+	}
+	to := time.Now()
+	if filter.Before != 0 {
+		if e, err := p.store.Exchange(ctx, filter.Before); err == nil {
+			to = e.At
+		}
+	}
+	if result.Recording, err = p.recording(ctx, from, to); err != nil {
+		return nil, p.failure(ctx, err)
+	}
 	return result, nil
 }
 
@@ -244,6 +263,25 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 			if t.contains(req.head()) || t.contains(content) {
 				return true, nil
 			}
+		}
+	}
+	if len(e.Rules) > 0 {
+		sent, received, err := t.project.store.BrowserSide(ctx, e.ID)
+		if err != nil {
+			return false, err
+		}
+		if sent != nil && t.in != sideResponse && t.contains(sent.Bytes) || received != nil && t.in != sideRequest && t.contains(received.Bytes) {
+			return true, nil
+		}
+	}
+	if e.Status == http.StatusSwitchingProtocols {
+		found := false
+		err := t.project.store.Messages(ctx, e.ID, 1, func(m store.Message) bool {
+			found = (t.in == "" || m.Outgoing == (t.in == sideRequest)) && t.contains(m.Data)
+			return !found && ctx.Err() == nil
+		})
+		if found || err != nil {
+			return found, err
 		}
 	}
 	if t.in == sideRequest {

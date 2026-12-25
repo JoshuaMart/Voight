@@ -37,7 +37,9 @@ type harFile struct {
 					Text, Encoding    string
 				}
 			}
-			Comment string
+			Comment  string
+			Type     string         `json:"_resourceType"`
+			Messages []harWebSocket `json:"_webSocketMessages"`
 		}
 	}
 }

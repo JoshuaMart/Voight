@@ -303,7 +303,7 @@ func (s *Service) run(ctx context.Context, actor string, sequence engine.Sequenc
 		return nil, &Error{Kind: KindInternal, Message: "nothing was sent, the record cannot be written: " + err.Error()}
 	}
 	sequence.Observer = recording
-	result, runErr := engine.Run(ctx, s.dial, sequence)
+	result, runErr := engine.Run(ctx, s.Dial, sequence)
 	if err := recording.Finish(result, runErr); err != nil {
 		what := "ran"
 		if result == nil {

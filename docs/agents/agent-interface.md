@@ -21,7 +21,9 @@ Ten is a budget: every description is in the model's context at each turn. A new
 
 The official SDK is `github.com/modelcontextprotocol/go-sdk`. The CLI mirrors the tools with the same names and prints the same text, with `--json` for scripts. Both take it from `internal/text`.
 
-`read` also takes a sequence (`s7`) and gives its steps. Two more parts of an exchange are read as bytes: its interim responses, and the leftover that came after it, which a search covers too. The answer to a send is read back from the store, so it is what a later `read` gives.
+`read` also takes a sequence (`s7`) and gives its steps. Other parts of an exchange are read as bytes: its interim responses, the leftover that came after it, and what the browser had when a rule changed a message. A WebSocket gives its messages, numbered. A search covers them all. The answer to a send is read back from the store, so it is what a later `read` gives.
+
+`voight proxy` has no tool: it is the state of the proxy, and the certificate that the owner installs.
 
 ## Answers
 

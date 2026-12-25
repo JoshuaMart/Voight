@@ -55,8 +55,10 @@ type Exchange struct {
 	Path     string    `json:"path"`
 	Status   int       `json:"status,omitzero"`
 	Type     string    `json:"type,omitzero"`
-	// Outcome is "complete" for a whole response, else how it ended.
+	// Outcome is "complete" for a whole response, else how it ended. Open is true
+	// while nothing ended it.
 	Outcome string `json:"outcome,omitzero"`
+	Open    bool   `json:"open,omitzero"`
 	// Assumed is true when nothing proves that the response answers the request.
 	Assumed bool `json:"assumed,omitzero"`
 	// NotSent is why nothing left.
@@ -66,6 +68,8 @@ type Exchange struct {
 	// WaitMS is from the last byte sent to the first received.
 	WaitMS *float64 `json:"wait_ms,omitzero"`
 	Tags   []string `json:"tags,omitempty"`
+	// Rules is what those of the proxy did, one sentence each.
+	Rules []string `json:"rules,omitempty"`
 }
 
 func newExchange(e store.Exchange) Exchange {
@@ -73,6 +77,7 @@ func newExchange(e store.Exchange) Exchange {
 		ID: exchangeID(e.ID), Actor: e.Actor, At: e.At, Scheme: e.Scheme, Host: e.Host, Port: e.Port,
 		Method: e.Method, Path: e.Path, Status: e.Status, Type: e.Type, Outcome: e.Outcome, Assumed: e.Assumed, NotSent: e.Unsent,
 		RequestSize: e.RequestSize, ResponseSize: e.ResponseSize, Tags: e.Tags,
+		Open: e.Outcome == "" && e.Unsent == "", Rules: e.Rules,
 	}
 	if e.Sequence != 0 {
 		v.Sequence = sequenceID(e.Sequence)

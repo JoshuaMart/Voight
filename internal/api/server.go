@@ -42,6 +42,8 @@ func New(s *service.Service, port int, actors Actors) http.Handler {
 	routes.Handle("POST /api/raw", raw(s))
 	routes.Handle("POST /api/note", handle(s.Note, func(e *service.Exchange) string { return text.Exchange(e) + "\n" }))
 	routes.Handle("POST /api/configure", handle(s.Configure, text.Configuration))
+	routes.Handle("POST /api/proxy", handle(reading(func(ctx context.Context, _ struct{}) (*service.ProxyStatus, error) { return s.ProxyStatus(ctx) }), text.ProxyStatus))
+	routes.Handle("POST /api/proxy/certificate", handle(reading(s.Certificate), text.Certificate))
 	routes.Handle("POST /api/projects", handle(func(context.Context, string, struct{}) ([]service.Project, error) { return s.Projects() }, text.Projects))
 	routes.Handle("POST /api/projects/open", handle(open(s), text.Project))
 	routes.Handle("POST /api/projects/export", handle(export(s), func(e exported) string { return "exported to " + e.Path + "\n" }))
@@ -154,6 +156,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 type RawRequest struct {
 	ID   string `json:"id"`
 	Side string `json:"side,omitzero"` // as in a read, the response by default
+	// Message is the number of a WebSocket message, with that side.
+	Message int `json:"message,omitzero"`
 }
 
 func raw(s *service.Service) http.Handler {
@@ -162,7 +166,7 @@ func raw(s *service.Service) http.Handler {
 		if !decode(w, r, &request) {
 			return
 		}
-		data, cut, err := s.Raw(r.Context(), request.ID, request.Side)
+		data, cut, err := s.Raw(r.Context(), request.ID, request.Side, request.Message)
 		if err != nil {
 			writeError(w, r, err)
 			return

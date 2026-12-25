@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/JoshuaMart/voight/internal/proxy"
 )
 
 // A Home is the folder where Voight keeps its projects, its token, and where it
@@ -49,6 +51,32 @@ func (h Home) token() (string, error) {
 	}
 	token := rand.Text()
 	return token, writeFile(path, []byte(token+"\n"))
+}
+
+// authority returns the certificate authority of the proxy, made the first time.
+// The file has its private key.
+func (h Home) authority() (*proxy.Authority, error) {
+	path := h.path("authority.pem")
+	content, err := os.ReadFile(path)
+	if err == nil {
+		a, err := proxy.ParseAuthority(content)
+		if err != nil {
+			// Another one is not made: the browsers trust the one that was there.
+			return nil, fmt.Errorf("%s: %w: restore the file, or remove it to get a new authority", path, err)
+		}
+		return a, os.Chmod(path, 0o600)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	a, err := proxy.NewAuthority()
+	if err != nil {
+		return nil, err
+	}
+	if content, err = a.PEM(); err != nil {
+		return nil, err
+	}
+	return a, writeFile(path, content)
 }
 
 // writeFile writes a private file at once: a reader sees the old one or the new.

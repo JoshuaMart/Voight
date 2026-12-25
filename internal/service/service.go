@@ -17,9 +17,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/scope"
 	"github.com/JoshuaMart/voight/internal/store"
 )
@@ -34,6 +36,10 @@ type Options struct {
 	// Own are the addresses that Voight listens on. Nothing is sent to them: a
 	// target could reach the API through Voight otherwise.
 	Own []netip.AddrPort
+	// Proxy is where the live proxy listens, empty without one, and Authority signs
+	// the certificates that it shows.
+	Proxy     string
+	Authority *proxy.Authority
 }
 
 // A Service runs the operations on the open project, one at a time.
@@ -58,6 +64,10 @@ type project struct {
 
 	mu       sync.RWMutex
 	settings Settings
+	compiled *proxy.Ruleset // the rules of the settings
+	lastRule int            // the number of the last one made
+
+	traffic traffic
 }
 
 // New prepares a service. [Service.Open] opens its first project.
@@ -316,22 +326,49 @@ func (s *Service) Rebuild(ctx context.Context) (int, error) {
 
 var errOwnAddress = errors.New("this is Voight itself, which sends nothing to its own address")
 
-// dial opens the connections of the engine. It ignores the proxy variables of
-// the environment, which may name Voight.
-func (s *Service) dial(ctx context.Context, network, address string) (net.Conn, error) {
+// Dial opens the connections of the engine and of the proxy. It ignores the proxy
+// variables of the environment, which may name Voight.
+func (s *Service) Dial(ctx context.Context, network, address string) (net.Conn, error) {
+	var own atomic.Bool // one of the addresses of the name is ours
 	dialer := net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
 		// The address is the one resolved, whatever name was asked for.
 		to, err := netip.ParseAddrPort(address)
 		if err != nil {
 			return err
 		}
-		for _, own := range s.options.Own {
-			same := to.Addr().Unmap() == own.Addr().Unmap() || to.Addr().IsUnspecified()
-			if same && to.Port() == own.Port() {
+		for _, listener := range s.options.Own {
+			if to.Port() == listener.Port() && isSame(to.Addr().Unmap(), listener.Addr().Unmap()) {
+				own.Store(true)
 				return errOwnAddress
 			}
 		}
 		return nil
 	}}
-	return dialer.DialContext(ctx, network, address)
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err != nil && own.Load() {
+		return nil, errOwnAddress // it matters more than the failure of the others
+	}
+	return conn, err
+}
+
+// isSame reports whether a connection to an address reaches a listener on own.
+func isSame(to, own netip.Addr) bool {
+	if to == own || to.IsUnspecified() {
+		return true
+	}
+	if !own.IsUnspecified() {
+		return false
+	}
+	// It listens on every address of this machine.
+	if to.IsLoopback() {
+		return true
+	}
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		return true // nothing says that this one is not ours
+	}
+	return slices.ContainsFunc(addresses, func(a net.Addr) bool {
+		prefix, err := netip.ParsePrefix(a.String())
+		return err == nil && prefix.Addr().Unmap() == to.WithZone("")
+	})
 }

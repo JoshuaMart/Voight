@@ -26,21 +26,22 @@ L'agent et toi utilisez donc les mêmes opérations : ce qu'il fait, tu le vois 
 
 ## Lancer Voight
 
-`voight serve` démarre le démon, qui tourne jusqu'à Ctrl-C. Les autres commandes lui parlent : `send`, `sequence`, `search`, `read`, `note`, `configure`, `projects`. `voight help` les résume, et `--json` donne une réponse pour un script.
+`voight serve` démarre le démon et le proxy, jusqu'à Ctrl-C. Les autres commandes lui parlent : `send`, `sequence`, `search`, `read`, `note`, `configure`, `proxy`, `projects`. `voight help` les résume, et `--json` donne une réponse pour un script.
 
 | Fichier de `~/.voight` | Contenu |
 | --- | --- |
 | `projects/` | Un fichier par projet |
 | `token` | Ton jeton. Il donne tous les droits : ne le partage pas |
+| `authority.pem` | L'autorité du proxy, avec sa clé privée. Qui l'a peut lire le HTTPS du navigateur qui l'accepte |
 
 Tout ce dossier est lisible par toi seul. La variable `VOIGHT_HOME` en choisit un autre.
 
 | Situation | Ce que fait Voight |
 | --- | --- |
 | Deuxième lancement | Refuse, et dit où tourne le premier |
-| Arrêt demandé | Coupe les séquences en cours, enregistre ce qu'elles ont fait, puis ferme le projet |
-| Disque plein | N'envoie plus rien, et garde en mémoire les résultats qui attendent de la place |
-| Arrêt brutal | Au lancement suivant, complète les séquences coupées avec tout ce qui avait été vu |
+| Arrêt demandé | Coupe les séquences et les connexions du navigateur, enregistre ce qu'elles ont fait, puis ferme le projet |
+| Disque plein | N'envoie plus rien, et garde en mémoire les résultats qui attendent de la place. Le navigateur, lui, continue |
+| Arrêt brutal | Au lancement suivant, complète les séquences et les échanges coupés avec tout ce qui avait été vu |
 
 ## Vocabulaire
 

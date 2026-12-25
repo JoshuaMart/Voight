@@ -9,12 +9,15 @@ package text
 import (
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
+	"github.com/JoshuaMart/voight/internal/store"
 )
 
 // A writer builds one answer.
@@ -131,6 +134,8 @@ func Exchange(e *service.Exchange) string {
 	}
 	switch {
 	case e.NotSent != "" || e.Outcome == "complete":
+	case e.Open:
+		parts = append(parts, "still open")
 	case e.Outcome == "unread":
 		parts = append(parts, "not read to its end")
 	default:
@@ -141,6 +146,9 @@ func Exchange(e *service.Exchange) string {
 	}
 	if e.Actor != "owner" {
 		parts = append(parts, "by "+e.Actor)
+	}
+	if len(e.Rules) > 0 {
+		parts = append(parts, "rules applied")
 	}
 	if len(e.Tags) > 0 {
 		parts = append(parts, "["+strings.Join(e.Tags, ", ")+"]")
@@ -322,7 +330,21 @@ func Search(r *service.SearchResult) string {
 	if len(r.Unwritten) > 0 {
 		w.line("not here: the exchanges of %s, which cannot be written yet", strings.Join(r.Unwritten, ", "))
 	}
+	w.recording(&r.Recording)
 	return w.String()
+}
+
+// recording writes what is missing from the traffic of the browser.
+func (w *writer) recording(r *service.Recording) {
+	if r.Failing != "" {
+		w.line("RECORDING STOPPED since %s: %s. The browser goes on, and %s wait in memory", r.Since.Format(time.RFC3339), r.Failing, size(int64(r.Waiting)))
+	}
+	if r.Missed > 0 {
+		w.line("not here: %d exchanges of the browser, lost so far", r.Missed)
+	}
+	for _, g := range r.Gaps {
+		w.line("not here: %d exchanges of the browser, from %s to %s: %s", g.Exchanges, g.From.Format(time.RFC3339), g.To.Format(time.RFC3339), g.Reason)
+	}
 }
 
 // Reading writes the part of an exchange that was asked for.
@@ -336,26 +358,43 @@ func Reading(r *service.Reading) string {
 	if r.Exchange.Sequence != "" && r.Times != nil {
 		w.line("made by %s, sequence %s, %s", r.Exchange.Actor, r.Exchange.Sequence, r.Exchange.At.Format(time.RFC3339))
 	}
+	if r.Connection != nil {
+		w.line("made by %s, %s, connected to %s%s", r.Exchange.Actor, r.Exchange.At.Format(time.RFC3339), r.Connection.Remote, secured(r.Connection.TLS))
+	}
+	if r.Times != nil {
+		for _, rule := range r.Exchange.Rules {
+			w.line("rule %s", inline(rule))
+		}
+	}
 	for _, n := range r.Notes {
 		w.line("note by %s, %s: %s", n.Actor, n.At.Format(time.RFC3339), inlineNote(n.Text))
 	}
+	w.browser("what the browser sent", r.BrowserRequest, "read "+id+" --browser --request")
 	w.message("request", r.Request, "read "+id+" --request")
 	if r.Interim != nil {
 		w.notices("interim responses", r.Interim.Notices)
 		w.excerpt(fmt.Sprintf("heads of %d interim responses", r.Interim.Count), r.Interim.Heads, "read "+id+" --interim")
 	}
 	w.message("response", r.Response, "read "+id+" --response")
+	w.browser("what the browser received", r.BrowserResponse, "read "+id+" --browser --response")
 	if r.Leftover != nil {
 		w.excerpt(leftover, r.Leftover, "read "+id+" --leftover")
 	}
+	if r.Messages != nil {
+		w.messages(r.Messages, r.Asked.Message > 0, "read "+id+" --messages")
+	}
 	again := "read " + id
 	if r.Asked.Side != "" {
-		again += " --" + r.Asked.Side
+		again += " --" + strings.ReplaceAll(r.Asked.Side, "browser-", "browser --")
 	}
 	if r.Found != nil {
 		w.line("found %d times", *r.Found)
 		for _, m := range r.Matches {
-			w.line("%s at offset %d:", strings.TrimSpace(m.Side+" "+m.View), m.Offset)
+			where := strings.TrimSpace(m.Side + " " + m.View)
+			if m.Message > 0 {
+				where = fmt.Sprintf("message %d", m.Message)
+			}
+			w.line("%s at offset %d:", where, m.Offset)
 			if around, err := m.Around.Data(); err == nil {
 				w.data(around)
 			}
@@ -370,10 +409,55 @@ func Reading(r *service.Reading) string {
 	return w.String()
 }
 
+// secured describes TLS on the side of the target.
+func secured(t *store.TLS) string {
+	if t == nil {
+		return ""
+	}
+	line := ", " + t.Version
+	if t.Protocol != "" {
+		line += ", " + inline(t.Protocol)
+	}
+	if t.Valid != nil && !*t.Valid {
+		line += ", certificate not valid: " + inline(t.Problem)
+	}
+	return line
+}
+
+func (w *writer) browser(what string, f *service.BrowserForm, more string) {
+	if f == nil {
+		return
+	}
+	if f.BodyUnchanged {
+		what += " (its body is the same)"
+	}
+	w.excerpt(what, f.Excerpt, more)
+}
+
+// messages writes those of a WebSocket. alone is true for one asked for by its
+// number.
+func (w *writer) messages(all *service.Messages, alone bool, more string) {
+	if !alone {
+		w.line("%d WebSocket messages", all.Count)
+	}
+	last := 0
+	for _, m := range all.Shown {
+		way := "from the target"
+		if m.Outgoing {
+			way = "to the target"
+		}
+		last = m.Number
+		w.excerpt(fmt.Sprintf("message %d %s, %s, %s", m.Number, way, m.Kind, m.At.Format("15:04:05.000")), m.Content, fmt.Sprintf("%s %d", more, m.Number))
+	}
+	if left := all.Count - last; !alone && left > 0 && last > 0 {
+		w.line("cut: %d messages left, read on with: %s --from %d", left, more, last+1)
+	}
+}
+
 // argument writes a value for a command line.
 func argument(s string) string {
 	safe := func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-/:@", r)
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-/:@,", r)
 	}
 	if s != "" && s[0] != '-' && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) < 0 {
 		return s
@@ -416,6 +500,9 @@ func Configuration(c *service.Configuration) string {
 	} else {
 		w.line("rate: %g requests per second for each host", c.Rate)
 	}
+	w.line("never decrypted by the proxy: %s", list(c.NeverDecrypt, "none"))
+	w.rules(c.Rules)
+	w.kept(c.KeptConnections)
 	for _, change := range c.Changes {
 		w.line("%s  %s = %s  by %s", change.At.Format(time.RFC3339), change.Name, change.Value, change.Actor)
 	}
@@ -423,6 +510,130 @@ func Configuration(c *service.Configuration) string {
 		w.line("cut: %d older changes left, read on with: configure --history --before %d", c.ChangesLeft, c.Changes[len(c.Changes)-1].ID)
 	}
 	return w.String()
+}
+
+func (w *writer) rules(all []proxy.Rule) {
+	if len(all) == 0 {
+		w.line("rules of the proxy: none")
+	}
+	for _, r := range all {
+		w.line("rule %s", rule(&r))
+	}
+}
+
+// rule writes a rule in words.
+func rule(r *proxy.Rule) string {
+	part := map[string]string{"line": "the start line", "body": "the body", "header": "the header " + argument(r.Name)}[r.Part]
+	find := argument(r.Find)
+	if r.Regexp {
+		find = "what matches " + find
+	}
+	what := ""
+	switch {
+	case r.Action == "add" && r.Part == "header":
+		what = part + " with " + argument(r.With)
+	case r.Action == "add":
+		what = argument(r.With) + " to " + part
+	case r.Find == "" && r.Action == "remove":
+		what = part
+	case r.Find == "":
+		what = "the value of " + part + " with " + argument(r.With)
+	case r.Action == "remove" && r.Part == "header":
+		what = part + " when it has " + find
+	case r.Action == "remove":
+		what = find + " from " + part
+	default:
+		what = find + " with " + argument(r.With) + " in " + part
+	}
+	line := fmt.Sprintf("%s: on a %s, %s %s", r.ID, r.On, r.Action, what)
+	for _, c := range []struct{ name, value string }{{"host", r.If.Host}, {"method", r.If.Method}, {"path", r.If.Path}, {"status", r.If.Status}, {"type", r.If.Type}} {
+		if c.value != "" {
+			line += fmt.Sprintf(", if %s %s", c.name, argument(c.value))
+		}
+	}
+	return line
+}
+
+func (w *writer) kept(connections int) {
+	if connections > 0 {
+		w.line("%d connections of the browser are older than a change, and keep what was in force: restart the browser for all to follow", connections)
+	}
+}
+
+// problems says what each kind of report means.
+var problems = map[string]string{
+	string(proxy.ReportHidden):      "never decrypted, as you asked",
+	string(proxy.ReportUnreadable):  "went through unread",
+	string(proxy.ReportUnreachable): "could not be reached",
+	string(proxy.ReportRefused):     "the browser refused the connection",
+	string(proxy.ReportRule):        "a rule failed",
+}
+
+// ProxyStatus writes what goes on in the live proxy.
+func ProxyStatus(s *service.ProxyStatus) string {
+	w := newWriter()
+	if s.Address == "" {
+		w.line("the live proxy does not run: start Voight without --proxy off")
+	} else {
+		w.line("the live proxy listens on %s, %d connections of the browser are open", s.Address, s.Connections)
+	}
+	w.recording(&s.Recording)
+	w.kept(s.KeptConnections)
+	w.rules(s.Rules)
+	if len(s.Ignored) > 0 {
+		w.line("out of the scope, neither read nor recorded:")
+	}
+	for _, h := range s.Ignored {
+		line := fmt.Sprintf("  %s  %d connections", inline(h.Host), h.Connections)
+		if h.Excluded {
+			line += "  excluded"
+		}
+		w.line("%s", line)
+	}
+	if i := slices.IndexFunc(s.Ignored, func(h service.IgnoredHost) bool { return !h.Excluded }); i >= 0 {
+		w.line("to add one: configure --allow %s", argument(strings.Join(append(slices.Clone(s.Allowed), s.Ignored[i].Host), ",")))
+	}
+	for _, p := range s.Problems {
+		line := fmt.Sprintf("%s  %s  %d times", inline(p.Host), problems[p.Kind], p.Count)
+		if p.Detail != "" {
+			line += ", the last one: " + inline(p.Detail)
+		}
+		w.line("%s", line)
+	}
+	if s.NotShown > 0 {
+		w.line("cut: %d more hosts or problems", s.NotShown)
+	}
+	return w.String()
+}
+
+// Certificate writes the certificate to install, and how.
+func Certificate(c *service.Certificate) string {
+	w := newWriter()
+	w.WriteString(c.PEM)
+	w.line("")
+	w.line("name: %s", c.Name)
+	w.line("SHA-256: %s", c.Fingerprint)
+	w.line(`
+Whoever has the private key of this authority reads the HTTPS of a browser that trusts it.
+It stays in the folder of Voight. Use a browser profile made for tests, and Voight installs nothing by itself.
+
+Save the certificate:  voight proxy certificate voight.pem
+
+One run of Chrome, with its own profile and nothing to install:
+  chrome --user-data-dir=/tmp/voight-chrome --proxy-server=http://%[1]s \
+    --proxy-bypass-list='<-loopback>' --ignore-certificate-errors-spki-list=%[2]s
+Firefox, in a profile for tests: Settings, Certificates, View Certificates, Authorities, Import, trust it for websites.
+  Then Settings, Network Settings, manual proxy %[1]s, also for HTTPS.
+curl:  curl --cacert voight.pem --proxy http://%[1]s https://lab.test/
+To remove it later, look for its name in the same list.`, proxyAddress(c.Proxy), c.KeyHash)
+	return w.String()
+}
+
+func proxyAddress(address string) string {
+	if address == "" {
+		return "127.0.0.1:8080"
+	}
+	return address
 }
 
 // Projects writes one line per project.

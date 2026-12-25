@@ -3,7 +3,9 @@ package text
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 )
 
@@ -106,5 +108,43 @@ func TestCuts(t *testing.T) {
 				t.Errorf("%q is not in\n%s", want, test.text)
 			}
 		}
+	}
+}
+
+// What is missing from the history is said, and how to see more.
+func TestProxyStatus(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	gone := service.Recording{
+		Failing: "the disk is full", Since: at, Waiting: 2_000_000, Missed: 3,
+		Gaps: []service.Gap{{From: at, To: at.Add(time.Minute), Exchanges: 7, Reason: "why"}},
+	}
+	got := ProxyStatus(&service.ProxyStatus{
+		Address: "127.0.0.1:8080", Connections: 2, KeptConnections: 1, Recording: gone, NotShown: 4,
+		Settings: service.Settings{Allowed: []string{"*.lab.test"}, Rules: []proxy.Rule{
+			{ID: "r1", On: "request", Part: "header", Action: "remove", Name: "Cookie", If: proxy.When{Host: "a.lab.test", Method: "GET"}},
+			{ID: "r2", On: "response", Part: "body", Action: "replace", Find: `a\d`, Regexp: true, With: "b"},
+		}},
+		Ignored:  []service.IgnoredHost{{Host: "bad.test", Connections: 9, Excluded: true}, {Host: "cdn.test", Connections: 5}},
+		Problems: []service.Problem{{Kind: string(proxy.ReportRefused), Host: "app\x1b.test", Count: 2, Detail: "bad certificate"}},
+	})
+	for _, line := range []string{
+		"the live proxy listens on 127.0.0.1:8080, 2 connections of the browser are open",
+		"RECORDING STOPPED since 2026-01-02T03:04:05Z: the disk is full. The browser goes on, and 2.0 MB wait in memory",
+		"not here: 3 exchanges of the browser, lost so far",
+		"not here: 7 exchanges of the browser, from 2026-01-02T03:04:05Z to 2026-01-02T03:05:05Z: why",
+		"1 connections of the browser are older than a change",
+		"rule r1: on a request, remove the header Cookie, if host a.lab.test, if method GET",
+		`rule r2: on a response, replace what matches 'a\d' with b in the body`,
+		"  bad.test  9 connections  excluded", "  cdn.test  5 connections\n",
+		"to add one: configure --allow '*.lab.test,cdn.test'",
+		`app\x1b.test  the browser refused the connection  2 times, the last one: bad certificate`,
+		"cut: 4 more hosts or problems",
+	} {
+		if !strings.Contains(got, line) {
+			t.Errorf("%q is not in\n%s", line, got)
+		}
+	}
+	if got := Search(&service.SearchResult{Recording: gone}); !strings.Contains(got, "RECORDING STOPPED") || !strings.Contains(got, "not here: 7") {
+		t.Errorf("got %s", got)
 	}
 }

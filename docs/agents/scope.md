@@ -18,12 +18,12 @@ Voight is a tool and sends what it is asked. The scope tells which hosts the own
 | Sends out of scope | `service` checks every connection of a sequence before opening the first. A refusal is recorded with its reason |
 | Browser out of scope | Tunnelled, neither decrypted nor recorded. Count the connections per host, so that the interface and the CLI can offer to add it |
 
-A change of scope applies to new connections. It neither cuts an open tunnel nor removes what was recorded.
+A change of scope applies to new connections. It neither cuts an open tunnel nor removes what was recorded. A browser keeps its connections for minutes, so the answer to the change counts those that still follow the former scope. `voight proxy` lists the hosts ignored, with the command that adds one.
 
 ## Dialing
 
 - No proxy from the environment. Voight might be `HTTP_PROXY` itself.
-- Voight's own ports are refused whatever the scope ([Local API](structure.md#local-api)). The dialer checks the address once resolved, since any name may lead there.
+- Voight's own ports are refused whatever the scope, to the browser too ([Local API](structure.md#local-api)). The dialer checks the address once resolved, since any name may lead there.
 - A Unicode name is checked, recorded, and dialed in the same Punycode form.
 - Record the address used: a name may resolve to another one the next time.
 

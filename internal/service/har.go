@@ -3,6 +3,7 @@ package service
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -62,6 +63,8 @@ const (
 	lostInterim     = "the interim responses"
 	lostTrailers    = "the trailers"
 	lostLeftover    = "what came after the last response asked for"
+	lostBrowser     = "what the browser sent or received before a rule changed it"
+	lostRaw         = "the bytes that followed a change of protocol"
 	lostUncertainty = "the doubt on the pairing: nothing proves that the response answers this request"
 )
 
@@ -79,8 +82,17 @@ type (
 		Server     string      `json:"serverIPAddress,omitempty"`
 		Connection string      `json:"connection,omitempty"`
 		Comment    string      `json:"comment"`
+		// The names are those that Chrome gives.
+		Type     string         `json:"_resourceType,omitempty"`
+		Messages []harWebSocket `json:"_webSocketMessages,omitempty"`
 
 		lost []string
+	}
+	harWebSocket struct {
+		Type   string  `json:"type"` // "send" or "receive"
+		Time   float64 `json:"time"` // seconds since 1970
+		Opcode int     `json:"opcode"`
+		Data   string  `json:"data"` // in base64 unless it is a text
 	}
 	harMessage struct {
 		Version     string      `json:"httpVersion"`
@@ -300,6 +312,11 @@ func (p *project) harEntry(ctx context.Context, e store.Exchange) (*harEntry, er
 	if e.Assumed {
 		lose(lostUncertainty)
 	}
+	if sent, received, err := p.store.BrowserSide(ctx, e.ID); err != nil {
+		return nil, err
+	} else if sent != nil || received != nil {
+		lose(lostBrowser)
+	}
 	if e.Connection != 0 {
 		connection, err := p.store.Connection(ctx, e.Connection)
 		if err != nil {
@@ -307,6 +324,29 @@ func (p *project) harEntry(ctx context.Context, e store.Exchange) (*harEntry, er
 		}
 		entry.Connection = fmt.Sprint(connection.ID)
 		entry.Server, _, _ = net.SplitHostPort(connection.Remote)
+		if e.Status == http.StatusSwitchingProtocols && (connection.Unparsed > 0 || leftover != nil) {
+			lose(lostRaw)
+		}
+	}
+	if e.Status == http.StatusSwitchingProtocols {
+		err := p.store.Messages(ctx, e.ID, 1, func(m store.Message) bool {
+			entry.Type = "websocket"
+			message := harWebSocket{Type: "receive", Time: float64(m.At.UnixMicro()) / 1e6, Opcode: m.Opcode}
+			if m.Outgoing {
+				message.Type = "send"
+			}
+			if message.Data = string(m.Data); m.Opcode != 1 || !utf8.Valid(m.Data) {
+				message.Data = base64.StdEncoding.EncodeToString(m.Data)
+			}
+			if m.Size > int64(len(m.Data)) {
+				lose(lostCut)
+			}
+			entry.Messages = append(entry.Messages, message)
+			return ctx.Err() == nil
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	entry.Comment, err = p.harComment(ctx, e, entry.lost)
 	return entry, err
@@ -320,6 +360,7 @@ func (p *project) harComment(ctx context.Context, e store.Exchange, lost []strin
 	} else if e.Outcome != "" && e.Outcome != string(engine.OutcomeComplete) {
 		parts = append(parts, "ended by: "+e.Outcome)
 	}
+	parts = append(parts, e.Rules...)
 	if len(e.Tags) > 0 {
 		parts = append(parts, "tags: "+strings.Join(e.Tags, ", "))
 	}

@@ -60,7 +60,7 @@ func (l *lockedBuffer) String() string {
 func start(t *testing.T, home string, args ...string) *daemonProcess {
 	t.Helper()
 	d := &daemonProcess{t: t, home: home, log: &lockedBuffer{}}
-	d.process = exec.Command(os.Args[0], append([]string{"serve", "--listen", "127.0.0.1:0"}, args...)...)
+	d.process = exec.Command(os.Args[0], append([]string{"serve", "--listen", "127.0.0.1:0", "--proxy", "127.0.0.1:0"}, args...)...)
 	d.process.Env = append(os.Environ(), "VOIGHT_TEST_RUN=1", "VOIGHT_HOME="+home)
 	d.process.Stderr = d.log
 	if err := d.process.Start(); err != nil {
@@ -241,6 +241,19 @@ func TestCommands(t *testing.T) {
 	contains(t, d.log.String(), "project second")
 	if token, _ := os.ReadFile(filepath.Join(d.home, "token")); strings.Contains(d.log.String(), strings.TrimSpace(string(token))) {
 		t.Error("the token is in the log")
+	}
+}
+
+// A daemon that stops says what went wrong, and not that it was interrupted.
+func TestStopTellsWhy(t *testing.T) {
+	d := start(t, t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	t.Setenv("VOIGHT_HOME", d.home)
+	var failure bytes.Buffer
+	c := &cli{stderr: &failure}
+	if code := c.run(ctx, []string{"serve", "--listen", "127.0.0.1:0", "--proxy", "off"}); code != 1 || !strings.Contains(failure.String(), "already runs") {
+		t.Errorf("got %d, %s", code, &failure)
 	}
 }
 

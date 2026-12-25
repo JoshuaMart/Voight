@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"fmt"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
-	"encoding/json/jsontext"
-
+	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/scope"
 	"github.com/JoshuaMart/voight/internal/store"
 )
@@ -19,6 +23,11 @@ type Settings struct {
 	Excluded []string `json:"excluded"`
 	// Rate is the number of requests per second for each host, 0 without limit.
 	Rate float64 `json:"rate"`
+	// NeverDecrypt are the hosts whose tunnels the proxy lets through unread, even
+	// in scope.
+	NeverDecrypt []string `json:"never_decrypt"`
+	// Rules are applied by the proxy, in this order.
+	Rules []proxy.Rule `json:"rules"`
 }
 
 func (s Settings) scope() scope.Scope {
@@ -29,6 +38,10 @@ func (s Settings) scope() scope.Scope {
 const (
 	settingScope = "scope"
 	settingRate  = "rate"
+	settingNever = "never decrypt"
+	// settingRule comes before the identifier of a rule. Each has its own setting,
+	// so that the history of the changes reads well.
+	settingRule = "rule "
 )
 
 func (p *project) loadSettings() error {
@@ -42,7 +55,50 @@ func (p *project) loadSettings() error {
 	}
 	p.settings = Settings{Allowed: hosts.Allowed, Excluded: hosts.Excluded, Rate: rate}
 	p.limiter.SetRate(rate)
-	return nil
+	if err := p.store.Setting(p.ctx, settingNever, &p.settings.NeverDecrypt); err != nil {
+		return err
+	}
+	return p.loadRules()
+}
+
+// loadRules reads the rules in the order of their identifiers. Those removed
+// count too: an identifier is never used again.
+func (p *project) loadRules() error {
+	stored, err := p.store.Settings(p.ctx, settingRule)
+	if err != nil {
+		return err
+	}
+	var rules []proxy.Rule
+	for name, value := range stored {
+		number, err := ruleNumber(strings.TrimPrefix(name, settingRule))
+		if err != nil {
+			return err
+		}
+		p.lastRule = max(p.lastRule, number)
+		var rule *proxy.Rule
+		if err := json.Unmarshal(value, &rule); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if rule != nil {
+			rules = append(rules, *rule)
+		}
+	}
+	slices.SortFunc(rules, func(a, b proxy.Rule) int {
+		first, _ := ruleNumber(a.ID)
+		second, _ := ruleNumber(b.ID)
+		return first - second
+	})
+	p.compiled, p.settings.Rules, err = proxy.Compile(rules)
+	return err
+}
+
+func ruleNumber(id string) (int, error) {
+	digits, found := strings.CutPrefix(id, "r")
+	n, err := strconv.Atoi(digits)
+	if !found || err != nil || n <= 0 {
+		return 0, invalid("%q is not a rule such as r1", id)
+	}
+	return n, nil
 }
 
 func (p *project) currentSettings() Settings {
@@ -57,6 +113,12 @@ type ConfigureRequest struct {
 	Allowed  *[]string `json:"allowed,omitzero"`
 	Excluded *[]string `json:"excluded,omitzero"`
 	Rate     *float64  `json:"rate,omitzero"`
+	// NeverDecrypt replaces the list too.
+	NeverDecrypt *[]string `json:"never_decrypt,omitzero"`
+	// AddRules come after those in force, and get their identifiers. RemoveRules
+	// has the identifiers of rules, such as r1.
+	AddRules    []proxy.Rule `json:"add_rules,omitempty"`
+	RemoveRules []string     `json:"remove_rules,omitempty"`
 	// History asks for the last changes too, and Before for those older than this
 	// one, to read on.
 	History bool  `json:"history,omitzero"`
@@ -67,7 +129,10 @@ type ConfigureRequest struct {
 type Configuration struct {
 	Project string `json:"project"`
 	Settings
-	Changes []Change `json:"changes,omitzero"`
+	// KeptConnections is how many connections of the browser, opened before a
+	// change, are still treated as they were then.
+	KeptConnections int      `json:"kept_connections,omitzero"`
+	Changes         []Change `json:"changes,omitzero"`
 	// ChangesLeft is how many are older than the last one of Changes.
 	ChangesLeft int `json:"changes_left,omitzero"`
 }
@@ -98,7 +163,7 @@ func (s *Service) Configure(ctx context.Context, actor string, r ConfigureReques
 	if err := p.configure(actor, r); err != nil {
 		return nil, err
 	}
-	c := &Configuration{Project: p.name, Settings: p.currentSettings()}
+	c := &Configuration{Project: p.name, Settings: p.currentSettings(), KeptConnections: p.keptConnections()}
 	if r.History {
 		changes, left, err := p.store.Changes(ctx, r.Before, maxChanges)
 		if err != nil {
@@ -139,6 +204,42 @@ func (p *project) configure(actor string, r ConfigureRequest) error {
 	}
 	next.Allowed, next.Excluded = hosts.Allowed, hosts.Excluded
 	changed := map[string]any{}
+	if r.NeverDecrypt != nil {
+		never, err := scope.New(*r.NeverDecrypt, nil)
+		if err != nil {
+			return invalid("%s", err)
+		}
+		if !slices.Equal(never.Allowed, next.NeverDecrypt) {
+			next.NeverDecrypt = never.Allowed
+			changed[settingNever] = never.Allowed
+		}
+	}
+	compiled, lastRule := p.compiled, p.lastRule
+	if len(r.AddRules)+len(r.RemoveRules) > 0 {
+		next.Rules = slices.Clone(next.Rules)
+		for _, id := range r.RemoveRules {
+			at := slices.IndexFunc(next.Rules, func(rule proxy.Rule) bool { return rule.ID == id })
+			if at < 0 {
+				return invalid("no rule is named %q", id)
+			}
+			next.Rules = slices.Delete(next.Rules, at, at+1)
+			changed[settingRule+id] = nil
+		}
+		for _, rule := range r.AddRules {
+			if rule.ID != "" {
+				return invalid("Voight gives its identifier to a rule: leave it out")
+			}
+			lastRule++
+			rule.ID = "r" + strconv.Itoa(lastRule)
+			next.Rules = append(next.Rules, rule)
+		}
+		if compiled, next.Rules, err = proxy.Compile(next.Rules); err != nil {
+			return invalid("%s", err)
+		}
+		for _, rule := range next.Rules[len(next.Rules)-len(r.AddRules):] {
+			changed[settingRule+rule.ID] = rule
+		}
+	}
 	if !slices.Equal(next.Allowed, p.settings.Allowed) || !slices.Equal(next.Excluded, p.settings.Excluded) {
 		changed[settingScope] = hosts
 	}
@@ -153,6 +254,6 @@ func (p *project) configure(actor string, r ConfigureRequest) error {
 	if next.Rate != p.settings.Rate {
 		p.limiter.SetRate(next.Rate)
 	}
-	p.settings = next
+	p.settings, p.compiled, p.lastRule = next, compiled, lastRule
 	return nil
 }

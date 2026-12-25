@@ -16,11 +16,22 @@ import (
 	"time"
 
 	"github.com/JoshuaMart/voight/internal/api"
+	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 )
 
 // DefaultAddress is where the daemon listens.
 const DefaultAddress = "127.0.0.1:8484"
+
+// DefaultProxy is where the live proxy listens, and NoProxy the address that
+// means none.
+const (
+	DefaultProxy = "127.0.0.1:8080"
+	NoProxy      = "off"
+)
+
+// watchEvery is how often the daemon looks whether the browser is recorded.
+const watchEvery = 2 * time.Second
 
 // owner is the actor of the token made at the first start.
 const owner = "owner"
@@ -33,6 +44,7 @@ const stopTimeout = 10 * time.Second
 type Options struct {
 	Home    Home
 	Address string // DefaultAddress when empty
+	Proxy   string // DefaultProxy when empty
 	// Project is created if needed. The last one opened is used when it is empty.
 	Project string
 	// Settings are applied to the project at the start.
@@ -63,7 +75,20 @@ func Run(ctx context.Context, o Options) (err error) {
 	}
 	defer listener.Close()
 
-	s, err := service.New(service.Options{Dir: string(o.Home), Own: []netip.AddrPort{address}})
+	options := service.Options{Dir: string(o.Home), Own: []netip.AddrPort{address}}
+	if options.Authority, err = o.Home.authority(); err != nil {
+		return err
+	}
+	var browsers net.Listener
+	if o.Proxy != NoProxy {
+		if browsers, err = listenProxy(o.Proxy); err != nil {
+			return err
+		}
+		defer browsers.Close()
+		at := browsers.Addr().(*net.TCPAddr).AddrPort()
+		options.Own, options.Proxy = append(options.Own, at), at.String()
+	}
+	s, err := service.New(options)
 	if err != nil {
 		return err
 	}
@@ -85,9 +110,18 @@ func Run(ctx context.Context, o Options) (err error) {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
-	served := make(chan error, 1)
+	served := make(chan error, 2)
 	go func() { served <- server.Serve(listener) }()
 	defer server.Close()
+	if browsers != nil {
+		p := proxy.New(s, options.Authority)
+		go func() { served <- p.Serve(browsers) }()
+		// The project closes first, which records the connections, and why.
+		defer func() {
+			err = errors.Join(err, s.Stop())
+			p.Close(errors.New("Voight is stopping"))
+		}()
+	}
 	if err := o.Home.saveInstance(instance{Address: address.String(), PID: os.Getpid()}); err != nil {
 		return err
 	}
@@ -103,6 +137,15 @@ func Run(ctx context.Context, o Options) (err error) {
 		fmt.Fprintf(o.Log, "warning: %s\n", warning)
 	}
 
+	if browsers != nil {
+		at := browsers.Addr().(*net.TCPAddr)
+		fmt.Fprintf(o.Log, "the live proxy listens on %s: \"voight proxy certificate\" tells how to connect a browser\n", at)
+		if !at.IP.IsLoopback() {
+			fmt.Fprintln(o.Log, "warning: other machines can use the proxy, and their traffic is recorded here")
+		}
+		go watch(ctx, s, o.Log)
+	}
+
 	select {
 	case err := <-served:
 		return err
@@ -113,6 +156,43 @@ func Run(ctx context.Context, o Options) (err error) {
 	ending, cancel := context.WithTimeout(context.Background(), stopTimeout)
 	defer cancel()
 	return errors.Join(stopped, server.Shutdown(ending))
+}
+
+// watch tells when the traffic of the browser is no longer recorded, and when it
+// is again.
+func watch(ctx context.Context, s *service.Service, log io.Writer) {
+	ticker := time.NewTicker(watchEvery)
+	defer ticker.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		r := s.Recording()
+		switch now := r.Failing != ""; {
+		case now && !failing:
+			fmt.Fprintf(log, "RECORDING STOPPED: %s. The browser goes on, and what it does is lost once the memory is full\n", r.Failing)
+			failing = true
+		case !now && failing:
+			fmt.Fprintln(log, "recording again: \"voight proxy\" tells what is missing, if anything")
+			failing = false
+		}
+	}
+}
+
+// listenProxy accepts any address: the owner may test another device. The proxy
+// gives nothing of what Voight knows.
+func listenProxy(address string) (net.Listener, error) {
+	if address == "" {
+		address = DefaultProxy
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("the live proxy: %w: give another address with --proxy, or off", err)
+	}
+	return listener, nil
 }
 
 // listen refuses an address that other machines reach: whoever has the API has
