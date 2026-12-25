@@ -36,6 +36,8 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Memory and time | An answer made of tiny headers, ten thousand messages before a long body: assert what is kept, and a bound far above linear work |
 | Daemon | A second start, a clean stop during a sequence, files private to the user, a file of an older and of a newer format |
 | Scope | Without a list, everything goes and is recorded. With one, a refused sequence opens no connection, and a `Host` header out of scope is still sent |
+| Proxy | What the browser sent reaches the target byte for byte. A piece is in the record when it comes out. Closing, reset, silence, and a cancel leave nothing open, and each route is released once |
+| Proxy killed | `TestKillDuringTraffic`: all that a target received and that a browser read is in the file, whenever the process dies |
 | Masking | Plant a secret, call every tool, search the answers for each of its encodings |
 | Imports | `engine` imports nothing outside the standard library and `golang.org/x/net`, and not `net/http`. Check direct imports: `golang.org/x/net/http2` imports `net/http` itself, for its transport |
 
@@ -47,9 +49,20 @@ go test ./engine -run '^$' -fuzz FuzzParseRequests -fuzztime 30s
 
 The tests of `cmd/voight` run the real program: the test binary acts as `voight` when an environment variable asks for it, so that a process can be killed. Each has its own folder.
 
+Two tests of the proxy need more than the check command gives, and are skipped without their variable:
+
+```bash
+VOIGHT_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" go test ./internal/service -run TestChrome -count=1 -v
+VOIGHT_SOAK=4m go test ./internal/service -run TestSoak -v -timeout 20m
+```
+
+The first plays a local page in a real Chrome with a new profile, with and without the proxy, and compares what the page and the server saw. Nothing is installed, and its connections to other machines are refused. The second checks goroutines, memory, and descriptors.
+
 ## Pitfalls
 
 - `httptest` hides what the engine must prove: `net/http` normalizes on the receiving side too. Use the recording server.
 - To cut a sequence in the middle, wait until the journal has the bytes (`waitRecorded`), not for a duration.
+- macOS may lose the reset of a client that vanishes. The connection then lasts until the probes of TCP, 15 seconds later.
+- Go caches a test that passed, whatever its variables ask for: add `-count=1`.
 - A timing test on a loaded machine lies. Assert an order or a count, not a duration.
 - A golden file of a request needs `-text` in `.gitattributes`, or Git may change its line endings.

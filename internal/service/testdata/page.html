@@ -1,0 +1,100 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Everything a page does</title>
+<link rel="stylesheet" href="/style.css">
+<iframe name="answer"></iframe>
+<form id="form" method="post" action="/form" target="answer">
+  <input name="text" value="é &amp; + 100%"><input name="b" value="2">
+</form>
+<form id="files" method="post" action="/form" target="answer" enctype="multipart/form-data">
+  <input name="text" value="in parts">
+</form>
+<script src="/script.js"></script>
+<script>
+const other = location.protocol + '//localhost:' + location.port
+const report = {}
+const hash = async data => [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map(b => b.toString(16).padStart(2, '0')).join('')
+const answer = async (url, options) => {
+  const r = await fetch(url, options)
+  const body = await r.arrayBuffer()
+  return { status: r.status, url: r.url.replace(location.origin, ''), redirected: r.redirected, size: body.byteLength, hash: await hash(body),
+    headers: [...r.headers].filter(([name]) => name !== 'date').map(h => h.join(': ')) }
+}
+const refused = promise => promise.then(() => 'accepted', e => e.name)
+const submit = (id, change) => new Promise(done => {
+  const frame = document.querySelector('iframe')
+  frame.onload = () => done(frame.contentDocument.body.innerText)
+  document.getElementById(id).submit()
+})
+const block = size => { const b = new Uint8Array(size); for (let i = 0; i < size; i++) b[i] = i * 31 % 251; return b }
+
+const steps = {
+  style: () => getComputedStyle(document.body).color,
+  script: () => window.loaded,
+  form: () => submit('form'),
+  multipart: () => submit('files'),
+  json: () => answer('/echo', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Own': 'v' }, body: '{"a":"é"}' }),
+  methods: () => Promise.all(['PUT', 'DELETE', 'PATCH', 'OPTIONS'].map(method => answer('/echo?' + method, { method }))),
+  head: () => answer('/chunked', { method: 'HEAD' }),
+  odd: () => answer('/echo/é%zz/%2e%2e/a?q=%00&é=é#fragment'),
+  upload: async () => { const form = new FormData(); form.append('file', new Blob([block(3e6)]), 'a.bin'); return (await answer('/hash', { method: 'POST', body: new Blob([block(3e6)]) })) },
+  progress: () => new Promise(done => {
+    const x = new XMLHttpRequest(); let last = 0
+    x.upload.onprogress = e => { last = e.loaded }
+    x.onload = () => done([last, x.status, x.responseText]); x.open('POST', '/hash'); x.send(block(2e6))
+  }),
+  download: () => answer('/large'),
+  chunked: () => answer('/chunked'),
+  gzip: () => answer('/gzip'),
+  empty: () => answer('/status/204'),
+  range: () => answer('/range', { headers: { Range: 'bytes=10-19' } }),
+  statuses: () => Promise.all([200, 400, 401, 403, 404, 418, 500, 503].map(s => answer('/status/' + s))),
+  redirects: () => answer('/redirect/5'),
+  kept: () => answer('/redirect/307', { method: 'POST', body: 'kept' }),
+  loop: () => refused(fetch('/redirect/loop')),
+  cookies: async () => { await fetch('/cookie'); return [document.cookie, await (await fetch('/cookies')).text()] },
+  cache: async () => { const all = []; for (let i = 0; i < 3; i++) all.push(await answer('/cached')); return all },
+  validated: async () => { const all = []; for (let i = 0; i < 3; i++) all.push(await answer('/validated', { cache: 'no-cache' })); return all },
+  parallel: async () => { const all = await Promise.all([...Array(200)].map((_, i) => answer('/item/' + i))); return hash(new TextEncoder().encode(JSON.stringify(all))) },
+  images: () => Promise.all([...Array(40)].map((_, i) => new Promise(done => { const m = new Image(); m.onload = () => done(m.width); m.onerror = () => done('error'); m.src = '/image?' + i }))),
+  cors: () => answer(other + '/cors', { method: 'POST', headers: { 'X-Asks': 'first' }, body: 'a' }),
+  noCors: () => refused(fetch(other + '/echo')),
+  cut: async () => [await refused(fetch('/cut')), await refused(fetch('/half').then(r => r.text())), await refused(fetch('/reset'))],
+  abort: async () => {
+    const c = new AbortController(); const r = await fetch('/endless', { signal: c.signal })
+    const reader = r.body.getReader(); await reader.read(); c.abort()
+    return refused(reader.read())
+  },
+  // The server sends each event once the page has told that it got the one before.
+  events: () => new Promise(done => {
+    const got = [], source = new EventSource('/events')
+    source.onmessage = async e => {
+      got.push(e.lastEventId + e.data)
+      if (got.length === 5) { source.close(); done(got) } else await fetch('/got?' + got.length)
+    }
+    source.onerror = () => { source.close(); done([...got, 'error']) }
+  }),
+  socket: () => new Promise(done => {
+    const got = [], w = new WebSocket(location.origin.replace('http', 'ws') + '/socket')
+    w.binaryType = 'arraybuffer'
+    w.onopen = () => { w.send('é'); w.send('the same words the same words'); w.send('the same words the same words'); w.send(block(300000)); w.send('') }
+    w.onmessage = async e => {
+      const at = got.push('') - 1
+      got[at] = typeof e.data === 'string' ? e.data : await hash(e.data)
+      if (at === 4) w.close(1000, 'done')
+    }
+    w.onclose = e => setTimeout(() => done([got, e.code, e.reason, e.wasClean, w.extensions]), 50)
+  }),
+  refusedSocket: () => new Promise(done => { const w = new WebSocket(location.origin.replace('http', 'ws') + '/status/403'); w.onclose = e => done([e.code, e.wasClean]) }),
+  beacon: async () => { navigator.sendBeacon('/beacon', 'b'); return true },
+  saved: () => { const a = document.createElement('a'); a.href = '/save'; a.download = ''; document.body.append(a); a.click(); return true },
+}
+addEventListener('load', async () => {
+  for (const [name, step] of Object.entries(steps)) {
+    try {
+      report[name] = await Promise.race([step(), new Promise((_, no) => setTimeout(() => no(new Error('too long')), 20000))])
+    } catch (e) { report[name] = 'failed: ' + e }
+  }
+  await fetch('/report', { method: 'POST', body: JSON.stringify(report) })
+})
+</script>
