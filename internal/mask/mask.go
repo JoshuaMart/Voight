@@ -21,6 +21,9 @@ import (
 // everywhere.
 const MinLength = 6
 
+// layers is how many times the escapes of a text are undone.
+const layers = 4
+
 // labelStart begins every label.
 const labelStart = "[secret:"
 
@@ -30,8 +33,9 @@ var Label = regexp.MustCompile(`\[secret:[A-Za-z0-9_.#-]*\]`)
 // An Index is the secrets of a project. A nil one knows none and changes nothing.
 //
 // A pattern is a value, or the part of its base64 form that does not depend on
-// what is around it. A text is read twice: as it is, and with its escapes undone,
-// so that no pattern is needed for %2F, \u002f or &#47;.
+// what is around it. A text is read as it is, and with its escapes undone, so that
+// no pattern is needed for %2F, \u002f or &#47;. Those that this shows are undone
+// too: a page has JSON in JSON, and a URL has another one.
 type Index struct {
 	base uint64 // of the hash, random
 
@@ -239,8 +243,13 @@ func (x *Index) Add(name, value string, others ...string) {
 		add(value[1 : len(value)-1])
 	}
 	for _, form := range slices.Clone(forms) {
-		if plain, _ := unescape([]byte(form)); plain != nil {
+		plain, _ := unescape([]byte(form))
+		for range layers {
+			if plain == nil {
+				break
+			}
 			add(string(plain))
+			plain, _ = unescape(plain)
 		}
 	}
 	for _, form := range slices.Clone(forms) {
@@ -499,13 +508,20 @@ func (x *Index) spans(text []byte, cut bool) []span {
 	if x == nil || len(text) < MinLength {
 		return nil
 	}
-	plain, places := unescape(text)
 	x.mu.RLock()
 	all := x.find(text, cut)
-	if plain != nil {
+	var undone []places
+	for plain := text; len(undone) < layers; {
+		next, moved := unescape(plain)
+		if next == nil {
+			break
+		}
+		undone, plain = append(undone, moved), next
 		for _, s := range x.find(plain, cut) {
-			start, end := places.real(s.start, s.end)
-			all = append(all, span{start: start, end: end, label: s.label})
+			for _, moved := range slices.Backward(undone) {
+				s.start, s.end = moved.real(s.start, s.end)
+			}
+			all = append(all, s)
 		}
 	}
 	x.mu.RUnlock()

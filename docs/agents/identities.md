@@ -42,7 +42,7 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 
 - Before any identity exists, the known values are those of `Cookie`, `Set-Cookie`, `Authorization`, and `Proxy-Authorization` in the project's exchanges, written `[secret:cookie.session]`: the name stays readable. This ships with the first agent tool, not with identities.
 - An identity adds the values it declares. A token in another header or in a body is masked only then.
-- Replace known values with `[secret:bob.cookie]`, in raw, URL-encoded, JSON-escaped, and base64 form. In base64, a value inside a longer text has three possible alignments.
+- Replace known values with `[secret:bob.cookie]`, in raw, URL-encoded, JSON-escaped, and base64 form. In base64, a value inside a longer text has three possible alignments. Escapes are undone up to four times over: JSON holds JSON, and a URL holds another one.
 - Mask new values too: a `Set-Cookie` that renews a declared cookie, a login response read to create an identity.
 - Search runs on real bytes, so a search for a guessed secret would confirm it. Refuse a match that falls inside a masked value.
 - Masking shifts offsets. Those given to an agent refer to the masked text, and the read operation translates them.

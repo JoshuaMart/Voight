@@ -168,7 +168,9 @@ func each(s, format string) string {
 // encodings are the ways a page may write a value.
 func encodings(s string) map[string]string {
 	quoted, _ := json.Marshal(s)
+	twice, _ := json.Marshal(string(quoted))
 	return map[string]string{
+		"json in json": string(twice), "query in a query": url.QueryEscape(url.QueryEscape(s)), "query in json in json": each(s, `\\u0025%02x`),
 		"plain": s, "query": url.QueryEscape(s), "path": url.PathEscape(s), "percent": each(s, "%%%02x"),
 		"json": strings.Trim(string(quoted), `"`), "slashes": strings.ReplaceAll(strings.Trim(string(quoted), `"`), "/", `\/`),
 		"unicode": each(s, `\u%04x`), "hex": each(s, `\x%02x`), "html": html.EscapeString(s), "entities": each(s, "&#%d;"), "hexadecimal": each(s, "&#x%X;"),

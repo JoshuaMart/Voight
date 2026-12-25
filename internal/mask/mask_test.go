@@ -28,6 +28,12 @@ func forms(value string) map[string]string {
 		"html numbers": "<p>" + strings.NewReplacer("+", "&#43;", "/", "&#x2F;", "=", "&#61;").Replace(html.EscapeString(value)) + "</p>",
 		"every byte":   "x=" + percent(value),
 	}
+	twice, _ := json.Marshal(string(quoted))
+	all["json in json"] = `{"a":` + string(twice) + `}`
+	thrice, _ := json.Marshal(string(twice))
+	all["json in json in json"] = `{"a":` + string(thrice) + `}`
+	all["url in a url"] = "n=" + url.QueryEscape("/?n="+url.QueryEscape(value))
+	all["url in a url in a page"] = strings.ReplaceAll("q="+url.QueryEscape(url.QueryEscape(value)), "%", "&#37;")
 	for before := range 4 {
 		text := strings.Repeat("k", before) + value + "tail"
 		all[fmt.Sprint("base64 after ", before)] = "t=" + base64.StdEncoding.EncodeToString([]byte(text))
@@ -112,6 +118,23 @@ func TestLabels(t *testing.T) {
 	none.Head([]byte("Cookie: a=whatever\r\n"))
 	if text := none.Mask([]byte("whatever"), true); string(text.Bytes) != "whatever" || text.Changed() || !none.Empty() || none.String("whatever") != "whatever" {
 		t.Error("a nil index does something")
+	}
+}
+
+// What is around a secret that was escaped twice stays, byte for byte.
+func TestLayers(t *testing.T) {
+	x := New()
+	x.Add("a", "abc/de+gh")
+	for text, want := range map[string]string{
+		`%2541bc%252Fde%252Bgh %252F`:         `%2541bc%252Fde%252Bgh %252F`,
+		`%2561bc%252Fde%252Bgh%252F`:          `[secret:a]%252F`,
+		`\\/abc\\/de\\u002bgh\\/`:             `\\/[secret:a]\\/`,
+		`x%2526abc%25252Fde%25252Bgh%2526y=1`: `x%2526[secret:a]%2526y=1`,
+		`abc%252525252Fde`:                    `abc%252525252Fde`,
+	} {
+		if got := x.String(text); got != want {
+			t.Errorf("%s: got %s, want %s", text, got, want)
+		}
 	}
 }
 
