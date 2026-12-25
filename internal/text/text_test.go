@@ -51,6 +51,7 @@ func TestExchangeLines(t *testing.T) {
 	wait := 84.4
 	for want, e := range map[string]service.Exchange{
 		"e4  POST https://a:8443/x  403  application/json  1.8 KB  84 ms  by agent:x  [idor, todo]": {ID: "e4", Actor: "agent:x", Method: "POST", Scheme: "https", Host: "a", Port: 8443, Path: "/x", Status: 403, Type: "application/json", ResponseSize: 1800, WaitMS: &wait, Outcome: "complete", Tags: []string{"idor", "todo"}},
+		"e6  GET http://a/  499  0 B  given up by the browser":                                      {ID: "e6", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Status: 499, Outcome: "client-closed"},
 		"e5  GET http://[::1]/  no response  ended by: timeout":                                     {ID: "e5", Actor: "owner", Method: "GET", Scheme: "http", Host: "::1", Port: 80, Path: "/", Outcome: "timeout"},
 		"e8  GET http://a/  no response  not read to its end":                                       {ID: "e8", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Outcome: "unread"},
 		"e6  GET http://a http://b/  not sent: no":                                                  {ID: "e6", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "http://b/", NotSent: "no"},

@@ -607,6 +607,7 @@ func (c *client) last(data []byte) {
 // answers that are still due.
 func (c *client) leave() {
 	if c.up.due() {
+		c.up.record.Left() // before the target knows, and answers
 		c.up.hurry(leftTimeout)
 		c.up.conn.CloseWrite()
 		<-c.up.done

@@ -31,7 +31,7 @@ Connect to the target first, with the browser's ALPN list limited to what Voight
 | `Expect: 100-continue` | Forwarded; the body waits for the target's answer |
 | Connections | One target connection per browser connection. A shared pool would mix the users of a desync test. A plain request for another host opens another one, once the answers due have come |
 | Target closes or resets | The browser sees the same. No retry and no 502: the browser decides |
-| Browser closes its side | So does Voight, and the answers due have a minute of silence to come |
+| Browser closes its side | So does Voight, and the answers due have a minute of silence to come. Those that end after it are `client-closed` even when whole: a server such as Caddy answers 499 to a client that left. One that closes its side only, and still reads, gets the same mark: nothing tells it apart in time |
 | Browser disconnects | Close the target side, record the exchange as `client-closed` |
 
 Memory is bounded: 8000 connections, then the next ones wait; 256 MB for all the messages held whole. No idle timeout: a stream may be silent for hours, and the probes of TCP find the dead peers.

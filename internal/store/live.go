@@ -16,7 +16,8 @@ import (
 
 // The outcomes of the exchanges of a browser that the engine does not have.
 const (
-	// OutcomeClientClosed is an exchange that the browser gave up.
+	// OutcomeClientClosed is an exchange that the browser gave up. Its response may
+	// be whole all the same: a target may answer once the browser has left.
 	OutcomeClientClosed = "client-closed"
 	// OutcomeUnrecorded is an exchange whose end was not recorded: the disk took
 	// nothing more.
@@ -64,6 +65,7 @@ type Live struct {
 	tunnel    *liveExchange   // that turned the connection into something else
 	last      *liveExchange   // the last one answered
 	doubt     bool            // the pairing is not certain any more
+	left      bool            // the browser has closed its side
 }
 
 // A liveConn is a connection in the file.
@@ -395,7 +397,7 @@ func (l *Live) Response(resp *engine.Response, data []byte, complete bool, chang
 	if complete {
 		body = slices.Clone(data[len(head):])
 	}
-	create := !x.known
+	create, outcome := !x.known, l.ended()
 	x.known = true
 	assumed := l.doubt || x.req == nil || resp.Start.Before(x.start)
 	insertResponse := func(tx *sql.Tx, blob any, whole bool) error {
@@ -443,7 +445,7 @@ func (l *Live) Response(resp *engine.Response, data []byte, complete bool, chang
 		if err := insertResponse(tx, blob, true); err != nil {
 			return err
 		}
-		_, err := tx.Exec("UPDATE exchange SET outcome = ?, response_size = ? WHERE id = ?", engine.OutcomeComplete, len(body), x.id)
+		_, err := tx.Exec("UPDATE exchange SET outcome = ?, response_size = ? WHERE id = ?", outcome, len(body), x.id)
 		return err
 	})
 	x.head = len(head)
@@ -498,7 +500,7 @@ func (l *Live) Receiving(data []byte, complete bool) {
 	p := c.in.take(data, time.Now())
 	var finish func(*sql.Tx) error
 	if complete && x != nil {
-		finish = l.finish(x, true, string(engine.OutcomeComplete))
+		finish = l.finish(x, true, l.ended())
 		c.in.begin(MaxBody, 0)
 		l.receiving = nil
 	}
@@ -559,6 +561,22 @@ func (l *Live) Message(outgoing bool, opcode int, data []byte, size int64, probl
 	})
 	l.mu.Unlock()
 	l.store.browser.wait(n)
+}
+
+// Left reports that the browser has closed its side. It gave up the exchanges
+// whose response is not whole yet, even if the target still answers.
+func (l *Live) Left() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.left = true
+}
+
+// ended is the outcome of an exchange whose response is whole.
+func (l *Live) ended() string {
+	if l.left {
+		return OutcomeClientClosed
+	}
+	return string(engine.OutcomeComplete)
 }
 
 // Close ends the record. outcome is how the exchanges in progress ended, and

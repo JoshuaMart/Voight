@@ -55,8 +55,9 @@ type Exchange struct {
 	Path     string    `json:"path"`
 	Status   int       `json:"status,omitzero"`
 	Type     string    `json:"type,omitzero"`
-	// Outcome is "complete" for a whole response, else how it ended. Open is true
-	// while nothing ended it.
+	// Outcome is "complete" for a whole response, else how it ended. It is
+	// "client-closed" when the browser left before the end, even if the target
+	// answered. Open is true while nothing ended it.
 	Outcome string `json:"outcome,omitzero"`
 	Open    bool   `json:"open,omitzero"`
 	// Assumed is true when nothing proves that the response answers the request.

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -232,10 +233,15 @@ func (r *record) Sending(data []byte) {
 	r.sent = append(r.sent, data...)
 }
 
+// Sent is noted beside its request: the answer may come before, or after.
 func (r *record) Sent(complete bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.add("sent %v", complete)
+	at := len(r.log)
+	for at > 0 && !strings.HasPrefix(r.log[at-1], "request ") {
+		at--
+	}
+	r.log = slices.Insert(r.log, at, fmt.Sprintf("sent %v", complete))
 }
 
 func (r *record) Response(p *engine.Response, data []byte, complete bool, changed []byte, notes []string) {
@@ -264,6 +270,12 @@ func (r *record) Message(outgoing bool, opcode int, data []byte, size int64, pro
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.add("message %v %d %q %s", outgoing, opcode, data, problem)
+}
+
+func (r *record) Left() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.add("left")
 }
 
 func (r *record) Close(outcome, reason string) {
@@ -674,7 +686,7 @@ func TestExpectContinue(t *testing.T) {
 	b.say("12345")
 	b.expect(okay)
 	b.Close()
-	if r := l.ended(1); !strings.Contains(r.all(), "response 100\nreceived\nsent true\nresponse 200") {
+	if r := l.ended(1); !strings.Contains(r.all(), "sent true\nresponse 100\nreceived\nresponse 200\nreceived\n") {
 		t.Errorf("got\n%s", r.all())
 	}
 }
@@ -797,12 +809,24 @@ func TestBrowserLeaves(t *testing.T) {
 	if r := l.ended(3); r.outcome != "client-closed" {
 		t.Errorf("got %s, %s", r.outcome, r.reason)
 	}
+	// It is gone, and the target answers all the same, as some servers do.
+	l.target("late.test:80", func(conn net.Conn) {
+		io.ReadAll(conn)
+		io.WriteString(conn, "HTTP/1.1 499 Gone\r\nContent-Length: 0\r\n\r\n")
+	})
+	b = l.browser()
+	b.say("GET http://late.test/ HTTP/1.1\r\n\r\n")
+	l.record(4, func(r *record) bool { return bytes.Contains(r.sent, []byte("GET / ")) })
+	b.Close()
+	if r := l.ended(4); !strings.Contains(r.all(), "left\nresponse 499\nreceived") {
+		t.Errorf("got\n%s", r.all())
+	}
 	// In the middle of a request.
 	b = l.browser()
 	b.say("POST http://a.test/ HTTP/1.1\r\nContent-Length: 10\r\n\r\n123")
-	l.record(4, func(r *record) bool { return bytes.HasSuffix(r.sent, []byte("123")) })
+	l.record(5, func(r *record) bool { return bytes.HasSuffix(r.sent, []byte("123")) })
 	b.Close()
-	if r := l.ended(4); !strings.Contains(r.all(), "sent false") || r.outcome != "client-closed" && r.outcome != "closed" {
+	if r := l.ended(5); !strings.Contains(r.all(), "sent false") || r.outcome != "client-closed" && r.outcome != "closed" {
 		t.Errorf("got\n%s", r.all())
 	}
 }

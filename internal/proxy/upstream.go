@@ -430,4 +430,5 @@ func (nothing) Sent(bool)                                                 {}
 func (nothing) Response(*engine.Response, []byte, bool, []byte, []string) {}
 func (nothing) Receiving([]byte, bool)                                    {}
 func (nothing) Message(bool, int, []byte, int64, string)                  {}
+func (nothing) Left()                                                     {}
 func (nothing) Close(string, string)                                      {}

@@ -138,6 +138,8 @@ func Exchange(e *service.Exchange) string {
 		parts = append(parts, "still open")
 	case e.Outcome == "unread":
 		parts = append(parts, "not read to its end")
+	case e.Outcome == "client-closed":
+		parts = append(parts, "given up by the browser")
 	default:
 		parts = append(parts, "ended by: "+e.Outcome)
 	}

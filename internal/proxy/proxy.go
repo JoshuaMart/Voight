@@ -101,6 +101,9 @@ type Record interface {
 	Receiving(data []byte, complete bool)
 	// Message is a WebSocket message, before its last byte goes on.
 	Message(outgoing bool, opcode int, data []byte, size int64, problem string)
+	// Left tells that the browser has closed its side: what the target still says may
+	// reach nobody.
+	Left()
 	// Close ends the connection. outcome is that of the exchanges in progress.
 	Close(outcome, reason string)
 }

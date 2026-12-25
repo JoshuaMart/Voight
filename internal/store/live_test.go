@@ -420,6 +420,30 @@ func TestCloseLosesTheBrowser(t *testing.T) {
 	}
 }
 
+// An answer that comes once the browser has left is whole, and was not used.
+func TestLiveLeft(t *testing.T) {
+	for _, piece := range []int{1 << 20, 7} {
+		s := openTest(t)
+		l := s.Live(opened)
+		asks(l, page, piece)
+		answers(l, html, "GET", piece, true)
+		asks(l, post, piece)
+		l.Left()
+		answers(l, html, "POST", piece, true)
+		l.Close("closed", "")
+		written(t, s)
+		got := history(t, s)
+		for _, part := range []string{"e1 GET / 200 text/html request 27 response 12 assumed false outcome complete", "e2 POST /form 200 text/html request 62 response 12 assumed false outcome client-closed"} {
+			if !strings.Contains(got, part) {
+				t.Errorf("%q is not in\n%s", part, got)
+			}
+		}
+		if strings.Contains(got, "complete false") {
+			t.Errorf("a message is not whole in\n%s", got)
+		}
+	}
+}
+
 func TestLiveUnsent(t *testing.T) {
 	s := openTest(t)
 	s.Unsent(opened, []byte("CONNECT lab.test:443 HTTP/1.1\r\n\r\n"), "refused")

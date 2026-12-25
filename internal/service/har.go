@@ -295,7 +295,10 @@ func (p *project) harEntry(ctx context.Context, e store.Exchange) (*harEntry, er
 		case "":
 			lose(lostOpen)
 		default:
-			lose(lostEnd)
+			// A response may be whole, and come once the browser has left.
+			if e.Outcome != store.OutcomeClientClosed || !resp.Complete {
+				lose(lostEnd)
+			}
 		}
 	}
 	entry.Time = entry.Timings.Send + entry.Timings.Wait + entry.Timings.Receive

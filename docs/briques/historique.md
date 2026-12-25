@@ -22,6 +22,8 @@ Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent
 
 Un envoi est enregistré avant de partir. Si Voight est coupé en pleine séquence, l'historique garde ce qui est parti, ce qui est revenu, et signale ce qui est peut-être parti.
 
+Si le navigateur part avant la fin d'une réponse, l'échange est marqué « given up by the browser », même quand le serveur répond ensuite : cette réponse n'a servi à personne.
+
 Si le disque est plein, rien de nouveau ne part, sauf le trafic du [navigateur](proxy.md#garde-fous). Les résultats d'une séquence déjà partie restent en mémoire, l'historique le dit, et ils sont écrits dès qu'il y a de la place. Tu ne peux pas changer de projet avant. Si tu arrêtes Voight sans faire de place, il dit ce qui est perdu.
 
 ## Rechercher
