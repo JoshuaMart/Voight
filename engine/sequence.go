@@ -29,6 +29,8 @@ type Sequence struct {
 	// more is no longer read, and its reads end with [OutcomeLimit]. Zero stands
 	// for [DefaultMaxReceived].
 	MaxReceived int64
+	// Observer, if any, follows the sequence while it runs.
+	Observer Observer
 }
 
 // A Connection is the plan of one connection. It is closed after its last step
@@ -146,16 +148,10 @@ type ConnectionResult struct {
 	Steps []StepResult
 	// Sent is all the bytes written, in one piece.
 	Sent []byte
-	// Unparsed is the end of Sent that belongs to no request: blank lines, or what
-	// went in a tunnel without a response.
-	Unparsed []byte
-	// Exchanges pairs the nth request read in Sent with the nth response.
-	Exchanges []Exchange
-	// Leftover is what came after the last response that a [Read] asked for, and
-	// LeftoverAt when it started to come. Add a [Sleep] or a [Read] to give late
-	// bytes the time to arrive.
-	Leftover   []byte
-	LeftoverAt time.Time
+	// Reading is the requests and responses found, and what is left over once the
+	// responses that the steps asked for are read. Add a [Sleep] or a [Read] to
+	// give late bytes the time to arrive.
+	Reading
 	// Outcome is how the connection ended, at EndedAt, and Err the cause given by
 	// the system, if any.
 	Outcome Outcome
@@ -215,9 +211,10 @@ func (e *SequenceError) Error() string {
 	return fmt.Sprintf("engine: invalid sequence: connection %q, step %d: %s", e.Connection, e.Step, e.Reason)
 }
 
-// check refuses a sequence that has no meaning. It judges neither the bytes nor
-// the number of requests.
-func (s *Sequence) check() error {
+// Check returns a [*SequenceError] when the sequence has no meaning. [Run] calls
+// it; a caller that records a sequence first may do so before. It judges neither
+// the bytes nor the number of requests.
+func (s *Sequence) Check() error {
 	invalid := func(format string, args ...any) error {
 		return &SequenceError{Step: -1, Reason: fmt.Sprintf(format, args...)}
 	}

@@ -140,6 +140,7 @@ type Conn struct {
 	stream    net.Conn // the same, or TLS over it
 	info      ConnInfo
 	requests  requestTracker
+	received  func(data []byte, at time.Time) // called with the bytes that come, if set
 
 	// The fields below belong to the reading side.
 	storage  []byte    // backs buf
@@ -304,6 +305,9 @@ func (c *Conn) fill() error {
 		n, err := c.stream.Read(c.buf[len(c.buf):cap(c.buf)])
 		if n > 0 {
 			c.last = time.Now()
+			if c.received != nil {
+				c.received(c.buf[len(c.buf):len(c.buf)+n], c.last)
+			}
 			c.buf = c.buf[:len(c.buf)+n]
 			c.arrivals = append(c.arrivals, arrival{end: c.consumed + int64(len(c.buf)), at: c.last})
 		}

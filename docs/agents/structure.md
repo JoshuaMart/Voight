@@ -44,6 +44,8 @@ The parser also works on bytes alone (`ParseRequest`, `ParseRequests`, `ParseRes
 
 Without a TLS configuration, `TLSConfig` accepts any certificate and any version. One given by the caller is used as it is: an empty server name stays empty.
 
+A caller that must survive its own crash gives an `Observer`: the engine reports each write and each byte received as they happen. It then reads what it kept with a `Transcript`, which `Run` uses too, so that a recovered sequence is paired by the same code.
+
 ## Local API
 
 Any page open in the owner's browser can send requests to `127.0.0.1`. The API therefore needs all three:

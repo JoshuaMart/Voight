@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -22,7 +21,7 @@ func Run(ctx context.Context, dial DialFunc, sequence Sequence) (*Result, error)
 	if dial == nil {
 		return nil, errors.New("engine: no dialer")
 	}
-	if err := sequence.check(); err != nil {
+	if err := sequence.Check(); err != nil {
 		return nil, err
 	}
 	timeout := sequence.Timeout
@@ -43,9 +42,17 @@ func Run(ctx context.Context, dial DialFunc, sequence Sequence) (*Result, error)
 	gates := newGates(sequence.Connections)
 	players := make([]*player, len(conns))
 	for i, conn := range conns {
-		players[i] = &player{
+		p := &player{
 			ctx: running, caller: ctx, conn: conn, plan: sequence.Connections[i], gates: gates,
+			number: i, observer: sequence.Observer,
 			inbox: inbox{limit: limit, changed: make(chan struct{})},
+		}
+		conn.received = p.received
+		players[i] = p
+	}
+	if sequence.Observer != nil {
+		for i, conn := range conns {
+			sequence.Observer.Opened(i, conn.Info())
 		}
 	}
 	// Whatever blocks, a write included, ends with the sequence.
@@ -153,6 +160,9 @@ type player struct {
 	gates  gates
 	inbox  inbox
 
+	number   int // in the sequence
+	observer Observer
+
 	sent     []byte
 	writes   []Write
 	taken    int   // final responses that the reads got
@@ -174,7 +184,7 @@ func (p *player) play() ConnectionResult {
 		if p.ctx.Err() != nil {
 			r.Outcome = OutcomeSkipped
 		} else {
-			p.run(step, r)
+			p.run(i, step, r)
 		}
 		r.End = time.Now()
 	}
@@ -183,10 +193,18 @@ func (p *player) play() ConnectionResult {
 	return p.result(steps)
 }
 
-func (p *player) run(step Step, r *StepResult) {
+// received keeps the bytes that came, before anything reads them.
+func (p *player) received(data []byte, at time.Time) {
+	if p.observer != nil {
+		p.observer.Received(p.number, data, at)
+	}
+	p.inbox.append(data, at)
+}
+
+func (p *player) run(i int, step Step, r *StepResult) {
 	switch step := step.(type) {
 	case Send:
-		p.send(step, r)
+		p.send(i, step, r)
 	case Read:
 		p.read(step, r)
 	case Sleep:
@@ -238,7 +256,7 @@ func (p *player) endOf() Outcome {
 	return OutcomeTimeout
 }
 
-func (p *player) send(step Send, r *StepResult) {
+func (p *player) send(number int, step Send, r *StepResult) {
 	start := 0
 	for i := 0; i <= len(step.Split); i++ {
 		if i > 0 && step.Gap > 0 {
@@ -264,6 +282,9 @@ func (p *player) send(step Send, r *StepResult) {
 		p.sent = append(p.sent, step.Data[start:start+n]...)
 		p.writes = append(p.writes, w)
 		r.Writes = append(r.Writes, w)
+		if p.observer != nil {
+			p.observer.Wrote(p.number, number, w)
+		}
 		if err != nil {
 			p.writeErr = err
 			r.Outcome, r.Err = p.classify(err), err
@@ -355,31 +376,39 @@ func (p *player) close() {
 	}
 }
 
-// An inbox receives what a connection sends, from its opening to its end, and
-// records when each response came.
+// maxArrivals bounds the dates kept for a peer that sends byte by byte. The
+// bytes after are given the date of the last one.
+const maxArrivals = 1 << 16
+
+// An inbox keeps what a connection sends, from its opening to its end.
 type inbox struct {
 	limit   int64
 	closing atomic.Bool // the connection is closed on our side
 
+	// data and arrivals belong to the goroutine that reads.
+	data     []byte
+	arrivals []Arrival
+	full     bool // the peer sent more than the limit
+
 	mu       sync.Mutex
 	changed  chan struct{} // closed and replaced when the fields below change
-	data     []byte        // everything received
-	segments []segment
-	complete int // final responses received whole
+	complete int           // final responses received whole
 	ended    bool
 	outcome  Outcome
 	err      error
 	endedAt  time.Time
 }
 
-// A segment is the place of one response in the bytes received.
-type segment struct {
-	start, end int
-	from, to   time.Time
-	method     string // of the request it was read as an answer to
-	interim    bool
-	tunnel     bool
-	complete   bool
+func (in *inbox) append(data []byte, at time.Time) {
+	if room := in.limit - int64(len(in.data)); int64(len(data)) > room {
+		data, in.full = data[:room], true
+	}
+	in.data = append(in.data, data...)
+	if n := len(in.arrivals); n == maxArrivals {
+		in.arrivals[n-1].End = len(in.data)
+	} else {
+		in.arrivals = append(in.arrivals, Arrival{End: len(in.data), At: at})
+	}
 }
 
 // receive reads the connection until its end. endOf tells whether the sequence
@@ -404,186 +433,49 @@ func (in *inbox) receive(conn *Conn, endOf func() Outcome) {
 
 var errLimit = errors.New("engine: the peer sent more than what the sequence keeps")
 
+// readAll counts the responses until the end of the connection, which it
+// returns.
 func (in *inbox) readAll(conn *Conn) error {
 	buf := make([]byte, readSize)
-	for {
+	for range MaxResponses {
 		stream, err := conn.ReadResponse()
-		if err != nil {
-			// What came of a head stays in the results.
-			if rest := conn.Buffered(); len(rest) > 0 {
-				s := segment{start: len(in.data), from: conn.arrivedAt(conn.consumed), to: conn.last, method: conn.requests.method()}
-				if e := in.add(s, rest); e != nil {
-					return e
-				}
+		for err == nil && !stream.Complete() && !in.full {
+			if _, err = stream.Read(buf); err == io.EOF {
+				err = nil // the end of the body, not of the connection
+			} else if err != nil && conn.readErr != nil {
+				err = conn.readErr
 			}
+		}
+		switch {
+		case in.full:
+			return errLimit
+		case err != nil:
 			return err
-		}
-		head := stream.Head
-		s := segment{
-			start: len(in.data), from: head.Start, to: head.End, method: stream.Method(),
-			interim: head.Interim(), tunnel: head.Framing == FramingTunnel, complete: stream.Complete(),
-		}
-		if err := in.add(s, head.Raw); err != nil {
-			return err
-		}
-		for !stream.Complete() {
-			n, err := stream.Read(buf)
-			if e := in.extend(buf[:n], stream); e != nil {
-				return e
-			}
-			if err != nil && err != io.EOF {
-				if conn.readErr != nil {
-					return conn.readErr
-				}
-				return err
-			}
+		case !stream.Head.Interim():
+			in.update(func() { in.complete++ })
 		}
 	}
-}
-
-// add records a response with its first bytes.
-func (in *inbox) add(s segment, data []byte) error {
-	if len(in.segments) >= MaxResponses {
-		return errLimit
-	}
-	var err error
-	in.update(func() {
-		err = in.append(data)
-		s.end = len(in.data)
-		s.complete = s.complete && err == nil
-		in.segments = append(in.segments, s)
-		in.count(s)
-	})
-	return err
-}
-
-// extend records more bytes of the last response.
-func (in *inbox) extend(data []byte, stream *ResponseStream) error {
-	var err error
-	in.update(func() {
-		err = in.append(data)
-		s := &in.segments[len(in.segments)-1]
-		s.end, s.to = len(in.data), stream.End()
-		s.complete = stream.Complete() && err == nil
-		in.count(*s)
-	})
-	return err
-}
-
-func (in *inbox) count(s segment) {
-	if s.complete && !s.interim {
-		in.complete++
-	}
-}
-
-func (in *inbox) append(data []byte) error {
-	if room := in.limit - int64(len(in.data)); int64(len(data)) > room {
-		in.data = append(in.data, data[:room]...)
-		return errLimit
-	}
-	in.data = append(in.data, data...)
-	return nil
+	return errLimit
 }
 
 func (in *inbox) update(change func()) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	complete := in.complete
 	change()
-	if in.complete != complete || in.ended {
-		close(in.changed)
-		in.changed = make(chan struct{})
-	}
+	close(in.changed)
+	in.changed = make(chan struct{})
 }
 
-// result builds the overlay of what was sent and received. Both the steps and
-// the reader are over.
+// result reads what was sent and received. Both the steps and the reader are
+// over.
 func (p *player) result(steps []StepResult) ConnectionResult {
 	in := &p.inbox
-	r := ConnectionResult{
-		ID: p.plan.ID, Info: p.conn.Info(), Steps: steps, Sent: p.sent,
+	transcript := Transcript{
+		Sent: p.sent, Received: in.data, Writes: p.writes, Arrivals: in.arrivals,
+		Expected: p.taken + p.missing, Closed: in.outcome == OutcomeClosed,
+	}
+	return ConnectionResult{
+		ID: p.plan.ID, Info: p.conn.Info(), Steps: steps, Sent: p.sent, Reading: transcript.Read(),
 		Outcome: in.outcome, EndedAt: in.endedAt, Err: in.err,
 	}
-	expected := p.taken + p.missing
-	requests, rest := p.requests(expected)
-	r.Unparsed = rest
-	for _, req := range requests {
-		req.Start, req.End = p.sentAt(int(req.Offset)), p.sentAt(int(req.Offset)+len(req.Raw)-1)
-		r.Exchanges = append(r.Exchanges, Exchange{Request: req})
-	}
-	// The responses asked for are read, and what comes after them is left over.
-	final, taken := 0, 0
-	tunnel, responsesInDoubt := false, false
-	for _, s := range in.segments {
-		if final >= expected {
-			break
-		}
-		resp, _ := ParseResponse(slices.Clip(in.data[s.start:s.end]), s.method)
-		resp.Offset, resp.Start, resp.End, resp.Complete = int64(s.start), s.from, s.to, s.complete
-		responsesInDoubt = responsesInDoubt || resp.AmbiguousFraming()
-		if final == len(r.Exchanges) {
-			r.Exchanges = append(r.Exchanges, Exchange{})
-		}
-		exchange := &r.Exchanges[final]
-		if s.interim {
-			exchange.Interim = append(exchange.Interim, resp)
-		} else {
-			exchange.Response = resp
-			tunnel = resp.Framing == FramingTunnel
-			final++
-		}
-		taken = s.end
-	}
-	if taken < len(in.data) {
-		r.Leftover = in.data[taken:]
-		for _, s := range in.segments {
-			if s.start == taken {
-				r.LeftoverAt = s.from
-			}
-		}
-	}
-	doubt := responsesInDoubt || len(requests) != final || len(r.Leftover) > 0 && !tunnel
-	for _, req := range requests {
-		doubt = doubt || req.AmbiguousFraming()
-	}
-	for i := range r.Exchanges {
-		e := &r.Exchanges[i]
-		if e.Response != nil {
-			early := e.Request == nil || e.Response.Start.Before(e.Request.Start)
-			e.Assumed = doubt || early
-		}
-	}
-	return r
-}
-
-// requests reads the requests in the bytes sent. When the last response opened a
-// tunnel, what was sent after its request went in the tunnel.
-func (p *player) requests(expected int) (requests []*Request, rest []byte) {
-	requests, rest = ParseRequests(p.sent)
-	final, tunnel := 0, false
-	for _, s := range p.inbox.segments {
-		if final < expected && !s.interim {
-			final++
-			tunnel = s.tunnel
-		}
-	}
-	if !tunnel || len(requests) < final {
-		return requests, rest
-	}
-	// Read alone, the last request is not judged on the bytes of the tunnel.
-	offset := requests[final-1].Offset
-	last, _ := ParseRequest(requests[final-1].Raw)
-	last.Offset = offset
-	requests[final-1] = last
-	return requests[:final], p.sent[int(offset)+len(last.Raw):]
-}
-
-// sentAt returns when the byte at offset was written.
-func (p *player) sentAt(offset int) time.Time {
-	for _, w := range p.writes {
-		if offset < w.Offset+w.Len {
-			return w.Start
-		}
-	}
-	return time.Time{}
 }
