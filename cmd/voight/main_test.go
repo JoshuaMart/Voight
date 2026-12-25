@@ -3,10 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -337,6 +342,57 @@ func TestKill(t *testing.T) {
 	contains(t, out, "interrupted", "send 32 of 32 bytes in 1 writes  complete", "send an unknown number of 32 bytes in 0 writes  interrupted")
 	if strings.Contains(received(), "/third") {
 		t.Error("the third request left")
+	}
+}
+
+// Certificates that the standard library refuses by default.
+func TestOddCertificates(t *testing.T) {
+	d := start(t, t.TempDir())
+	t.Setenv("GODEBUG", "rsa1024min=0,tlssha1=1") // for the server below only
+	for name, test := range map[string]struct {
+		bits     int
+		negative bool
+	}{"negative serial": {2048, true}, "short key": {768, false}} {
+		key, err := rsa.GenerateKey(rand.Reader, test.bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if test.negative {
+			der[bytes.Index(der, []byte("\x02\x01\x01"))+2] = 0xff
+		}
+		listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MaxVersion: tls.VersionTLS12,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer conn.Close()
+					if _, err := conn.Read(make([]byte, 1000)); err == nil {
+						io.WriteString(conn, found)
+						io.Copy(io.Discard, conn)
+					}
+				}()
+			}
+		}()
+		t.Run(name, func(t *testing.T) {
+			d.t = t
+			out, _ := d.voight(0, "", "send", "https://"+listener.Addr().String()+"/")
+			contains(t, out, "200  text/plain")
+		})
+		d.t = t
 	}
 }
 

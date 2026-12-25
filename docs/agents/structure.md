@@ -45,7 +45,7 @@ Both share the parser, the notices, and the rule that nothing is fixed or retrie
 
 The parser also works on bytes alone, for stored traffic.
 
-Without a TLS configuration, `TLSConfig` accepts any certificate and any version. One given by the caller is used as it is.
+Without a TLS configuration, `TLSConfig` accepts any certificate and any version. One given by the caller is used as it is. The standard library still refuses negative serial numbers, RSA keys under 1024 bits, and SHA-1 signatures: `cmd/voight` lifts this with `//go:debug` lines, and another program that imports the engine needs its own.
 
 A host that is not ASCII is dialed, and sent as SNI, in Punycode. The bytes of the request do not change.
 

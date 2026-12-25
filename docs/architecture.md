@@ -58,4 +58,4 @@ Envoi, requête et réponse sont séparés pour une bonne raison. Une race condi
 
 ## Utiliser le moteur ailleurs
 
-Un autre programme Go peut importer le moteur seul, sans le proxy, l'historique ni l'UI. Il vérifie alors lui-même ses requêtes et ouvre lui-même les connexions : ses règles restent les siennes.
+Un autre programme Go peut importer le moteur seul, sans le proxy, l'historique ni l'UI. Il vérifie alors lui-même ses requêtes et ouvre lui-même les connexions : ses règles restent les siennes. Pour accepter aussi quelques certificats anciens que Go refuse, il doit l'activer dans son propre code.

@@ -1,3 +1,10 @@
+// A target may have an old or odd certificate, which is for the caller to judge.
+// The standard library refuses these unless the program says otherwise.
+
+//go:debug x509negativeserial=1
+//go:debug rsa1024min=0
+//go:debug tlssha1=1
+
 // Command voight runs the daemon, and calls it. Its commands have the names and
 // the text of the tools given to an agent.
 package main
