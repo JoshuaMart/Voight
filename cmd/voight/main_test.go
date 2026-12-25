@@ -308,7 +308,7 @@ func TestKill(t *testing.T) {
 	contains(t, failure, "not running")
 
 	d = start(t, d.home)
-	contains(t, d.log.String(), "a crash interrupted: 1,")
+	waitFor(t, "the recovery", func() bool { return strings.Contains(d.log.String(), "a crash interrupted: 1,") })
 	out, _ := d.voight(0, "", "search")
 	contains(t, out, "e1  GET "+url+"/before  200", "e2  GET "+url+"/first  200", "e3  GET "+url+"/second  500", "e4  GET "+url+"/third  no response", "ended by: interrupted")
 	out, _ = d.voight(0, "", "read", "e2", "--raw")

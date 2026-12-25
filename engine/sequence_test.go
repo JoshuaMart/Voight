@@ -120,6 +120,38 @@ func TestRequestAndResponse(t *testing.T) {
 	}
 }
 
+// slowClose leaves the peer the time to answer the end of TLS before the
+// connection closes.
+type slowClose struct{ net.Conn }
+
+func (c slowClose) Close() error {
+	time.Sleep(50 * time.Millisecond)
+	return c.Conn.Close()
+}
+
+// With TLS, the peer closes in answer to our own close. That end is ours: it
+// does not complete a body that lasts until the peer closes.
+func TestPeerAnswersOurClose(t *testing.T) {
+	p := startPeer(t, engine.SchemeHTTPS, answers(len(get), "HTTP/1.1 200 OK\r\n\r\nabc"))
+	slow := func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		return slowClose{conn}, err
+	}
+	step := read(1)
+	step.Timeout = 100 * time.Millisecond
+	result, err := engine.Run(context.Background(), slow, engine.Sequence{
+		Target: p.target, Connections: []engine.Connection{{Steps: []engine.Step{send(get), step}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := result.Connections[0]
+	equal(t, "read", c.Steps[1].Outcome, engine.OutcomeTimeout)
+	equal(t, "connection", c.Outcome, engine.OutcomeComplete)
+	equal(t, "body", c.Exchanges[0].Response.Content(), "abc")
+	equal(t, "complete", c.Exchanges[0].Response.Complete, false)
+}
+
 // Each way a read ends.
 func TestReadOutcomes(t *testing.T) {
 	const partial = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc"

@@ -389,6 +389,8 @@ type inbox struct {
 	data     []byte
 	arrivals []Arrival
 	full     bool // the peer sent more than the limit
+	// peerEnded is an end that came before we closed, seen with a last response.
+	peerEnded bool
 
 	mu       sync.Mutex
 	changed  chan struct{} // closed and replaced when the fields below change
@@ -419,12 +421,13 @@ func (in *inbox) receive(conn *Conn, endOf func() Outcome) {
 	switch {
 	case errors.Is(err, errLimit) || errors.Is(err, ErrHeadTooLarge):
 		outcome = OutcomeLimit
+	case in.closing.Load() && !in.peerEnded:
+		// Whatever the error: with TLS, the peer may close in answer to us.
+		outcome, err = endOf(), nil
 	case errors.Is(err, io.EOF):
 		outcome, err = OutcomeClosed, nil
 	case outcome == OutcomeFailed && endOf() != OutcomeComplete:
 		outcome, err = endOf(), nil
-	case outcome == OutcomeFailed && in.closing.Load():
-		outcome, err = OutcomeComplete, nil
 	}
 	in.update(func() {
 		in.ended, in.outcome, in.err, in.endedAt = true, outcome, err, time.Now()
@@ -452,6 +455,8 @@ func (in *inbox) readAll(conn *Conn) error {
 		case err != nil:
 			return err
 		case !stream.Head.Interim():
+			// The sequence may close as soon as it knows of this response.
+			in.peerEnded = in.peerEnded || conn.readErr != nil && !in.closing.Load()
 			in.update(func() { in.complete++ })
 		}
 	}
