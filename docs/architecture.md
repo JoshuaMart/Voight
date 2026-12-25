@@ -39,6 +39,7 @@ Tout ce dossier est lisible par toi seul. La variable `VOIGHT_HOME` en choisit u
 | --- | --- |
 | Deuxième lancement | Refuse, et dit où tourne le premier |
 | Arrêt demandé | Coupe les séquences en cours, enregistre ce qu'elles ont fait, puis ferme le projet |
+| Disque plein | N'envoie plus rien, et garde en mémoire les résultats qui attendent de la place |
 | Arrêt brutal | Au lancement suivant, complète les séquences coupées avec tout ce qui avait été vu |
 
 ## Vocabulaire

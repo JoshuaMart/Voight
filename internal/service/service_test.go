@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -506,7 +509,7 @@ func TestInterruptedSequences(t *testing.T) {
 			if v, err := s.Read(t.Context(), ReadRequest{ID: "s1"}); err != nil || v.Sequence.Outcome != "running" || v.Sequence.Connections[0].Steps[0].Size == 0 {
 				t.Errorf("the target has a request that is not recorded: %+v, %v", v, err)
 			}
-			time.Sleep(20 * time.Millisecond)
+			waitRecorded(t, s, "half")
 			interrupt(s, leave)
 			answer := <-done
 			if answer == nil || answer.Outcome != "cancelled" || len(answer.Exchanges) != 1 || answer.Exchanges[0].Status != 200 || answer.Exchanges[0].Outcome != "cancelled" {
@@ -575,5 +578,256 @@ func TestNote(t *testing.T) {
 	}
 	if _, err := s.Note(t.Context(), "owner", NoteRequest{ID: "e9", Text: "a"}); kindOf(err) != KindNotFound {
 		t.Errorf("got %v", err)
+	}
+}
+
+// waitRecorded waits until bytes received by a running sequence are on the disk.
+func waitRecorded(t *testing.T, s *Service, text string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file://"+s.project.store.Path()+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for deadline, found := time.Now().Add(20*time.Second), 0; found == 0; time.Sleep(time.Millisecond) {
+		db.QueryRow("SELECT count(*) FROM journal WHERE instr(data, CAST(? AS BLOB)) > 0", text).Scan(&found)
+		if time.Now().After(deadline) {
+			t.Fatalf("%q is not recorded", text)
+		}
+	}
+}
+
+func shown(e *Excerpt) string {
+	data, _ := e.Content.Data()
+	return string(data)
+}
+
+// What came after the last response asked for is read, found and searched whole.
+func TestLeftover(t *testing.T) {
+	s := newTest(t)
+	const early = "HTTP/1.1 103 Early Hints\r\nLink: </hint>\r\n\r\n"
+	smuggled := response("", strings.Repeat("A", 9000)+"NEEDLE")
+	l := newLab(t, early+early+response("", "ok")+smuggled)
+	get := "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+	a := mustSend(t, s, rawRequest(l.Target, get))
+	c := a.Connections[0]
+	if c.Leftover == nil || c.Leftover.Size != len(smuggled) || c.LeftoverExchange != "e1" {
+		t.Fatalf("got %+v", c)
+	}
+	read := func(r ReadRequest) *Reading {
+		t.Helper()
+		r.ID = "e1"
+		v, err := s.Read(t.Context(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	whole := ""
+	for len(whole) < len(smuggled) {
+		v := read(ReadRequest{Side: "leftover", From: len(whole)})
+		if v.Request != nil || v.Response != nil || shown(v.Leftover) == "" {
+			t.Fatalf("got %+v", v)
+		}
+		whole += shown(v.Leftover)
+	}
+	if whole != smuggled {
+		t.Error("the parts do not make the whole")
+	}
+	if v := read(ReadRequest{Grep: "needle"}); *v.Found != 1 || v.Matches[0].Side != "leftover" || v.Matches[0].Offset != strings.Index(smuggled, "NEEDLE") {
+		t.Errorf("got %+v", v.Matches)
+	}
+	if got := search(t, s, SearchRequest{Text: "NEEDLE"}); got != "e1" {
+		t.Errorf("found %q", got)
+	}
+	if got := search(t, s, SearchRequest{Text: "NEEDLE", In: "request"}); got != "" {
+		t.Errorf("found %q", got)
+	}
+	if data, cut, err := s.Raw(t.Context(), "e1", "leftover"); string(data) != smuggled || cut || err != nil {
+		t.Errorf("got %d bytes, %v, %v", len(data), cut, err)
+	}
+
+	// The interim responses are read the same way.
+	v := read(ReadRequest{})
+	if v.Interim == nil || v.Interim.Count != 2 || v.Leftover == nil || v.Interim.Heads.Size != 2*len(early) {
+		t.Errorf("got %+v", v)
+	}
+	if v = read(ReadRequest{Side: "interim", From: len(early)}); shown(v.Interim.Heads) != early {
+		t.Errorf("got %+v", v.Interim.Heads)
+	}
+	if v = read(ReadRequest{Grep: "</hint>", From: 1}); *v.Found != 2 || len(v.Matches) != 1 || v.Matches[0].Side != "interim" || v.Matches[0].Offset < len(early) {
+		t.Errorf("got %+v", v.Matches)
+	}
+	if data, _, err := s.Raw(t.Context(), "e1", "interim"); string(data) != early+early || err != nil {
+		t.Errorf("got %q, %v", data, err)
+	}
+
+	// A target that speaks first: nothing was asked, and it is found all the same.
+	pause := int64(100)
+	banner := server(t, func(c net.Conn) { io.WriteString(c, "220 BANNER"); io.Copy(io.Discard, c) })
+	answer, err := s.Sequence(t.Context(), "owner", SequenceRequest{Target: banner, Connections: []ConnectionRequest{{ID: "a", Steps: []StepRequest{{Sleep: &pause}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := search(t, s, SearchRequest{Text: "banner"}); got != "e2" || answer.Connections[0].LeftoverExchange != "e2" {
+		t.Errorf("found %q", got)
+	}
+	for _, r := range []ReadRequest{{ID: "e2", Side: "interim"}, {ID: "e1", Side: "leftover", View: "head"}, {ID: "e1", Side: "leftover", JSON: "a"}, {ID: "s1", Side: "leftover"}} {
+		if _, err := s.Read(t.Context(), r); kindOf(err) != KindInvalid {
+			t.Errorf("%+v: got %v", r, err)
+		}
+	}
+}
+
+// server plays a script on each connection.
+func server(t *testing.T, script func(net.Conn)) Target {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer conn.Close(); script(conn) }()
+		}
+	}()
+	return Target{Scheme: "http", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port}
+}
+
+// Every value sent that comes back is reported, whatever carried it and however
+// many there are.
+func TestReflections(t *testing.T) {
+	s := newTest(t)
+	page := strings.Repeat("-", answerBudget-2) + "straddle " // starts in the excerpt, ends after it
+	query := "/?s=straddle"
+	for i := range 25 {
+		page += fmt.Sprintf("value%02d ", i)
+		query += fmt.Sprintf("&p=value%02d", i)
+	}
+	l := newLab(t, response("", page+"c%6Fok1e and cook5"))
+	a := mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: x=cook5; y=c%6Fok1e\r\n\r\n")).Exchanges[0]
+	if len(a.Reflections) != 2 || a.Reflections[0].Value != "cook5" || a.Reflections[1].Value != "c%6Fok1e" || a.ReflectionsCut != "" {
+		t.Errorf("cookies: got %+v", a.Reflections)
+	}
+	a = mustSend(t, s, rawRequest(l.Target, "GET "+query+" HTTP/1.1\r\nHost: a\r\n\r\n")).Exchanges[0]
+	if len(a.Reflections) != maxReflections || a.Reflections[0].Value != "straddle" || a.Reflections[0].Offset != answerBudget-2 || a.Reflections[3].Around != nil {
+		t.Errorf("query: got %+v", a.Reflections)
+	}
+	if a.ReflectionsCut != "6 more values are reflected" {
+		t.Errorf("got %q", a.ReflectionsCut)
+	}
+	if _, cut := reflections(make([]string, maxValues+3), nil, 0); cut != "3 of the values sent were not looked for" {
+		t.Errorf("got %q", cut)
+	}
+}
+
+// The time of an answer counts from the end of the request, and is 0 when it came
+// before.
+func TestWait(t *testing.T) {
+	s := newTest(t)
+	body := strings.Repeat("x", 30<<20)
+	request := rawRequest(Target{}, fmt.Sprintf("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n", len(body))+body)
+	const pause = 500 * time.Millisecond
+	early := server(t, func(c net.Conn) {
+		time.Sleep(pause)
+		io.WriteString(c, "HTTP/1.1 413 No\r\nContent-Length: 0\r\n\r\n")
+		time.Sleep(pause)
+		io.Copy(io.Discard, c)
+	})
+	request.Target = &early
+	if wait := mustSend(t, s, request).Exchanges[0].WaitMS; wait == nil || *wait != 0 {
+		t.Errorf("an answer during the write: got %v", *wait)
+	}
+}
+
+// The name checked and recorded is the one that is resolved, and the bytes stay as
+// typed. The scope refuses it here, so that the test asks no name server.
+func TestUnicodeHost(t *testing.T) {
+	s := newTest(t)
+	if _, err := s.Configure(t.Context(), "owner", ConfigureRequest{Excluded: &[]string{"BÜCHER.test"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Send(t.Context(), "owner", SendRequest{URL: "http://bücher.test:1/"}); kindOf(err) != KindNotSent {
+		t.Errorf("got %v", err)
+	}
+	v, err := s.Read(t.Context(), ReadRequest{ID: "e1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dialed := (Target{"http", "bücher.test", 1}).engine().Address(); v.Exchange.Host != "xn--bcher-kva.test" || dialed != v.Exchange.Host+":1" {
+		t.Errorf("recorded %s, dialed %s", v.Exchange.Host, dialed)
+	}
+	if !strings.Contains(shown(v.Request.Head), "Host: bücher.test:1") {
+		t.Errorf("got %q", shown(v.Request.Head))
+	}
+}
+
+// Once the project has changed, nothing says that it has not.
+func TestOpenWarns(t *testing.T) {
+	s := newTest(t)
+	os.Remove(s.lastPath())
+	if err := os.Mkdir(s.lastPath(), 0o700); err != nil { // its name cannot be written
+		t.Fatal(err)
+	}
+	p, err := s.Open("other", MustCreate)
+	if err != nil || !p.Open || p.Name != "other" || p.Size == 0 || len(p.Warnings) != 1 {
+		t.Errorf("got %+v, %v", p, err)
+	}
+	if c, err := s.Configure(t.Context(), "owner", ConfigureRequest{}); err != nil || c.Project != "other" {
+		t.Errorf("got %+v, %v", c, err)
+	}
+}
+
+// With a full disk, the results of a sequence are said to wait, no other one
+// leaves, and the project does not change.
+func TestFullDisk(t *testing.T) {
+	s := newTest(t)
+	noise := make([]byte, 1<<20)
+	rand.Read(noise)
+	large, small := newLab(t, response("", string(noise))), newLab(t, response("", "ok"))
+	get := "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+	mustSend(t, s, rawRequest(small.Target, get))
+	s.project.store.LimitSize(60 * 4096)
+	_, err := s.Send(t.Context(), "owner", rawRequest(large.Target, get))
+	if kindOf(err) != KindInternal || !strings.Contains(err.Error(), "s2 ran") {
+		t.Fatalf("got %v", err)
+	}
+	if v, err := s.Read(t.Context(), ReadRequest{ID: "s2"}); err != nil || v.Sequence.Outcome != "unwritten" || v.Sequence.Error == "" {
+		t.Errorf("got %+v, %v", v, err)
+	}
+	if r, err := s.Search(t.Context(), SearchRequest{}); err != nil || len(r.Exchanges) != 1 || strings.Join(r.Unwritten, " ") != "s2" {
+		t.Errorf("got %+v, %v", r, err)
+	}
+	if _, err := s.Send(t.Context(), "owner", rawRequest(small.Target, get)); kindOf(err) != KindInternal || !strings.Contains(err.Error(), "nothing was sent") {
+		t.Errorf("got %v", err)
+	}
+	if n := small.connections.Load(); n != 1 {
+		t.Errorf("%d connections were opened", n)
+	}
+	if _, err := s.Open("other", MayCreate); kindOf(err) != KindInternal || !strings.Contains(err.Error(), "test stays open") {
+		t.Errorf("got %v", err)
+	}
+	s.project.store.LimitSize(0)
+	mustSend(t, s, rawRequest(small.Target, get)) // writes what waited first
+	if v, err := s.Read(t.Context(), ReadRequest{ID: "s2"}); err != nil || v.Sequence.Outcome == "unwritten" || len(v.Sequence.Exchanges) != 1 {
+		t.Errorf("got %+v, %v", v, err)
+	}
+	if _, err := s.Open("other", MayCreate); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNotDetailed(t *testing.T) {
+	s, l := newTest(t), newLab(t, strings.Repeat(response("", "ok"), 25))
+	r := rawRequest(l.Target, strings.Repeat("GET / HTTP/1.1\r\nHost: a\r\n\r\n", 25))
+	r.Responses = 25
+	a := mustSend(t, s, r)
+	if len(a.Exchanges) != 25 || a.NotDetailed != 5 || a.Exchanges[19].Body == nil || a.Exchanges[20].Body != nil {
+		t.Errorf("%d exchanges, %d without detail", len(a.Exchanges), a.NotDetailed)
 	}
 }

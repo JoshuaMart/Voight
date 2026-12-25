@@ -3,11 +3,14 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -38,11 +41,19 @@ type Store struct {
 	once    sync.Once
 	closing chan struct{}
 	closed  chan struct{} // the writer is over
+	pending *pending
 
-	recovered int
+	recovered Recovered
 }
 
-// A job is a change that waits for the writer.
+// Recovered is what a crash had interrupted, completed when the file was opened.
+type Recovered struct {
+	Sequences int
+	Browser   int // connections of the browser
+}
+
+// A job is a change that waits for the writer. It may run more than once, so it
+// starts from nothing each time.
 type job struct {
 	change func(*sql.Tx) error
 	done   chan error
@@ -82,7 +93,10 @@ func open(path string, create bool, migrations []string) (*Store, error) {
 	} else if !info.Mode().IsRegular() {
 		return nil, errors.New("not a regular file")
 	}
-	s := &Store{path: path, jobs: make(chan job), closing: make(chan struct{}), closed: make(chan struct{})}
+	if err := inspect(path); err != nil {
+		return nil, err
+	}
+	s := &Store{path: path, jobs: make(chan job), closing: make(chan struct{}), closed: make(chan struct{}), pending: newPending()}
 	if s.write, err = connect(path, "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(ON)"); err != nil {
 		return nil, err
 	}
@@ -97,9 +111,10 @@ func open(path string, create bool, migrations []string) (*Store, error) {
 	}
 	s.reads.SetMaxOpenConns(8)
 	go s.run()
+	go s.retry()
 	if s.recovered, err = s.recover(); err != nil {
 		s.Close()
-		return nil, fmt.Errorf("recovering interrupted sequences: %w", err)
+		return nil, fmt.Errorf("recovering what a crash interrupted: %w", err)
 	}
 	return s, nil
 }
@@ -109,17 +124,67 @@ func connect(path string, pragmas ...string) (*sql.DB, error) {
 	return sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String())
 }
 
+var errForeign = errors.New("not a Voight project")
+
+// inspect refuses the file of another program before SQLite opens it for writing,
+// which would already change its journal mode.
+func inspect(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// The header of the file, then that of its first table: the list of tables.
+	header := make([]byte, 105)
+	switch n, err := io.ReadFull(file, header); {
+	case n == 0 && err == io.EOF:
+		return nil // a new project
+	case err != nil && err != io.ErrUnexpectedEOF:
+		return err
+	case err != nil || !bytes.HasPrefix(header, []byte("SQLite format 3\x00")):
+		return errForeign
+	}
+	version, application := binary.BigEndian.Uint32(header[60:]), binary.BigEndian.Uint32(header[68:])
+	if application == applicationID {
+		return nil
+	}
+	if recent, err := os.Stat(path + "-wal"); err != nil || recent.Size() == 0 {
+		const leaf = 0x0d
+		if application == 0 && version == 0 && header[100] == leaf && binary.BigEndian.Uint16(header[103:]) == 0 {
+			return nil // empty: a project whose creation was cut
+		}
+		return errForeign
+	}
+	// The last changes are beside: SQLite has to read them, and changes nothing.
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}).String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = readFormat(db)
+	return err
+}
+
+// readFormat returns the version of a project, 0 for an empty file.
+func readFormat(db *sql.DB) (version int, err error) {
+	var application, tables int
+	row := db.QueryRow(`SELECT (SELECT application_id FROM pragma_application_id), (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_master)`)
+	if err := row.Scan(&application, &version, &tables); err != nil {
+		return 0, err
+	}
+	if application != applicationID && (application != 0 || tables > 0 || version > 0) {
+		return 0, errForeign
+	}
+	return version, nil
+}
+
 // migrate checks that the file is a project this version can read, and runs the
 // migrations it lacks, all or none.
 func migrate(db *sql.DB, migrations []string) error {
-	var application, version, tables int
-	row := db.QueryRow(`SELECT (SELECT application_id FROM pragma_application_id), (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_master)`)
-	if err := row.Scan(&application, &version, &tables); err != nil {
-		return err
-	}
+	version, err := readFormat(db)
 	switch {
-	case application != applicationID && (tables > 0 || version > 0):
-		return errors.New("not a Voight project")
+	case err != nil:
+		return err
 	case version > len(migrations):
 		return fmt.Errorf("made by a newer version of Voight (format %d, this one knows %d): update Voight", version, len(migrations))
 	case version == len(migrations):
@@ -141,20 +206,22 @@ func migrate(db *sql.DB, migrations []string) error {
 	return tx.Commit()
 }
 
-// Recovered is how many interrupted sequences were completed at the opening.
-func (s *Store) Recovered() int { return s.recovered }
+// Recovered is what was completed at the opening.
+func (s *Store) Recovered() Recovered { return s.recovered }
 
 // Path is the absolute path of the file.
 func (s *Store) Path() string { return s.path }
 
 // Close waits for the changes in progress and closes the file, which then holds
-// everything.
+// everything. Results that still cannot be written are lost, and the error says
+// so. The next opening completes their sequences with what the journal has.
 func (s *Store) Close() error {
 	var err error
 	s.once.Do(func() {
+		err = s.lastRetry()
 		close(s.closing)
 		<-s.closed
-		err = errors.Join(s.reads.Close(), s.write.Close())
+		err = errors.Join(err, s.reads.Close(), s.write.Close())
 	})
 	return err
 }
@@ -191,16 +258,20 @@ func (s *Store) commit(first job) {
 		first.done <- err
 		return
 	}
-	defer tx.Rollback()
-	var done []chan error
+	var made []job
 	for j, more := first, true; more; {
-		if err := attempt(tx, j.change); err != nil {
+		err, whole := attempt(tx, j.change)
+		switch {
+		case !whole:
+			s.separate(tx, append(made, j))
+			return
+		case err != nil:
 			j.done <- err
-		} else {
-			done = append(done, j.done)
+		default:
+			made = append(made, j)
 		}
 		more = false
-		if len(done) < maxGroup {
+		if len(made) < maxGroup {
 			select {
 			case j = <-s.jobs:
 				more = true
@@ -208,25 +279,78 @@ func (s *Store) commit(first job) {
 			}
 		}
 	}
-	err = tx.Commit()
-	for _, d := range done {
-		d <- err
+	if err := tx.Commit(); err != nil {
+		s.separate(tx, made)
+		return
+	}
+	for _, j := range made {
+		j.done <- nil
 	}
 }
 
-// attempt runs a change so that its failure does not undo the others.
-func attempt(tx *sql.Tx, change func(*sql.Tx) error) error {
-	if _, err := tx.Exec("SAVEPOINT change"); err != nil {
+// separate makes the changes of a group again, each in its own transaction. When
+// the disk is full, SQLite undoes a whole transaction and not only the change
+// that had no room: those that have some succeed alone, and each gets its own
+// answer.
+func (s *Store) separate(tx *sql.Tx, group []job) {
+	s.undo(tx)
+	for _, j := range group {
+		j.done <- s.alone(j.change)
+	}
+}
+
+func (s *Store) alone(change func(*sql.Tx) error) error {
+	tx, err := s.write.Begin()
+	if err != nil {
 		return err
 	}
-	err := change(tx)
+	if err = change(tx); err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
+		s.undo(tx)
+	}
+	return err
+}
+
+// undo ends a transaction that failed. SQLite may have undone it already, or
+// still hold it after a commit without effect, which the driver does not know:
+// left there, it would refuse the next one. Hence the second rollback.
+func (s *Store) undo(tx *sql.Tx) {
+	tx.Rollback()
+	s.write.Exec("ROLLBACK")
+}
+
+// attempt runs a change so that its failure does not undo the others. whole is
+// false when it did all the same.
+func attempt(tx *sql.Tx, change func(*sql.Tx) error) (err error, whole bool) {
+	if _, err := tx.Exec("SAVEPOINT change"); err != nil {
+		return err, false
+	}
+	if err = change(tx); err != nil {
 		if _, e := tx.Exec("ROLLBACK TO change"); e != nil {
-			return errors.Join(err, e)
+			return err, false
 		}
 	}
-	_, e := tx.Exec("RELEASE change")
-	return errors.Join(err, e)
+	if _, e := tx.Exec("RELEASE change"); e != nil {
+		return e, false
+	}
+	return err, true
+}
+
+// LimitSize bounds the size of the file, in bytes: past it, changes fail as they
+// do on a full disk, which is how the tests fill one. Zero removes the bound.
+func (s *Store) LimitSize(size int64) error {
+	var page int64
+	if err := s.write.QueryRow("PRAGMA page_size").Scan(&page); err != nil {
+		return err
+	}
+	pages := int64(1<<32 - 2) // the most that SQLite takes
+	if size > 0 {
+		pages = max(size/page, 1)
+	}
+	_, err := s.write.Exec(fmt.Sprintf("PRAGMA max_page_count = %d", pages))
+	return err
 }
 
 // Export writes the project to a new file, complete on its own.
@@ -263,6 +387,15 @@ func putBlob(tx *sql.Tx, data []byte) (int64, error) {
 		kept = []byte{} // NULL otherwise
 	}
 	return insert(tx, "INSERT INTO blob (hash, size, data) VALUES (?, ?, ?)", hash[:], len(data), kept)
+}
+
+// putCut stores bytes of which only the first are there, when size is larger.
+// Nothing tells what the others were, so these are not shared.
+func putCut(tx *sql.Tx, data []byte, size int64) (int64, error) {
+	if size == int64(len(data)) {
+		return putBlob(tx, data)
+	}
+	return insert(tx, "INSERT INTO blob (hash, size, data) VALUES (NULL, ?, ?)", size, append([]byte{}, data[:min(len(data), MaxBody)]...))
 }
 
 func insert(tx *sql.Tx, query string, args ...any) (int64, error) {

@@ -114,8 +114,9 @@ func TestRecord(t *testing.T) {
 	if first := c.Steps[0]; first.Kind != "send" || first.Outcome != "complete" || first.Writes != 3 || first.Written != int64(len(get)) || len(first.Detail.Split) != 2 {
 		t.Errorf("got step %+v", first)
 	}
-	if string(c.Leftover) != "extra" && string(c.Leftover) != "" { // it may come late
-		t.Errorf("got leftover %q", c.Leftover)
+	// The end of an answer may come late.
+	if l := must[*Leftover](t)(s.Leftover(ctx, q.Exchanges[1].ID)); l != nil && (string(l.Bytes) != "extra" || l.Size != 5 || l.At.IsZero() || c.Leftover != q.Exchanges[1].ID) {
+		t.Errorf("got leftover %+v of exchange %d", l, c.Leftover)
 	}
 	for i, e := range q.Exchanges {
 		if e.Method != "GET" || e.Path != "/a?b=1" || e.Status != 200 || e.Type != "text/html" || e.Outcome != "complete" || e.Wait < 0 || e.ResponseSize != 2 {
@@ -239,8 +240,8 @@ func TestRecover(t *testing.T) {
 	s.Close()
 
 	s = reopen(t, s.Path())
-	if s.Recovered() != 1 {
-		t.Fatalf("%d sequences recovered", s.Recovered())
+	if s.Recovered() != (Recovered{Sequences: 1}) {
+		t.Fatalf("recovered %+v", s.Recovered())
 	}
 	q := must[*Sequence](t)(s.Sequence(ctx, r.ID()))
 	if q.Outcome != OutcomeInterrupted || q.End.IsZero() || len(q.Exchanges) != 4 {
@@ -273,7 +274,7 @@ func TestRecover(t *testing.T) {
 		t.Errorf("got a wait of %v", q.Exchanges[0].Wait)
 	}
 	s.Close()
-	if s = reopen(t, s.Path()); s.Recovered() != 0 {
+	if s = reopen(t, s.Path()); s.Recovered() != (Recovered{}) {
 		t.Error("the sequence is recovered twice")
 	}
 }
@@ -323,7 +324,8 @@ func TestFormats(t *testing.T) {
 	}
 
 	// An older file runs what it lacks, and keeps its content.
-	first := []string{"CREATE TABLE sequence (id INTEGER PRIMARY KEY, actor TEXT, at INT, scheme TEXT, host TEXT, port INT, ended_at INT); INSERT INTO sequence (id, ended_at) VALUES (7, 1)"}
+	first := []string{"CREATE TABLE sequence (id INTEGER PRIMARY KEY, actor TEXT, at INT, scheme TEXT, host TEXT, port INT, ended_at INT); INSERT INTO sequence (id, ended_at) VALUES (7, 1)" +
+		"; CREATE TABLE connection (id INT, sequence_id INT, actor TEXT, dialed_at INT, connected_at INT, ready_at INT, ended_at INT, scheme TEXT, host TEXT, port INT)"}
 	s := must[*Store](t)(open(path, true, first))
 	s.Close()
 	if _, err := open(path, false, append(first, "ALTER TABLE sequence ADD COLUMN x INT", "broken")); err == nil {
@@ -344,15 +346,6 @@ func TestFormats(t *testing.T) {
 		t.Error("a newer file was changed")
 	}
 
-	other := filepath.Join(dir, "other.db")
-	db := must[*sql.DB](t)(connect(other))
-	if _, err := db.Exec("CREATE TABLE a (b)"); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	if _, err := Open(other, false); err == nil || !strings.Contains(err.Error(), "not a Voight project") {
-		t.Errorf("another database: got %v", err)
-	}
 	text := filepath.Join(dir, "text")
 	os.WriteFile(text, []byte(strings.Repeat("hello ", 100)), 0o600)
 	if _, err := Open(text, false); err == nil {

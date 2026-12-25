@@ -32,6 +32,23 @@ Connect to the target first, with the browser's ALPN list limited to what Voight
 
 When a rule changes a request, both forms are recorded, and the exchange shows the one that left.
 
+Read the browser with `engine.NewRequestReader`, and write to the target through `engine.Conn`.
+
+## Recording {#recording}
+
+The proxy does not know what comes next, and an exchange may stay open for hours. The writer comes with the proxy; the schema and the recovery are there.
+
+| When | What is written |
+| --- | --- |
+| The connection opens | `connection`, without a sequence nor an end |
+| The head of a request leaves | `exchange` without an outcome, and `request`, incomplete. The browser's own bytes too when a rule changed them |
+| Bytes go either way | `journal`, with their direction and offset. Past 10 MB of a message, their number alone |
+| The request has left whole | `send` takes its bytes out of the journal |
+| The response ends | `response` takes its own, and the exchange gets its outcome |
+| A WebSocket message ends | `message`. Its frames do not go to the journal, and the exchange of the handshake stays open |
+
+One change writes a fact and removes its pieces of the journal.
+
 ## WebSocket
 
 After a 101, record messages and not frames: reassemble fragments and undo `permessage-deflate` for display. Forward the frames as received. The exchange stays open, so readers of the store must accept an exchange without an end.

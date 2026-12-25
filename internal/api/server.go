@@ -152,7 +152,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 // A RawRequest asks for a side of an exchange as it was on the wire.
 type RawRequest struct {
 	ID   string `json:"id"`
-	Side string `json:"side,omitzero"` // the response by default
+	Side string `json:"side,omitzero"` // as in a read, the response by default
 }
 
 func raw(s *service.Service) http.Handler {

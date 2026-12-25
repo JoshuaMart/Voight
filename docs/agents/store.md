@@ -16,17 +16,18 @@ erDiagram
   EXCHANGE }o--o| EXCHANGE : "replay of"
 ```
 
-Connections, sends, responses, and messages are facts. A request is a range of the bytes sent on a connection, and an exchange pairs it with a response: both are readings of the facts ([pairing](sequences.md#pairing)). Do not merge them into a request and response row: a desync then has nowhere to be recorded.
+Connections, sends, responses, and messages are facts. A request is a range of the bytes sent on a connection, and an exchange pairs it with a response: both are readings ([pairing](sequences.md#pairing)). One row for both would leave a desync nowhere to be recorded.
 
 | Case | How it is stored |
 | --- | --- |
-| Browser traffic | A connection without a sequence |
+| Browser traffic | A connection without a sequence, written [as it happens](proxy.md#recording) |
 | A request changed by a rule | The send holds the bytes that left. The bytes the browser sent are kept beside them, on the request |
 | A WebSocket | The handshake is an exchange; its messages hang from the connection, with a direction and a time |
 | A response nobody asked for | An exchange without a request |
+| Bytes after the last response expected | On the connection, and read with the last exchange answered before them |
 | A refused request | An exchange without a send, with its bytes and the reason |
 
-The schema and its comments are in `internal/store/schema.go`. It already has the browser's traffic and the WebSocket messages.
+The schema and its comments are in `internal/store/schema.go`. A send has its offset in the bytes of its connection, so that one request is found without reading the others.
 
 ## Recording a sequence
 
@@ -34,15 +35,23 @@ The schema and its comments are in `internal/store/schema.go`. It already has th
 2. While it runs, what the engine observes goes to `journal`, without making it wait.
 3. At the end, one change writes the facts and the readings, and removes the journal.
 
-At the opening of a file, a sequence without an end was cut by a crash. It is completed from its journal, and its outcome is `interrupted`.
+If the journal cannot be written, the sequence is stopped.
+
+## After a crash
+
+At the opening of a file, whatever has no end is completed from the journal, with the outcome `interrupted`. An exchange already there keeps its identifier.
 
 | Case | What the record says |
 | --- | --- |
 | A send in the journal | It left |
-| A send that is not there | `written` is NULL: it may have left just before the crash. Its requests appear in the history, without a response |
-| The scope refuses, or a connection cannot open | The exchanges are recorded with the reason, in `unsent` |
+| A send of a sequence that is not there | `written` is NULL: it may have left just before the crash. Its requests appear in the history, without a response |
+| A message cut at 10 MB | Its size, and no hash: nothing tells what the end was |
 
-If the journal cannot be written, the sequence is stopped: sending without a record is worse than half a test.
+## Full disk {#full-disk}
+
+SQLite then undoes the whole transaction, not the change that had no room. The changes of a group are made again one by one, so a change may run twice: it starts from nothing each time.
+
+Results without room stay in memory, and the sequence reads as `unwritten`. They are tried again in the background, before the next sequence, and at the closing. Nothing is sent meanwhile, which bounds that memory. A closing that fails says which results it loses; the next opening completes them from the journal.
 
 ## Contracts
 
@@ -50,7 +59,7 @@ If the journal cannot be written, the sequence is stopped: sending without a rec
 | --- | --- |
 | Facts are never updated once complete. Tags and notes live apart | A replay and a report cite them |
 | A send is recorded before its first byte leaves | A crash must not leave traffic without a trace |
-| If the record fails, the send does not happen | Same reason. The browser's traffic is the exception: it goes on, and the gap is shown |
+| If the record fails, the send does not happen | Same reason. The browser's traffic goes on, and the gap is shown |
 | Method, host, path, status, and type are derived columns, rebuilt by a command | A better parser must be able to run on old projects |
 | Bodies and sends are stored once, by SHA-256 of the bytes on the wire | The same bundle is downloaded a hundred times |
 | A body is kept whole up to 10 MB, then cut. A cut body keeps its full size, its hash, and a flag | A comparison must not say that two cut bodies are equal |
@@ -58,11 +67,11 @@ If the journal cannot be written, the sequence is stopped: sending without a rec
 
 ## SQLite
 
-- Driver `modernc.org/sqlite`: no cgo, so one static binary. Slower than the C one, which does not matter here.
+- Driver `modernc.org/sqlite`: no cgo, so one static binary.
 - WAL mode, one writer goroutine that groups inserts, many readers.
 - The proxy hands over data and never waits on a query, except for the rule above on sends from the agent.
-- A change of format is a new entry of `migrations`, run in one transaction. Never edit one that was released. A file made by a newer version is refused and left as it is.
-- `synchronous` is FULL: a commit waits for the disk. Grouping keeps it cheap.
+- A change of format is a new entry of `migrations`, run in one transaction. Never edit one that was released. A file from a newer version, or from another program, is refused before SQLite opens it for writing.
+- `synchronous` is FULL. Grouping keeps it cheap.
 - Text has no index. It would weigh more than the traffic, and a scan on several cores reads 10,000 pages of 90 KB in about two seconds. Filters on columns run first.
 - With WAL, copying the main file alone loses the latest writes. An export uses `VACUUM INTO`.
 

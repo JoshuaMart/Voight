@@ -7,6 +7,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/netip"
@@ -122,6 +123,10 @@ type Project struct {
 	// Recovered is the number of sequences that a crash had interrupted, completed
 	// when the project was opened. Only the answer to an opening has it.
 	Recovered int `json:"recovered,omitzero"`
+	// RecoveredBrowser is the same for the connections of the browser.
+	RecoveredBrowser int `json:"recovered_browser,omitzero"`
+	// Warnings are what went wrong around an opening that succeeded.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 const extension = ".db"
@@ -201,7 +206,9 @@ const (
 )
 
 // Open opens a project and closes the one that was open, with its connections.
-// When it fails, the open project stays open.
+// When it fails, the open project stays open. It fails when results of that one
+// wait for room on the disk, since closing it would lose them. Once the project
+// has changed, what goes wrong is a warning.
 func (s *Service) Open(name string, creation Creation) (*Project, error) {
 	path, err := s.projectPath(name)
 	if err != nil {
@@ -217,12 +224,18 @@ func (s *Service) Open(name string, creation Creation) (*Project, error) {
 		return nil, invalid("the project %q already exists", name)
 	case !exists && creation == MustExist:
 		return nil, &Error{Kind: KindNotFound, Message: "no project is named \"" + name + "\""}
-	case exists:
-		s.mu.RLock()
-		current := s.project
-		s.mu.RUnlock()
+	}
+	s.mu.RLock()
+	current := s.project
+	s.mu.RUnlock()
+	if info != nil {
 		if d := describe(name, path, info, current); d.Open {
 			return &d, nil
+		}
+	}
+	if current != nil {
+		if err := current.store.WritePending(); err != nil {
+			return nil, &Error{Kind: KindInternal, Message: fmt.Sprintf("the project %s stays open: %s", current.name, err)}
 		}
 	}
 	p, err := openProject(name, path, creation != MustExist)
@@ -238,19 +251,24 @@ func (s *Service) Open(name string, creation Creation) (*Project, error) {
 	if stopped {
 		return nil, errors.Join(errStopping, p.close(errStopping))
 	}
+	d := Project{Name: name, Path: path, Open: true}
 	if previous != nil {
 		if err := previous.close(errProjectClosed); err != nil {
-			return nil, wrap(err, "")
+			d.Warnings = append(d.Warnings, fmt.Sprintf("the project %s was not closed well: %s", previous.name, err))
 		}
 	}
 	if err := os.WriteFile(s.lastPath(), []byte(name), 0o600); err != nil {
-		return nil, wrap(err, "")
+		d.Warnings = append(d.Warnings, "the next start will not open this project by itself: "+err.Error())
 	}
-	if info, err = os.Stat(path); err != nil {
-		return nil, wrap(err, "")
+	if info, err := os.Stat(path); err != nil {
+		d.Warnings = append(d.Warnings, err.Error())
+	} else {
+		warnings := d.Warnings
+		d = describe(name, path, info, p)
+		d.Warnings = warnings
 	}
-	d := describe(name, path, info, p)
-	d.Recovered = p.store.Recovered()
+	recovered := p.store.Recovered()
+	d.Recovered, d.RecoveredBrowser = recovered.Sequences, recovered.Browser
 	return &d, nil
 }
 

@@ -11,10 +11,11 @@ const applicationID = 0x566f6967
 // something_id refers to the table something.
 var migrations = []string{`
 -- The bytes of bodies and sends, once each. data stops at 10 MB: it is cut when
--- it is shorter than size. The hash is that of all the bytes.
+-- it is shorter than size. The hash is that of all the bytes, NULL when they were
+-- cut and a crash hid the end: nothing says that two of these are equal.
 CREATE TABLE blob (
 	id   INTEGER PRIMARY KEY,
-	hash BLOB NOT NULL UNIQUE,
+	hash BLOB UNIQUE,
 	size INTEGER NOT NULL,
 	data BLOB NOT NULL
 ) STRICT;
@@ -50,13 +51,16 @@ CREATE TABLE connection (
 	ready_at        INTEGER,
 	tls             TEXT, -- JSON
 	client_tls      TEXT, -- JSON, on the browser's side
-	ended_at        INTEGER,
+	ended_at        INTEGER, -- NULL while it is open
 	outcome         TEXT,
 	error           TEXT NOT NULL DEFAULT '',
-	leftover_id     INTEGER REFERENCES blob,
-	leftover_at     INTEGER
+	unparsed        INTEGER NOT NULL DEFAULT 0, -- bytes sent in which no request was read, such as those of a tunnel
+	leftover_id     INTEGER REFERENCES blob, -- what came after the last response expected
+	leftover_at     INTEGER,
+	leftover_exchange_id INTEGER REFERENCES exchange -- the one it is read with: the last answered before it
 ) STRICT;
 CREATE INDEX connection_sequence ON connection(sequence_id);
+CREATE INDEX connection_browser_open ON connection(id) WHERE sequence_id IS NULL AND ended_at IS NULL;
 
 CREATE TABLE step (
 	connection_id INTEGER NOT NULL REFERENCES connection,
@@ -71,21 +75,26 @@ CREATE TABLE step (
 	PRIMARY KEY (connection_id, position)
 ) STRICT, WITHOUT ROWID;
 
--- Recorded before its first byte leaves. The bytes sent on a connection are the
--- first "written" bytes of each send, in the order of id.
+-- The bytes sent on a connection are the first "written" bytes of each send, in
+-- the order of id. Those of a sequence are recorded before the first one leaves.
+-- Those of the browser are, once their request has left whole: before that, they
+-- are in the journal.
 CREATE TABLE send (
 	id            INTEGER PRIMARY KEY AUTOINCREMENT,
 	connection_id INTEGER NOT NULL REFERENCES connection,
 	step          INTEGER, -- NULL for the browser
 	at            INTEGER NOT NULL,
+	start         INTEGER NOT NULL, -- in the bytes sent on the connection
 	blob_id       INTEGER NOT NULL REFERENCES blob,
 	written       INTEGER, -- NULL when nobody knows: it runs, or a crash hid it
 	writes        TEXT     -- JSON
 ) STRICT;
-CREATE INDEX send_connection ON send(connection_id);
+CREATE INDEX send_connection ON send(connection_id, start);
+CREATE UNIQUE INDEX send_step ON send(connection_id, step) WHERE step IS NOT NULL;
 
 -- What the pairing found. The columns from method on are derived from the bytes
--- and can be rebuilt.
+-- and can be rebuilt. One of the browser is there from the head of its request
+-- on, and stays open for as long as its response, or its WebSocket, lasts.
 CREATE TABLE exchange (
 	id            INTEGER PRIMARY KEY AUTOINCREMENT,
 	sequence_id   INTEGER REFERENCES sequence,
@@ -113,7 +122,8 @@ CREATE INDEX exchange_host ON exchange(host);
 
 -- A range of the bytes sent on the connection. blob_id holds bytes that did not
 -- leave: those of an unsent request, or those of the browser when a rule changed
--- them.
+-- them. In that case it is written with the head. When it holds a head that
+-- announces a body and no body, the body left as the browser sent it.
 CREATE TABLE request (
 	id            INTEGER PRIMARY KEY AUTOINCREMENT,
 	exchange_id   INTEGER NOT NULL UNIQUE REFERENCES exchange,
@@ -180,15 +190,20 @@ CREATE TABLE setting (
 ) STRICT;
 CREATE INDEX setting_name ON setting(name, id);
 
--- What a running sequence did so far, removed once its results are recorded.
+-- What was sent and received and is not in the tables above yet, piece by piece.
+-- For a sequence, that is all it did, until its end. For the browser, the request
+-- on its way until it has left whole, and the response until it ends: a message
+-- past 10 MB goes on without its data.
 CREATE TABLE journal (
 	id            INTEGER PRIMARY KEY AUTOINCREMENT,
 	connection_id INTEGER NOT NULL REFERENCES connection,
-	step          INTEGER, -- of the write, NULL for bytes received
-	started_at    INTEGER NOT NULL,
-	ended_at      INTEGER NOT NULL,
+	outgoing      INTEGER NOT NULL, -- towards the target
+	step          INTEGER, -- of the send that has the bytes, NULL when data has them
+	start         INTEGER NOT NULL, -- in the bytes of that direction
 	size          INTEGER NOT NULL,
-	data          BLOB     -- the bytes received
+	data          BLOB,    -- shorter than size when the rest was not kept
+	started_at    INTEGER NOT NULL,
+	ended_at      INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX journal_connection ON journal(connection_id);
 `}

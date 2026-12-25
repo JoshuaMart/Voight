@@ -182,11 +182,7 @@ func (w *writer) excerpt(what string, e *service.Excerpt, more string) {
 	}
 	w.data(content)
 	if left := e.Size - e.From - len(content); left > 0 {
-		if more == "" {
-			w.line("cut: %d bytes left", left)
-		} else {
-			w.line("cut: %d bytes left, read on with: %s --from %d", left, more, e.From+len(content))
-		}
+		w.line("cut: %d bytes left, read on with: %s --from %d", left, more, e.From+len(content))
 	}
 }
 
@@ -198,10 +194,28 @@ func (w *writer) answer(a *service.Answer) {
 		w.excerpt("body", a.Body, "read "+a.ID+" --body")
 	}
 	for _, r := range a.Reflections {
+		if r.Around == nil {
+			w.line("%s is reflected at offset %d of the body: read %s --body --from %[2]d", inline(r.Value), r.Offset, a.ID)
+			continue
+		}
 		w.line("%s is reflected at offset %d of the body:", inline(r.Value), r.Offset)
 		if around, err := r.Around.Data(); err == nil {
 			w.data(around)
 		}
+	}
+	if a.ReflectionsCut != "" {
+		w.line("cut: %s, find one with: read %s --grep VALUE", a.ReflectionsCut, a.ID)
+	}
+}
+
+// answers writes the exchanges of a sequence.
+func (w *writer) answers(s *service.Sequence) {
+	for i := range s.Exchanges {
+		w.answer(&s.Exchanges[i])
+	}
+	if n := s.NotDetailed; n > 0 {
+		first := s.Exchanges[len(s.Exchanges)-n].ID
+		w.line("cut: the notices and the bodies of the last %d exchanges are not shown, read each with: read %s", n, first)
 	}
 }
 
@@ -211,9 +225,7 @@ func Send(s *service.Sequence) string {
 	if s.WaitedMS > 0 {
 		w.line("held back %s by the rate", millis(s.WaitedMS))
 	}
-	for i := range s.Exchanges {
-		w.answer(&s.Exchanges[i])
-	}
+	w.answers(s)
 	for _, c := range s.Connections {
 		if len(s.Exchanges) == 0 {
 			w.line("%s  no request found in the bytes  ended by: %s", s.ID, c.Outcome)
@@ -223,12 +235,17 @@ func Send(s *service.Sequence) string {
 	return w.String()
 }
 
+const leftover = "leftover, after the last response asked for"
+
 func (w *writer) connectionEnd(c *service.Connection) {
 	if c.Error != "" {
 		w.line("connection: %s", inline(c.Error))
 	}
+	if c.Unparsed > 0 {
+		w.line("%d bytes sent are not read as requests", c.Unparsed)
+	}
 	if c.Leftover != nil {
-		w.excerpt("leftover, after the last response asked for", c.Leftover, "")
+		w.excerpt(leftover, c.Leftover, "read "+c.LeftoverExchange+" --leftover")
 	}
 }
 
@@ -254,9 +271,7 @@ func Sequence(s *service.Sequence) string {
 		}
 		w.connectionEnd(&c)
 	}
-	for i := range s.Exchanges {
-		w.answer(&s.Exchanges[i])
-	}
+	w.answers(s)
 	return w.String()
 }
 
@@ -304,6 +319,9 @@ func Search(r *service.SearchResult) string {
 	if r.Before != "" {
 		w.line("more: add --before %s", r.Before)
 	}
+	if len(r.Unwritten) > 0 {
+		w.line("not here: the exchanges of %s, which cannot be written yet", strings.Join(r.Unwritten, ", "))
+	}
 	return w.String()
 }
 
@@ -322,26 +340,45 @@ func Reading(r *service.Reading) string {
 		w.line("note by %s, %s: %s", n.Actor, n.At.Format(time.RFC3339), inlineNote(n.Text))
 	}
 	w.message("request", r.Request, "read "+id+" --request")
-	for i := range r.Interim {
-		w.message("interim response", &r.Interim[i], "")
+	if r.Interim != nil {
+		w.notices("interim responses", r.Interim.Notices)
+		w.excerpt(fmt.Sprintf("heads of %d interim responses", r.Interim.Count), r.Interim.Heads, "read "+id+" --interim")
 	}
 	w.message("response", r.Response, "read "+id+" --response")
+	if r.Leftover != nil {
+		w.excerpt(leftover, r.Leftover, "read "+id+" --leftover")
+	}
+	again := "read " + id
+	if r.Asked.Side != "" {
+		again += " --" + r.Asked.Side
+	}
 	if r.Found != nil {
 		w.line("found %d times", *r.Found)
 		for _, m := range r.Matches {
-			w.line("%s %s at offset %d:", m.Side, m.View, m.Offset)
+			w.line("%s at offset %d:", strings.TrimSpace(m.Side+" "+m.View), m.Offset)
 			if around, err := m.Around.Data(); err == nil {
 				w.data(around)
 			}
 		}
-		if left := *r.Found - len(r.Matches); left > 0 {
-			w.line("cut: %d places not shown", left)
+		if next := r.Asked.From + len(r.Matches); next < *r.Found {
+			w.line("cut: %d places left, read on with: %s --grep %s --from %d", *r.Found-next, again, argument(r.Asked.Grep), next)
 		}
 	}
 	if r.Value != nil {
-		w.excerpt("value", r.Value, "")
+		w.excerpt("value", r.Value, again+" --json-path "+argument(r.Asked.JSON))
 	}
 	return w.String()
+}
+
+// argument writes a value for a command line.
+func argument(s string) string {
+	safe := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-/:@", r)
+	}
+	if s != "" && s[0] != '-' && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(Escape([]byte(s)), "'", `'\''`) + "'"
 }
 
 // inlineNote keeps a comment whole: it comes from the owner or an agent.
@@ -354,17 +391,11 @@ func (w *writer) message(side string, m *service.Message, more string) {
 		return
 	}
 	w.notices(side, m.Notices)
-	read := func(view string) string {
-		if more == "" {
-			return ""
-		}
-		return more + " --" + view
-	}
 	if m.Head != nil {
-		w.excerpt(side+" head", m.Head, read("head"))
+		w.excerpt(side+" head", m.Head, more+" --head")
 	}
 	if m.Body != nil {
-		w.excerpt(side+" body", m.Body, read("body"))
+		w.excerpt(side+" body", m.Body, more+" --body")
 	}
 }
 
@@ -413,6 +444,12 @@ func Project(p *service.Project) string {
 	line := strings.Join(parts, "  ") + "\n"
 	if p.Recovered > 0 {
 		line += fmt.Sprintf("sequences that a crash interrupted: %d, their exchanges say \"interrupted\"\n", p.Recovered)
+	}
+	if p.RecoveredBrowser > 0 {
+		line += fmt.Sprintf("connections of the browser that a crash cut: %d\n", p.RecoveredBrowser)
+	}
+	for _, warning := range p.Warnings {
+		line += "warning: " + warning + "\n"
 	}
 	return line
 }

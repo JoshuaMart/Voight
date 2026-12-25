@@ -337,13 +337,15 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	var r service.ReadRequest
 	request := flags.Bool("request", false, "the request only")
 	response := flags.Bool("response", false, "the response only")
+	interim := flags.Bool("interim", false, "the interim responses only, 100 to 199, as one text")
+	leftover := flags.Bool("leftover", false, "only what came after the last response asked for")
 	head := flags.Bool("head", false, "the head only")
 	body := flags.Bool("body", false, "the body only, without its chunks and compression; that of the response by default")
-	flags.IntVar(&r.From, "from", 0, "first `byte` of the head or the body to show")
+	flags.IntVar(&r.From, "from", 0, "first `byte` to show of the head, the body, the interim responses, the leftover, or the JSON value; first place with --grep")
 	flags.IntVar(&r.Length, "length", 0, "`number` of bytes to show")
 	flags.StringVar(&r.Grep, "grep", "", "show the places where this `text` is, whatever its case")
 	flags.StringVar(&r.JSON, "json-path", "", "show the value at this `path` of a JSON body, such as user.roles[0]")
-	raw := flags.Bool("raw", false, "write the exact bytes of the response, or of the request with --request")
+	raw := flags.Bool("raw", false, "write the exact bytes of the response, or of the request, the interim responses or the leftover with their option")
 	asJSON := jsonFlag(flags)
 	others, err := parse(flags, args, 1, 1)
 	if err != nil {
@@ -351,6 +353,12 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	}
 	r.ID = others[0]
 	switch {
+	case *interim && *leftover, (*interim || *leftover) && (*request || *response || *head || *body):
+		return usageError("--interim and --leftover each go alone")
+	case *interim:
+		r.Side = "interim"
+	case *leftover:
+		r.Side = "leftover"
 	case *request && *response, *head && *body:
 		// Both is what comes without either.
 	case *request:
@@ -368,7 +376,7 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 		return c.call(ctx, "read", r, *asJSON)
 	}
 	if r != (service.ReadRequest{ID: r.ID, Side: r.Side}) || *asJSON {
-		return usageError("--raw gives a whole request or response: it only goes with --request or --response")
+		return usageError("--raw gives all the bytes: it only goes with --request, --response, --interim or --leftover")
 	}
 	return c.call(ctx, "raw", api.RawRequest{ID: r.ID, Side: r.Side}, false)
 }

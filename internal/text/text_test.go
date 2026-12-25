@@ -66,3 +66,45 @@ func TestLongValuesAreCut(t *testing.T) {
 		t.Errorf("got %d bytes: %s", len(line), line)
 	}
 }
+
+// Nothing is left out in silence, and each cut names a call that reads on.
+func TestCuts(t *testing.T) {
+	long := service.NewBytes([]byte("abc"))
+	excerpt := &service.Excerpt{Content: long, Size: 9}
+	s := &service.Sequence{NotDetailed: 2, Connections: []service.Connection{{Leftover: excerpt, LeftoverExchange: "e4", Unparsed: 7}}}
+	for _, id := range []string{"e3", "e4", "e5"} {
+		s.Exchanges = append(s.Exchanges, service.Answer{Exchange: service.Exchange{ID: id, Actor: "owner"}})
+	}
+	s.Exchanges[0].Reflections = []service.Reflection{{Value: "va\nl", Offset: 12}}
+	s.Exchanges[0].ReflectionsCut = "3 more values are reflected"
+	count := 30
+	reading := &service.Reading{
+		Exchange: &service.Exchange{ID: "e3", Actor: "owner"}, Interim: &service.Interim{Count: 2, Heads: excerpt}, Leftover: excerpt,
+		Found: &count, Matches: make([]service.Match, 20), Value: excerpt,
+		Asked: service.ReadRequest{Side: "request", Grep: "it's", From: 5, JSON: "a[0]"},
+	}
+	for _, test := range []struct {
+		text string
+		want []string
+	}{
+		{Send(s), []string{
+			"cut: the notices and the bodies of the last 2 exchanges are not shown, read each with: read e4\n",
+			`va\nl is reflected at offset 12 of the body: read e3 --body --from 12` + "\n",
+			"cut: 3 more values are reflected, find one with: read e3 --grep VALUE\n",
+			"read on with: read e4 --leftover --from 3\n", "7 bytes sent are not read as requests\n",
+		}},
+		{Reading(reading), []string{
+			"read on with: read e3 --interim --from 3\n", "read on with: read e3 --leftover --from 3\n",
+			`cut: 5 places left, read on with: read e3 --request --grep 'it'\''s' --from 25` + "\n",
+			"read on with: read e3 --request --json-path 'a[0]' --from 3\n",
+		}},
+		{Search(&service.SearchResult{Unwritten: []string{"s4"}}), []string{"not here: the exchanges of s4"}},
+		{Project(&service.Project{Name: "a", Warnings: []string{"careful"}, RecoveredBrowser: 2}), []string{"warning: careful\n", "a crash cut: 2\n"}},
+	} {
+		for _, want := range test.want {
+			if !strings.Contains(test.text, want) {
+				t.Errorf("%q is not in\n%s", want, test.text)
+			}
+		}
+	}
+}

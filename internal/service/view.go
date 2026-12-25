@@ -136,22 +136,28 @@ func (m *message) content() (body []byte, encoding, problem string) {
 
 func (m *message) head() []byte { return m.Raw[:len(m.Raw)-len(m.Body.Bytes)] }
 
-// request reads the request that resp answers, if any.
+// request reads the request that resp answers, if any, and judges it on what was
+// sent after it.
 func (p *project) request(ctx context.Context, exchange int64, resp *message) (*message, error) {
 	stored, err := p.store.Request(ctx, exchange)
 	if err != nil {
 		return nil, err
 	}
 	parsed, _ := engine.ParseRequest(stored.Bytes)
-	if len(stored.Next) > 0 && len(stored.Bytes) > 0 && (resp == nil || resp.Framing != engine.FramingTunnel) {
-		// What follows tells whether the length announced is right.
-		if all, _ := engine.ParseRequests(slices.Concat(stored.Bytes, stored.Next)); len(all[0].Raw) == len(parsed.Raw) {
-			parsed = all[0]
+	if resp == nil || resp.Framing != engine.FramingTunnel {
+		next, size, err := p.store.Next(ctx, exchange)
+		if err != nil {
+			return nil, err
 		}
+		parsed.CheckNext(next, size)
 	}
+	return newRequest(parsed, stored), nil
+}
+
+func newRequest(parsed *engine.Request, stored *store.Request) *message {
 	m := &message{Message: parsed.Message, kept: int64(len(stored.Bytes)), size: stored.Size, start: stored.Start, end: stored.End}
 	m.finish(stored.Complete)
-	return m, nil
+	return m
 }
 
 // finish corrects what the parser concluded from bytes that were not all kept.
@@ -260,13 +266,16 @@ type Answer struct {
 	// Reflections are the places, out of the excerpt, where a value sent comes
 	// back.
 	Reflections []Reflection `json:"reflections,omitempty"`
+	// ReflectionsCut says what Reflections lacks, if anything.
+	ReflectionsCut string `json:"reflections_cut,omitzero"`
 }
 
-// A Reflection is a value of the request found in the body of the response.
+// A Reflection is a value of the request found in the body of the response. The
+// first ones come with what is around them.
 type Reflection struct {
 	Value  string `json:"value"`
 	Offset int    `json:"offset"` // in the content of the body
-	Around Bytes  `json:"around"`
+	Around *Bytes `json:"around,omitzero"`
 }
 
 // A Sequence is a sequence with what became of it.
@@ -277,13 +286,16 @@ type Sequence struct {
 	Scheme     string    `json:"scheme"`
 	Host       string    `json:"host"`
 	Port       int       `json:"port"`
-	Outcome    string    `json:"outcome"` // "running" while it runs
+	Outcome    string    `json:"outcome"` // "running" while it runs, "unwritten" when its results wait to be recorded
 	Error      string    `json:"error,omitzero"`
 	DurationMS float64   `json:"duration_ms"`
 	// WaitedMS is how long the rate held the sequence back.
 	WaitedMS    float64      `json:"waited_ms,omitzero"`
 	Connections []Connection `json:"connections"`
 	Exchanges   []Answer     `json:"exchanges"`
+	// NotDetailed is how many of the exchanges, the last ones, come without their
+	// notices and their body.
+	NotDetailed int `json:"not_detailed,omitzero"`
 }
 
 // A Connection is a connection with what became of its steps.
@@ -297,8 +309,13 @@ type Connection struct {
 	Steps   []Step     `json:"steps"`
 	// Exchanges are the identifiers of those of the connection.
 	Exchanges []string `json:"exchanges,omitempty"`
-	// Leftover is what came after the last response asked for.
-	Leftover *Excerpt `json:"leftover,omitzero"`
+	// Unparsed is how many bytes were sent in which no request was read, such as
+	// those of a tunnel.
+	Unparsed int64 `json:"unparsed,omitzero"`
+	// Leftover is the start of what came after the last response asked for. The
+	// whole is read with LeftoverExchange.
+	Leftover         *Excerpt `json:"leftover,omitzero"`
+	LeftoverExchange string   `json:"leftover_exchange,omitzero"`
 }
 
 // A Step is a step with what became of it.
@@ -324,8 +341,12 @@ const (
 	minExcerpt = 160
 	// maxDetailed bounds the exchanges of an answer that come with their body.
 	maxDetailed = 20
-	// maxReflections bounds those of an answer.
-	maxReflections = 3
+	// maxReflections bounds those of an answer, and maxAround those shown with
+	// what is around them.
+	maxReflections = 20
+	maxAround      = 3
+	// maxValues bounds the values looked for in a page.
+	maxValues = 200
 )
 
 // sequence loads what was recorded: the answer to a send is what a later read
@@ -339,14 +360,25 @@ func (p *project) sequence(ctx context.Context, id int64) (*Sequence, error) {
 		ID: sequenceID(id), Actor: stored.Actor, At: stored.At, Scheme: stored.Scheme, Host: stored.Host, Port: stored.Port,
 		Outcome: stored.Outcome, Error: stored.Error, Connections: []Connection{}, Exchanges: []Answer{},
 	}
-	if stored.End.IsZero() {
+	if stored.End.IsZero() && stored.Outcome == "" {
 		v.Outcome = "running"
-	} else {
+	} else if !stored.End.IsZero() {
 		v.DurationMS = toMillis(stored.End.Sub(stored.At))
 	}
 	for _, c := range stored.Connections {
-		v.Connections = append(v.Connections, newConnection(c, stored))
+		connection := newConnection(c, stored)
+		if c.Leftover != 0 {
+			leftover, err := p.store.Leftover(ctx, c.Leftover)
+			if err != nil {
+				return nil, wrap(err, sequenceID(id))
+			}
+			if leftover != nil {
+				connection.Leftover, connection.LeftoverExchange = leftoverExcerpt(leftover, 0, minExcerpt), exchangeID(c.Leftover)
+			}
+		}
+		v.Connections = append(v.Connections, connection)
 	}
+	v.NotDetailed = max(0, len(stored.Exchanges)-maxDetailed)
 	budget := max(answerBudget/max(1, len(stored.Exchanges)), minExcerpt)
 	for i, e := range stored.Exchanges {
 		answer := Answer{Exchange: newExchange(e)}
@@ -361,7 +393,7 @@ func (p *project) sequence(ctx context.Context, id int64) (*Sequence, error) {
 }
 
 func newConnection(c store.Connection, s *store.Sequence) Connection {
-	v := Connection{ID: c.Name, Remote: c.Remote, TLS: c.TLS, Outcome: c.Outcome, Error: c.Error, Steps: []Step{}}
+	v := Connection{ID: c.Name, Remote: c.Remote, TLS: c.TLS, Outcome: c.Outcome, Error: c.Error, Steps: []Step{}, Unparsed: c.Unparsed}
 	if !c.Ready.IsZero() {
 		v.OpenMS = toMillis(c.Ready.Sub(c.Dialed))
 	}
@@ -381,10 +413,15 @@ func newConnection(c store.Connection, s *store.Sequence) Connection {
 			v.Exchanges = append(v.Exchanges, exchangeID(e.ID))
 		}
 	}
-	if c.LeftoverSize > 0 {
-		v.Leftover = excerpt(c.Leftover, 0, minExcerpt)
-	}
 	return v
+}
+
+func leftoverExcerpt(l *store.Leftover, from, length int) *Excerpt {
+	e := excerpt(l.Bytes, from, length)
+	if kept := int64(len(l.Bytes)); l.Size > kept {
+		e.Problem = fmt.Sprintf("only the first %d of %d bytes were kept", kept, l.Size)
+	}
+	return e
 }
 
 // detail adds the notices and the start of the body.
@@ -411,35 +448,54 @@ func (p *project) detail(ctx context.Context, a *Answer, id int64, budget int) e
 	a.Body = excerpt(content, 0, budget)
 	a.Body.Encoding, a.Body.Problem = encoding, problem
 	if req != nil && a.Body.Binary == "" && a.Body.Length() < len(content) {
-		a.Reflections = reflections(sentValues(req), content, a.Body.Length())
+		a.Reflections, a.ReflectionsCut = reflections(sentValues(req), content, a.Body.Length())
 	}
 	return nil
 }
 
-// reflections finds the values after an offset, once each.
-func reflections(values []string, content []byte, from int) []Reflection {
+// reflections finds the values that the first bytes do not show, once each. cut
+// says what is left out.
+func reflections(values []string, content []byte, shown int) (all []Reflection, cut string) {
 	const around = 40
-	var all []Reflection
+	var problems []string
+	if n := len(values) - maxValues; n > 0 {
+		problems = append(problems, fmt.Sprintf("%d of the values sent were not looked for", n))
+		values = values[:maxValues]
+	}
+	more := 0
 	for _, value := range values {
-		if len(all) == maxReflections {
-			break
+		if bytes.Contains(content[:shown], []byte(value)) {
+			continue
 		}
+		from := max(0, shown-len(value)+1) // it may start in what is shown
 		at := bytes.Index(content[from:], []byte(value))
-		if at < 0 || bytes.Contains(content[:from], []byte(value)) {
+		if at < 0 {
+			continue
+		}
+		if len(all) == maxReflections {
+			more++
 			continue
 		}
 		at += from
-		end := min(at+len(value), at+4*around)
-		all = append(all, Reflection{Value: value, Offset: at, Around: NewBytes(content[max(at-around, 0):min(end+around, len(content))])})
+		r := Reflection{Value: value, Offset: at}
+		if len(all) < maxAround {
+			end := min(at+len(value), at+4*around)
+			part := NewBytes(content[max(at-around, 0):min(end+around, len(content))])
+			r.Around = &part
+		}
+		all = append(all, r)
 	}
-	return all
+	if more > 0 {
+		problems = append(problems, fmt.Sprintf("%d more values are reflected", more))
+	}
+	return all, strings.Join(problems, "; ")
 }
 
 // minReflected is the length from which a value found in a page means something.
 const minReflected = 4
 
-// sentValues returns the values of the parameters of a request, as given and
-// decoded: a page shows one or the other.
+// sentValues returns the values of the query, the cookies, and the form or the
+// JSON object of a request, as given and decoded: a page shows one or the other.
 func sentValues(req *message) []string {
 	var values []string
 	add := func(value string) {
@@ -458,6 +514,13 @@ func sentValues(req *message) []string {
 	if parts := strings.Fields(string(line)); len(parts) > 1 {
 		if _, query, found := strings.Cut(parts[1], "?"); found {
 			form(query)
+		}
+	}
+	for _, h := range req.Lookup("Cookie") {
+		for cookie := range strings.SplitSeq(h.Value.String(), ";") {
+			_, value, _ := strings.Cut(cookie, "=")
+			add(value)
+			add(unescape(value))
 		}
 	}
 	body, _, _ := req.content()

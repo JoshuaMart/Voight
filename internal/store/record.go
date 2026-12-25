@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,9 @@ const (
 	// OutcomeUnread is an exchange whose response was not awaited to its end: the
 	// steps asked for less.
 	OutcomeUnread = "unread"
+	// OutcomeUnwritten is a sequence that is over, and whose results cannot be
+	// written for now. It is never in the file.
+	OutcomeUnwritten = "unwritten"
 )
 
 // A Plan is a sequence about to run.
@@ -74,21 +78,27 @@ type Recording struct {
 	plan        Plan
 	connections []int64
 	failed      func(error)
+	received    []int64             // by connection, how many bytes came
+	finish      func(*sql.Tx) error // records the results, once they are known
 
 	mu     sync.Mutex
-	events []func(*sql.Tx) error
+	events []func(*sql.Tx) error // seen, and not in the journal yet
 	wake   chan struct{}
 	stop   chan struct{}
 	over   chan struct{}
 }
 
 // Begin records a sequence with all its bytes, and returns once they are on
-// disk: nothing may be sent before. failed is called when what happens next
-// cannot be recorded.
+// disk: nothing may be sent before. It fails while the results of an earlier one
+// cannot be written. failed is called when what happens next cannot be recorded.
 func (s *Store) Begin(plan Plan, failed func(error)) (*Recording, error) {
+	if err := s.WritePending(); err != nil {
+		return nil, err
+	}
 	r := &Recording{
 		store: s, clock: clock{time.Now()}, plan: plan, failed: failed,
-		wake: make(chan struct{}, 1), stop: make(chan struct{}), over: make(chan struct{}),
+		received: make([]int64, len(plan.Connections)),
+		wake:     make(chan struct{}, 1), stop: make(chan struct{}), over: make(chan struct{}),
 	}
 	if err := s.update(r.begin); err != nil {
 		return nil, err
@@ -114,6 +124,7 @@ func (r *Recording) begin(tx *sql.Tx) (err error) {
 			return err
 		}
 		r.connections = append(r.connections, id)
+		start := 0
 		for j, step := range c.Steps {
 			kind, detail := describe(step)
 			text, err := json.Marshal(detail)
@@ -128,9 +139,10 @@ func (r *Recording) begin(tx *sql.Tx) (err error) {
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec("INSERT INTO send (connection_id, step, at, blob_id) VALUES (?, ?, ?, ?)", id, j, now, blob); err != nil {
+				if _, err := tx.Exec("INSERT INTO send (connection_id, step, at, start, blob_id) VALUES (?, ?, ?, ?, ?)", id, j, now, start, blob); err != nil {
 					return err
 				}
+				start += len(send.Data)
 			}
 		}
 	}
@@ -145,8 +157,8 @@ func (r *Recording) Opened(connection int, info engine.ConnInfo) {
 // Wrote implements [engine.Observer].
 func (r *Recording) Wrote(connection, step int, w engine.Write) {
 	r.observe(func(tx *sql.Tx) error {
-		_, err := tx.Exec("INSERT INTO journal (connection_id, step, started_at, ended_at, size) VALUES (?, ?, ?, ?, ?)",
-			r.connections[connection], step, r.clock.at(w.Start), r.clock.at(w.End), w.Len)
+		_, err := tx.Exec("INSERT INTO journal (connection_id, outgoing, step, start, size, started_at, ended_at) VALUES (?, 1, ?, ?, ?, ?, ?)",
+			r.connections[connection], step, w.Offset, w.Len, r.clock.at(w.Start), r.clock.at(w.End))
 		return err
 	})
 }
@@ -154,9 +166,11 @@ func (r *Recording) Wrote(connection, step int, w engine.Write) {
 // Received implements [engine.Observer].
 func (r *Recording) Received(connection int, data []byte, at time.Time) {
 	data = slices.Clone(data)
+	start := r.received[connection] // one goroutine reads each connection
+	r.received[connection] += int64(len(data))
 	r.observe(func(tx *sql.Tx) error {
-		_, err := tx.Exec("INSERT INTO journal (connection_id, started_at, ended_at, size, data) VALUES (?, ?, ?, ?, ?)",
-			r.connections[connection], r.clock.at(at), r.clock.at(at), len(data), data)
+		_, err := tx.Exec("INSERT INTO journal (connection_id, outgoing, start, size, data, started_at, ended_at) VALUES (?, 0, ?, ?, ?, ?, ?)",
+			r.connections[connection], start, len(data), data, r.clock.at(at), r.clock.at(at))
 		return err
 	})
 }
@@ -181,23 +195,37 @@ func (r *Recording) flush() {
 		case <-r.stop:
 			return // Finish records everything
 		}
-		r.mu.Lock()
-		events := r.events
-		r.events = nil
-		r.mu.Unlock()
-		err := r.store.update(func(tx *sql.Tx) error {
-			for _, event := range events {
-				if err := event(tx); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
+		if err := r.write(); err != nil {
 			r.failed(err)
 			return
 		}
 	}
+}
+
+// write adds to the journal what was seen since the last time. What cannot be
+// written waits for the next one.
+func (r *Recording) write() error {
+	r.mu.Lock()
+	events := r.events
+	r.events = nil
+	r.mu.Unlock()
+	if len(events) == 0 {
+		return nil
+	}
+	err := r.store.update(func(tx *sql.Tx) error {
+		for _, event := range events {
+			if err := event(tx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		r.mu.Lock()
+		r.events = append(events, r.events...)
+		r.mu.Unlock()
+	}
+	return err
 }
 
 func (r *Recording) saveInfo(tx *sql.Tx, connection int64, info engine.ConnInfo) error {
@@ -252,8 +280,9 @@ func describeTLS(state *tls.ConnectionState) any {
 	return string(text)
 }
 
-// Finish records what [engine.Run] returned. The recording is over, whatever
-// the error.
+// Finish records what [engine.Run] returned. After an error, the results are
+// kept, and written as soon as they can be: the sequence reads as
+// [OutcomeUnwritten] until then.
 func (r *Recording) Finish(result *engine.Result, runErr error) error {
 	close(r.stop)
 	<-r.over
@@ -265,7 +294,9 @@ func (r *Recording) Finish(result *engine.Result, runErr error) error {
 			outcome = OutcomeUnopened
 		}
 	}
-	return r.store.update(func(tx *sql.Tx) error {
+	now := r.clock.at(time.Now())
+	r.finish = func(tx *sql.Tx) error {
+		outcome := outcome
 		if result == nil {
 			if err := r.abandon(tx, runErr); err != nil {
 				return err
@@ -280,9 +311,14 @@ func (r *Recording) Finish(result *engine.Result, runErr error) error {
 				}
 			}
 		}
-		_, err := tx.Exec("UPDATE sequence SET ended_at = ?, outcome = ?, error = ? WHERE id = ?", r.clock.at(time.Now()), outcome, reason, r.id)
+		_, err := tx.Exec("UPDATE sequence SET ended_at = ?, outcome = ?, error = ? WHERE id = ?", now, outcome, reason, r.id)
 		return err
-	})
+	}
+	err := r.store.update(r.finish)
+	if err != nil {
+		r.store.keep(r, err)
+	}
+	return err
 }
 
 // abandon records a sequence that sent nothing.
@@ -337,9 +373,14 @@ func (r *Recording) saveUnsent(tx *sql.Tx, connection any, plan engine.Connectio
 			data = append(data, send.Data...)
 		}
 	}
-	requests, _ := engine.ParseRequests(data)
-	for _, req := range requests {
-		exchange, err := r.saveExchange(tx, connection, engine.Exchange{Request: req}, "", reason)
+	requests, rest := engine.ParseRequests(data)
+	for i, req := range requests {
+		if i == engine.MaxRequests-1 && len(rest) > 0 {
+			// Nothing else has them.
+			req.Raw = append(req.Raw[:len(req.Raw):len(req.Raw)], rest...)
+			reason += fmt.Sprintf(" (the last %d bytes of this record are not read as requests)", len(rest))
+		}
+		exchange, err := r.saveExchange(tx, connection, 0, engine.Exchange{Request: req}, "", reason, tail{})
 		if err != nil {
 			return err
 		}
@@ -370,6 +411,7 @@ func (r *Recording) saveConnection(tx *sql.Tx, id int64, c *engine.ConnectionRes
 	if err := r.saveInfo(tx, id, c.Info); err != nil {
 		return err
 	}
+	sent := 0
 	for i, step := range c.Steps {
 		if _, err := tx.Exec("UPDATE step SET started_at = ?, ended_at = ?, outcome = ?, responses = ?, error = ? WHERE connection_id = ? AND position = ?",
 			r.clock.at(step.Start), r.clock.at(step.End), step.Outcome, step.Responses, text(step.Err), id, i); err != nil {
@@ -378,12 +420,12 @@ func (r *Recording) saveConnection(tx *sql.Tx, id int64, c *engine.ConnectionRes
 		if _, ok := r.plan.Connections[r.position(id)].Steps[i].(engine.Send); !ok {
 			continue
 		}
-		written, writes := 0, []write{}
+		start, writes := sent, []write{}
 		for _, w := range step.Writes {
-			written += w.Len
+			sent += w.Len
 			writes = append(writes, write{w.Offset, w.Len, r.clock.at(w.Start).(int64), r.clock.at(w.End).(int64)})
 		}
-		if err := saveWrites(tx, id, i, written, writes); err != nil {
+		if err := saveWrites(tx, id, i, start, sent-start, writes); err != nil {
 			return err
 		}
 	}
@@ -399,51 +441,93 @@ func (r *Recording) saveConnection(tx *sql.Tx, id int64, c *engine.ConnectionRes
 
 func (r *Recording) position(id int64) int { return slices.Index(r.connections, id) }
 
-func saveWrites(tx *sql.Tx, connection int64, step int, written any, writes []write) error {
+func saveWrites(tx *sql.Tx, connection int64, step, start int, written any, writes []write) error {
 	list, err := json.Marshal(writes)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("UPDATE send SET written = ?, writes = ? WHERE connection_id = ? AND step = ?", written, string(list), connection, step)
+	_, err = tx.Exec("UPDATE send SET start = ?, written = ?, writes = ? WHERE connection_id = ? AND step = ?", start, written, string(list), connection, step)
 	return err
 }
 
+// saveReading records the exchanges of a connection and its end, and forgets its
+// journal.
 func (r *Recording) saveReading(tx *sql.Tx, id int64, reading engine.Reading, outcome, ending, reason string, endedAt any) error {
+	var exchanges []int64
 	for _, e := range reading.Exchanges {
-		if err := r.savePair(tx, id, e, ending); err != nil {
+		exchange, err := r.savePair(tx, id, 0, e, ending, tail{})
+		if err != nil {
 			return err
 		}
+		exchanges = append(exchanges, exchange)
 	}
-	var leftover any
+	return r.saveEnd(tx, id, exchanges, reading, outcome, reason, endedAt)
+}
+
+// saveEnd records the end of a connection, whose exchanges are recorded.
+func (r *Recording) saveEnd(tx *sql.Tx, id int64, exchanges []int64, reading engine.Reading, outcome, reason string, endedAt any) error {
+	var leftover, with any
 	if len(reading.Leftover) > 0 {
 		blob, err := putBlob(tx, reading.Leftover)
 		if err != nil {
 			return err
 		}
-		leftover = blob
+		exchange, err := r.leftoverExchange(tx, id, exchanges, reading)
+		if err != nil {
+			return err
+		}
+		leftover, with = blob, exchange
 	}
-	if _, err := tx.Exec("UPDATE connection SET outcome = ?, error = ?, ended_at = ?, leftover_id = ?, leftover_at = ? WHERE id = ?",
-		outcome, reason, endedAt, leftover, r.clock.at(reading.LeftoverAt), id); err != nil {
+	if _, err := tx.Exec(`UPDATE connection SET outcome = ?, error = ?, ended_at = ?, unparsed = ?, leftover_id = ?, leftover_at = ?,
+		leftover_exchange_id = ? WHERE id = ?`,
+		outcome, reason, endedAt, len(reading.Unparsed), leftover, r.clock.at(reading.LeftoverAt), with, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec("DELETE FROM journal WHERE connection_id = ?", id)
 	return err
 }
 
-func (r *Recording) savePair(tx *sql.Tx, connection int64, e engine.Exchange, ending string) error {
+// leftoverExchange returns the exchange that a leftover is read and searched
+// with: the last one answered, else the last one. A target that speaks without
+// being asked anything gets one, without a request nor a response.
+func (r *Recording) leftoverExchange(tx *sql.Tx, id int64, exchanges []int64, reading engine.Reading) (int64, error) {
+	for i := len(exchanges) - 1; i >= 0; i-- {
+		if reading.Exchanges[i].Response != nil {
+			return exchanges[i], nil
+		}
+	}
+	if n := len(exchanges); n > 0 {
+		return exchanges[n-1], nil
+	}
+	exchange, err := r.saveExchange(tx, id, 0, engine.Exchange{}, OutcomeUnread, "", tail{})
+	if err != nil || reading.LeftoverAt.IsZero() {
+		return exchange, err
+	}
+	_, err = tx.Exec("UPDATE exchange SET at = ? WHERE id = ?", r.clock.at(reading.LeftoverAt), exchange)
+	return exchange, err
+}
+
+// A tail is what a request and a response have past the bytes kept of them. Only
+// the journal of the browser drops bytes before the end of a message.
+type tail struct{ request, response int64 }
+
+// savePair records an exchange, or completes the one known.
+func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Exchange, ending string, cut tail) (int64, error) {
 	if e.Response != nil && e.Response.Complete {
 		ending = string(engine.OutcomeComplete)
 	} else if ending == string(engine.OutcomeComplete) {
 		ending = OutcomeUnread
 	}
-	id, err := r.saveExchange(tx, connection, e, ending, "")
+	id, err := r.saveExchange(tx, connection, known, e, ending, "", cut)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if q := e.Request; q != nil {
-		if _, err := tx.Exec("INSERT INTO request (exchange_id, connection_id, start, size, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			id, connection, q.Offset, len(q.Raw), r.clock.at(q.Start), r.clock.at(q.End), q.Complete); err != nil {
-			return err
+		if _, err := tx.Exec(`INSERT INTO request (exchange_id, connection_id, start, size, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (exchange_id) DO UPDATE SET start = excluded.start, size = excluded.size, started_at = excluded.started_at,
+			ended_at = excluded.ended_at, complete = excluded.complete`,
+			id, connection, q.Offset, int64(len(q.Raw))+cut.request, r.clock.at(q.Start), r.clock.at(q.End), q.Complete); err != nil {
+			return 0, err
 		}
 	}
 	responses := e.Interim
@@ -452,17 +536,21 @@ func (r *Recording) savePair(tx *sql.Tx, connection int64, e engine.Exchange, en
 	}
 	for _, p := range responses {
 		var body any
-		if len(p.Body.Bytes) > 0 {
-			if body, err = putBlob(tx, p.Body.Bytes); err != nil {
-				return err
+		size := int64(len(p.Body.Bytes))
+		if p == e.Response {
+			size += cut.response
+		}
+		if size > 0 {
+			if body, err = putCut(tx, p.Body.Bytes, size); err != nil {
+				return 0, err
 			}
 		}
 		if _, err := tx.Exec("INSERT INTO response (exchange_id, connection_id, interim, start, head, blob_id, method, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			id, connection, p != e.Response, p.Offset, p.Raw[:p.Body.Offset], body, methodOf(e.Request), r.clock.at(p.Start), r.clock.at(p.End), p.Complete); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return id, nil
 }
 
 func methodOf(req *engine.Request) string {
@@ -472,18 +560,19 @@ func methodOf(req *engine.Request) string {
 	return req.Method.String()
 }
 
-func (r *Recording) saveExchange(tx *sql.Tx, connection any, e engine.Exchange, outcome, unsent string) (int64, error) {
+// saveExchange records the line of an exchange, or completes the one known.
+func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engine.Exchange, outcome, unsent string, cut tail) (int64, error) {
 	at := r.clock.at(r.clock.base)
-	var requestSize, responseSize int
+	var requestSize, responseSize int64
 	var wait any
 	if q := e.Request; q != nil {
-		requestSize = len(q.Raw)
+		requestSize = int64(len(q.Raw)) + cut.request
 		if !q.Start.IsZero() {
 			at = r.clock.at(q.Start)
 		}
 	}
 	if p := e.Response; p != nil {
-		responseSize = len(p.Body.Bytes)
+		responseSize = int64(len(p.Body.Bytes)) + cut.response
 		if e.Request != nil && !e.Request.End.IsZero() && !p.Start.IsZero() {
 			wait = max(0, int64(p.Start.Sub(e.Request.End)))
 		} else if e.Request == nil && !p.Start.IsZero() {
@@ -491,9 +580,22 @@ func (r *Recording) saveExchange(tx *sql.Tx, connection any, e engine.Exchange, 
 		}
 	}
 	d := derive(e.Request, e.Response)
+	if known != 0 {
+		_, err := tx.Exec(`UPDATE exchange SET assumed = ?, outcome = ?, request_size = ?, response_size = ?, wait = ?, method = ?, path = ?, status = ?, type = ? WHERE id = ?`,
+			e.Assumed, outcome, requestSize, responseSize, wait, d.method, d.path, d.status, d.contentType, known)
+		if err == nil {
+			// Its responses are written again, now that all is known of them.
+			_, err = tx.Exec("DELETE FROM response WHERE exchange_id = ?", known)
+		}
+		return known, err
+	}
+	var sequence any // NULL for the browser
+	if r.id != 0 {
+		sequence = r.id
+	}
 	return insert(tx, `INSERT INTO exchange (sequence_id, connection_id, actor, at, scheme, host, port, assumed, unsent, outcome,
 		request_size, response_size, wait, method, path, status, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.id, connection, r.plan.Actor, at, r.plan.Scheme, r.plan.Host, r.plan.Port, e.Assumed, unsent, outcome,
+		sequence, connection, r.plan.Actor, at, r.plan.Scheme, r.plan.Host, r.plan.Port, e.Assumed, unsent, outcome,
 		requestSize, responseSize, wait, d.method, d.path, d.status, d.contentType)
 }
 

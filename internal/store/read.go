@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -160,16 +161,10 @@ type Request struct {
 	Bytes []byte
 	// Size is the size of the request. It is larger than Bytes when the end was
 	// not kept.
-	Size int64
-	// Next is the start of what the connection sent after it, which may show that
-	// the request does not stop where it says.
-	Next       []byte
+	Size       int64
 	Complete   bool
 	Start, End time.Time
 }
-
-// maxNext is the length of [Request.Next].
-const maxNext = 64 << 10
 
 // Request returns the request of an exchange.
 func (s *Store) Request(ctx context.Context, exchange int64) (*Request, error) {
@@ -189,41 +184,77 @@ func request(ctx context.Context, db reader, exchange int64) (*Request, error) {
 		err := db.QueryRowContext(ctx, "SELECT data FROM blob WHERE id = ?", blob.Int64).Scan(&r.Bytes)
 		return &r, err
 	}
-	rows, err := db.QueryContext(ctx, "SELECT coalesce(s.written, b.size), b.id FROM send s JOIN blob b ON b.id = s.blob_id WHERE s.connection_id = ? ORDER BY s.id", connection.Int64)
+	r.Bytes, err = sentBytes(ctx, db, connection.Int64, start.Int64, start.Int64+r.Size)
+	return &r, err
+}
+
+// maxNext is how far [Store.Next] looks.
+const maxNext = 64 << 10
+
+// Next returns the start of what the connection sent after the request of an
+// exchange, up to the end of its first line that is not blank, and how much it
+// sent in all after it. It tells whether the request stops where it says.
+func (s *Store) Next(ctx context.Context, exchange int64) (next []byte, size int64, err error) {
+	var connection, end sql.NullInt64
+	err = s.reads.QueryRowContext(ctx, "SELECT connection_id, start + size FROM request WHERE exchange_id = ?", exchange).Scan(&connection, &end)
+	if err != nil || !end.Valid {
+		return nil, 0, notFound(err)
+	}
+	var total int64
+	err = s.reads.QueryRowContext(ctx, `SELECT s.start + coalesce(s.written, b.size) FROM send s JOIN blob b ON b.id = s.blob_id
+		WHERE s.connection_id = ? ORDER BY s.start DESC, s.id DESC LIMIT 1`, connection.Int64).Scan(&total)
 	if err != nil {
-		return nil, err
+		return nil, 0, notFound(err)
+	}
+	if total <= end.Int64 {
+		return nil, 0, nil
+	}
+	err = sent(ctx, s.reads, connection.Int64, end.Int64, min(total, end.Int64+maxNext), func(data []byte) bool {
+		next = append(next, data...)
+		line := bytes.TrimLeft(next, "\r\n")
+		return bytes.IndexByte(line, '\n') < 0
+	})
+	return next, total - end.Int64, err
+}
+
+// sentBytes returns the bytes sent on a connection between two offsets, up to the
+// first that was not kept.
+func sentBytes(ctx context.Context, db reader, connection, from, to int64) (all []byte, err error) {
+	err = sent(ctx, db, connection, from, to, func(data []byte) bool {
+		all = append(all, data...)
+		return true
+	})
+	return all, err
+}
+
+// sent gives to yield the bytes sent on a connection between two offsets, one
+// send after the other, until it returns false or some were not kept.
+func sent(ctx context.Context, db reader, connection, from, to int64, yield func([]byte) bool) error {
+	// The first send is the last one that starts at from or before: a connection
+	// of the browser may have thousands.
+	rows, err := db.QueryContext(ctx, `SELECT min(?3, s.start + coalesce(s.written, b.size)) - max(?2, s.start) AS wanted,
+		substr(b.data, max(?2 - s.start, 0) + 1, max(min(?3, s.start + coalesce(s.written, b.size)) - max(?2, s.start), 0))
+		FROM send s JOIN blob b ON b.id = s.blob_id WHERE s.connection_id = ?1 AND s.start < ?3
+		AND s.start >= coalesce((SELECT max(start) FROM send WHERE connection_id = ?1 AND start <= ?2), 0) ORDER BY s.start, s.id`,
+		connection, from, to)
+	if err != nil {
+		return err
 	}
 	defer rows.Close()
-	type piece struct{ blob, from, size int64 }
-	var pieces []piece
-	from, to, at := start.Int64, start.Int64+r.Size+maxNext, int64(0)
 	for rows.Next() {
-		var size, id int64
-		if err := rows.Scan(&size, &id); err != nil {
-			return nil, err
-		}
-		if low, high := max(from, at), min(to, at+size); low < high {
-			pieces = append(pieces, piece{id, low - at, high - low})
-		}
-		at += size
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, p := range pieces {
+		var wanted int64
 		var data []byte
-		if err := db.QueryRowContext(ctx, "SELECT substr(data, ?, ?) FROM blob WHERE id = ?", p.from+1, p.size, p.blob).Scan(&data); err != nil {
-			return nil, err
+		if err := rows.Scan(&wanted, &data); err != nil {
+			return err
 		}
-		r.Bytes = append(r.Bytes, data...)
-		if int64(len(data)) < p.size {
-			break // the rest was not kept
+		if wanted <= 0 {
+			continue
+		}
+		if !yield(data) || int64(len(data)) < wanted {
+			break
 		}
 	}
-	if int64(len(r.Bytes)) > r.Size {
-		r.Bytes, r.Next = r.Bytes[:r.Size:r.Size], r.Bytes[r.Size:]
-	}
-	return &r, nil
+	return rows.Err()
 }
 
 // A Response is the bytes of a response as recorded.
@@ -270,6 +301,27 @@ func responses(ctx context.Context, db reader, exchange int64) ([]Response, erro
 	return all, rows.Err()
 }
 
+// A Leftover is what a connection received after the last response expected.
+type Leftover struct {
+	Bytes []byte
+	Size  int64 // larger than Bytes when the end was not kept
+	At    time.Time
+}
+
+// Leftover returns the leftover that is read with an exchange, or nil: the last
+// exchange answered on a connection has it.
+func (s *Store) Leftover(ctx context.Context, exchange int64) (*Leftover, error) {
+	var l Leftover
+	var at sql.NullInt64
+	err := s.reads.QueryRowContext(ctx, `SELECT b.data, b.size, c.leftover_at FROM exchange e JOIN connection c ON c.id = e.connection_id
+		JOIN blob b ON b.id = c.leftover_id WHERE e.id = ?1 AND c.leftover_exchange_id = ?1`, exchange).Scan(&l.Bytes, &l.Size, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	l.At = toTime(at)
+	return &l, err
+}
+
 type reader interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -291,19 +343,21 @@ type Sequence struct {
 
 // A Connection is a connection as recorded.
 type Connection struct {
-	ID              int64
-	Name            string
-	Local, Remote   string
-	Dialed          time.Time
-	Connected       time.Time
-	Ready           time.Time
-	End             time.Time
-	TLS             *TLS
-	Outcome, Error  string
-	Steps           []Step
-	Leftover        []byte
-	LeftoverSize    int64
-	LeftoverStarted time.Time
+	ID             int64
+	Name           string
+	Local, Remote  string
+	Dialed         time.Time
+	Connected      time.Time
+	Ready          time.Time
+	End            time.Time
+	TLS            *TLS
+	Outcome, Error string
+	Steps          []Step
+	// Unparsed is how many bytes were sent in which no request was read.
+	Unparsed int64
+	// Leftover is the exchange that has what came after the last response
+	// expected, or 0.
+	Leftover int64
 }
 
 // A Step is a step as recorded. The last fields are those of a send.
@@ -322,6 +376,8 @@ type Step struct {
 // Sequence returns one sequence with its steps and its exchanges.
 func (s *Store) Sequence(ctx context.Context, id int64) (*Sequence, error) {
 	q := Sequence{ID: id}
+	// Asked first: results written meanwhile are in the answer.
+	unwritten := s.whyUnwritten(id)
 	var at, end sql.NullInt64
 	err := s.reads.QueryRowContext(ctx, "SELECT actor, at, ended_at, scheme, host, port, coalesce(outcome, ''), error FROM sequence WHERE id = ?", id).
 		Scan(&q.Actor, &at, &end, &q.Scheme, &q.Host, &q.Port, &q.Outcome, &q.Error)
@@ -329,22 +385,25 @@ func (s *Store) Sequence(ctx context.Context, id int64) (*Sequence, error) {
 		return nil, notFound(err)
 	}
 	q.At, q.End = toTime(at), toTime(end)
+	if q.End.IsZero() && unwritten != nil {
+		q.Outcome = OutcomeUnwritten
+		q.Error = "it is over, and its results cannot be written yet: " + unwritten.Error()
+	}
 	rows, err := s.reads.QueryContext(ctx, `SELECT c.id, c.name, c.local, c.remote, c.dialed_at, c.connected_at, c.ready_at, c.ended_at, c.tls,
-		coalesce(c.outcome, ''), c.error, b.data, coalesce(b.size, 0), c.leftover_at
-		FROM connection c LEFT JOIN blob b ON b.id = c.leftover_id WHERE c.sequence_id = ? ORDER BY c.position`, id)
+		coalesce(c.outcome, ''), c.error, c.unparsed, coalesce(c.leftover_exchange_id, 0) FROM connection c WHERE c.sequence_id = ? ORDER BY c.position`, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c Connection
-		var dialed, connected, ready, end, leftover sql.NullInt64
+		var dialed, connected, ready, end sql.NullInt64
 		var secured sql.NullString
 		if err := rows.Scan(&c.ID, &c.Name, &c.Local, &c.Remote, &dialed, &connected, &ready, &end, &secured,
-			&c.Outcome, &c.Error, &c.Leftover, &c.LeftoverSize, &leftover); err != nil {
+			&c.Outcome, &c.Error, &c.Unparsed, &c.Leftover); err != nil {
 			return nil, err
 		}
-		c.Dialed, c.Connected, c.Ready, c.End, c.LeftoverStarted = toTime(dialed), toTime(connected), toTime(ready), toTime(end), toTime(leftover)
+		c.Dialed, c.Connected, c.Ready, c.End = toTime(dialed), toTime(connected), toTime(ready), toTime(end)
 		if secured.Valid {
 			if err := json.Unmarshal([]byte(secured.String), &c.TLS); err != nil {
 				return nil, err
@@ -529,30 +588,34 @@ const rebuildGroup = 200
 // Rebuild computes again what is derived from the bytes, and returns the number
 // of exchanges that changed.
 func (s *Store) Rebuild(ctx context.Context) (changed int, err error) {
-	for last, more := int64(0), true; more; {
+	for last := int64(0); ; {
 		if err := ctx.Err(); err != nil {
 			return changed, err
 		}
-		if err := s.update(func(tx *sql.Tx) error {
-			ids, err := column[int64](tx, "SELECT id FROM exchange WHERE id > ? ORDER BY id LIMIT ?", last, rebuildGroup)
-			if err != nil {
+		var ids []int64
+		count := 0
+		if err := s.update(func(tx *sql.Tx) (err error) {
+			count = 0
+			if ids, err = column[int64](tx, "SELECT id FROM exchange WHERE id > ? ORDER BY id LIMIT ?", last, rebuildGroup); err != nil {
 				return err
 			}
-			more = len(ids) == rebuildGroup
 			for _, id := range ids {
-				last = id
 				n, err := rebuild(ctx, tx, id)
 				if err != nil {
 					return err
 				}
-				changed += n
+				count += n
 			}
 			return nil
 		}); err != nil {
 			return changed, err
 		}
+		changed += count
+		if len(ids) < rebuildGroup {
+			return changed, nil
+		}
+		last = ids[len(ids)-1]
 	}
-	return changed, nil
 }
 
 func rebuild(ctx context.Context, tx *sql.Tx, id int64) (int, error) {

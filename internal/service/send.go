@@ -305,7 +305,13 @@ func (s *Service) run(ctx context.Context, actor string, sequence engine.Sequenc
 	sequence.Observer = recording
 	result, runErr := engine.Run(ctx, s.dial, sequence)
 	if err := recording.Finish(result, runErr); err != nil {
-		return nil, &Error{Kind: KindInternal, Message: fmt.Sprintf("s%d ran, but its results cannot be written: %s", recording.ID(), err)}
+		what := "ran"
+		if result == nil {
+			what = "sent nothing"
+		}
+		return nil, &Error{Kind: KindInternal, Message: fmt.Sprintf(
+			"%s %s, but its results cannot be written: %s. They are kept and written as soon as possible: read %[1]s later. Nothing else is sent meanwhile",
+			sequenceID(recording.ID()), what, err)}
 	}
 	if result == nil {
 		return nil, p.notSent(recording.ID(), strings.TrimPrefix(runErr.Error(), "engine: "))

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"time"
@@ -8,34 +9,56 @@ import (
 	"github.com/JoshuaMart/voight/engine"
 )
 
-// recover completes the sequences that were running when Voight died, from what
-// was recorded of them, and returns their number.
-func (s *Store) recover() (int, error) {
-	var recordings []*Recording
-	rows, err := s.reads.Query("SELECT id, actor, at, scheme, host, port FROM sequence WHERE ended_at IS NULL ORDER BY id")
+// recover completes what was in progress when Voight died, from what was
+// recorded of it: the sequences, and the connections of the browser.
+func (s *Store) recover() (Recovered, error) {
+	var done Recovered
+	sequences, err := s.interrupted("SELECT id, actor, at, scheme, host, port FROM sequence WHERE ended_at IS NULL ORDER BY id")
 	if err != nil {
-		return 0, err
+		return done, err
+	}
+	for _, r := range sequences {
+		if err := s.update(r.recover); err != nil {
+			return done, err
+		}
+		done.Sequences++
+	}
+	browser, err := s.interrupted(`SELECT id, actor, coalesce(ready_at, connected_at, dialed_at, 0), scheme, host, port
+		FROM connection WHERE sequence_id IS NULL AND ended_at IS NULL ORDER BY id`)
+	if err != nil {
+		return done, err
+	}
+	for _, r := range browser {
+		id := r.id
+		r.id = 0 // it has no sequence
+		if err := s.update(func(tx *sql.Tx) error { return r.recoverBrowser(tx, id) }); err != nil {
+			return done, err
+		}
+		done.Browser++
+	}
+	return done, nil
+}
+
+func (s *Store) interrupted(query string) ([]*Recording, error) {
+	rows, err := s.reads.Query(query)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
+	var all []*Recording
 	for rows.Next() {
 		r := &Recording{store: s}
 		var at int64
 		if err := rows.Scan(&r.id, &r.plan.Actor, &at, &r.plan.Scheme, &r.plan.Host, &r.plan.Port); err != nil {
-			return 0, err
+			return nil, err
 		}
 		r.clock.base = time.Unix(0, at)
-		recordings = append(recordings, r)
+		all = append(all, r)
 	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for _, r := range recordings {
-		if err := s.update(r.recover); err != nil {
-			return 0, err
-		}
-	}
-	return len(recordings), nil
+	return all, rows.Err()
 }
+
+const interruptedReason = "Voight stopped before the end"
 
 func (r *Recording) recover(tx *sql.Tx) error {
 	ids, err := column[int64](tx, "SELECT id FROM connection WHERE sequence_id = ? ORDER BY position", r.id)
@@ -51,38 +74,21 @@ func (r *Recording) recover(tx *sql.Tx) error {
 		last = max(last, ended)
 	}
 	_, err = tx.Exec("UPDATE sequence SET ended_at = ?, outcome = ?, error = ? WHERE id = ?",
-		last, OutcomeInterrupted, "Voight stopped before the end", r.id)
+		last, OutcomeInterrupted, interruptedReason, r.id)
 	return err
 }
 
 // recoverConnection returns when the last thing recorded happened.
 func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err error) {
-	last = r.clock.base.UnixNano()
-	transcript := engine.Transcript{}
-	writes := map[int][]write{} // by step
-	journal, err := tx.Query("SELECT step, started_at, ended_at, size, data FROM journal WHERE connection_id = ? ORDER BY id", id)
+	journal, err := readJournal(tx, id)
 	if err != nil {
 		return 0, err
 	}
-	defer journal.Close()
-	for journal.Next() {
-		var step sql.NullInt64
-		var start, end int64
-		var size int
-		var data []byte
-		if err := journal.Scan(&step, &start, &end, &size, &data); err != nil {
-			return 0, err
-		}
-		last = max(last, end)
-		if step.Valid {
-			writes[int(step.Int64)] = append(writes[int(step.Int64)], write{Len: size, Start: start, End: end})
-			continue
-		}
-		transcript.Received = append(transcript.Received, data...)
-		transcript.Arrivals = append(transcript.Arrivals, engine.Arrival{End: len(transcript.Received), At: time.Unix(0, start)})
-	}
-	if err := journal.Err(); err != nil {
-		return 0, err
+	last = max(r.clock.base.UnixNano(), journal.last)
+	transcript := engine.Transcript{Received: journal.received.data, Arrivals: journal.received.arrivals()}
+	writes := map[int][]write{} // by step
+	for _, p := range journal.sent.pieces {
+		writes[p.step] = append(writes[p.step], write{Len: int(p.size), Start: p.startedAt, End: p.endedAt})
 	}
 
 	type send struct {
@@ -112,9 +118,9 @@ func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err err
 	// A send without all its writes may have left or not: it is kept whole, and
 	// its count of bytes stays unknown.
 	for _, s := range sends {
-		done, list := 0, writes[s.step]
+		start, done, list := len(transcript.Sent), 0, writes[s.step]
 		for i := range list {
-			list[i].Offset = len(transcript.Sent) + done
+			list[i].Offset = start + done
 			done += list[i].Len
 			transcript.Writes = append(transcript.Writes, engine.Write{
 				Offset: list[i].Offset, Len: list[i].Len, Start: time.Unix(0, list[i].Start), End: time.Unix(0, list[i].End),
@@ -128,7 +134,7 @@ func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err err
 				return 0, err
 			}
 		}
-		if err := saveWrites(tx, id, s.step, written, list); err != nil {
+		if err := saveWrites(tx, id, s.step, start, written, list); err != nil {
 			return 0, err
 		}
 		// Bytes past those kept are replaced, so that the offsets stay right.
@@ -146,6 +152,232 @@ func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err err
 		transcript.Expected += detail.Responses
 	}
 	return last, r.saveReading(tx, id, transcript.Read(), OutcomeInterrupted, OutcomeInterrupted, "", last)
+}
+
+// recoverBrowser completes a connection of the browser. Its exchanges in progress
+// keep their identifiers.
+func (r *Recording) recoverBrowser(tx *sql.Tx, id int64) error {
+	journal, err := readJournal(tx, id)
+	if err != nil {
+		return err
+	}
+	open, err := openExchanges(tx, id)
+	if err != nil {
+		return err
+	}
+	// The requests that wait for the end of their answer, then the one on its way.
+	// Those of a browser follow each other: past one whose end was not kept, the
+	// others have no answer yet.
+	transcript := engine.Transcript{Received: journal.received.data, Arrivals: journal.received.arrivals(), Expected: -1}
+	base, cut := journal.sent.start(), tail{response: journal.received.missing()}
+	left := false // the last request read is the one in the journal
+	for i, e := range open {
+		if !e.complete {
+			break
+		}
+		if i == 0 {
+			base = e.start
+		}
+		stored, err := sentBytes(context.Background(), tx, id, e.start, e.start+e.size)
+		if err != nil {
+			return err
+		}
+		transcript.Writes = append(transcript.Writes, engine.Write{
+			Offset: len(transcript.Sent), Len: len(stored), Start: toTime(e.startedAt), End: toTime(e.endedAt),
+		})
+		transcript.Sent = append(transcript.Sent, stored...)
+		if cut.request = e.size - int64(len(stored)); cut.request > 0 {
+			break
+		}
+	}
+	if len(journal.sent.pieces) > 0 && cut.request == 0 {
+		left = true
+		cut.request = journal.sent.missing()
+		transcript.Writes = append(transcript.Writes, journal.sent.writes(len(transcript.Sent))...)
+		transcript.Sent = append(transcript.Sent, journal.sent.data...)
+	}
+	if err := journal.sent.save(tx, id); err != nil {
+		return err
+	}
+
+	reading := transcript.Read()
+	var exchanges []int64
+	lastRequest, lastResponse := -1, -1
+	for i, e := range reading.Exchanges {
+		if e.Request != nil {
+			lastRequest = i
+		}
+		if e.Response != nil {
+			lastResponse = i
+		}
+	}
+	for i, e := range reading.Exchanges {
+		var past tail
+		if i == lastRequest {
+			past.request = cut.request
+			// A whole request whose end was not kept is whole all the same.
+			e.Request.Complete = e.Request.Complete || !left
+		}
+		if i == lastResponse {
+			past.response = cut.response
+		}
+		if e.Request != nil {
+			e.Request.Offset += base
+		}
+		for _, p := range e.Interim {
+			p.Offset += journal.received.start()
+		}
+		if e.Response != nil {
+			e.Response.Offset += journal.received.start()
+		}
+		var known int64
+		if i < len(open) {
+			known = open[i].id
+		}
+		exchange, err := r.savePair(tx, id, known, e, OutcomeInterrupted, past)
+		if err != nil {
+			return err
+		}
+		exchanges = append(exchanges, exchange)
+	}
+	for _, e := range open[min(len(exchanges), len(open)):] {
+		if _, err := tx.Exec("UPDATE exchange SET outcome = ? WHERE id = ?", OutcomeInterrupted, e.id); err != nil {
+			return err
+		}
+	}
+	ended := max(r.clock.base.UnixNano(), journal.last)
+	if ended == 0 {
+		ended = time.Now().UnixNano() // nothing is dated
+	}
+	return r.saveEnd(tx, id, exchanges, reading, OutcomeInterrupted, interruptedReason, ended)
+}
+
+// An openExchange is an exchange of the browser without an end.
+type openExchange struct {
+	id, start, size    int64
+	complete           bool // the request left whole
+	startedAt, endedAt sql.NullInt64
+}
+
+func openExchanges(tx *sql.Tx, connection int64) ([]openExchange, error) {
+	rows, err := tx.Query(`SELECT e.id, coalesce(q.start, 0), coalesce(q.size, 0), coalesce(q.complete, 0), q.started_at, q.ended_at
+		FROM exchange e LEFT JOIN request q ON q.exchange_id = e.id
+		WHERE e.connection_id = ? AND e.outcome IS NULL AND e.unsent = '' ORDER BY e.id`, connection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []openExchange
+	for rows.Next() {
+		var e openExchange
+		if err := rows.Scan(&e.id, &e.start, &e.size, &e.complete, &e.startedAt, &e.endedAt); err != nil {
+			return nil, err
+		}
+		all = append(all, e)
+	}
+	return all, rows.Err()
+}
+
+// A journal is what the table of this name has of a connection.
+type journal struct {
+	sent, received direction
+	last           int64 // when the last thing happened
+}
+
+// A direction is the bytes that went one way, which follow each other.
+type direction struct {
+	pieces []piece
+	data   []byte // those kept
+}
+
+type piece struct {
+	step               int // of the send that has the bytes
+	start, size        int64
+	kept               int
+	startedAt, endedAt int64
+}
+
+func readJournal(tx *sql.Tx, connection int64) (*journal, error) {
+	rows, err := tx.Query("SELECT outgoing, coalesce(step, 0), start, size, data, started_at, ended_at FROM journal WHERE connection_id = ? ORDER BY id", connection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var j journal
+	for rows.Next() {
+		var p piece
+		var outgoing bool
+		var data []byte
+		if err := rows.Scan(&outgoing, &p.step, &p.start, &p.size, &data, &p.startedAt, &p.endedAt); err != nil {
+			return nil, err
+		}
+		j.last = max(j.last, p.endedAt)
+		d := &j.received
+		if outgoing {
+			d = &j.sent
+		}
+		p.kept = len(data)
+		d.pieces, d.data = append(d.pieces, p), append(d.data, data...)
+	}
+	return &j, rows.Err()
+}
+
+// start is the offset of the first byte.
+func (d *direction) start() int64 {
+	if len(d.pieces) == 0 {
+		return 0
+	}
+	return d.pieces[0].start
+}
+
+// missing is how many bytes were not kept, after those that were.
+func (d *direction) missing() (n int64) {
+	for _, p := range d.pieces {
+		n += p.size - int64(p.kept)
+	}
+	return n
+}
+
+func (d *direction) arrivals() []engine.Arrival {
+	var all []engine.Arrival
+	end := 0
+	for _, p := range d.pieces {
+		end += p.kept
+		all = append(all, engine.Arrival{End: end, At: time.Unix(0, p.startedAt)})
+	}
+	return all
+}
+
+func (d *direction) writes(offset int) []engine.Write {
+	var all []engine.Write
+	for _, p := range d.pieces {
+		all = append(all, engine.Write{Offset: offset, Len: p.kept, Start: time.Unix(0, p.startedAt), End: time.Unix(0, p.endedAt)})
+		offset += p.kept
+	}
+	return all
+}
+
+// save records as a send what the browser was sending.
+func (d *direction) save(tx *sql.Tx, connection int64) error {
+	if len(d.pieces) == 0 {
+		return nil
+	}
+	var writes []write
+	for _, p := range d.pieces {
+		writes = append(writes, write{Offset: int(p.start), Len: int(p.size), Start: p.startedAt, End: p.endedAt})
+	}
+	text, err := json.Marshal(writes)
+	if err != nil {
+		return err
+	}
+	size := int64(len(d.data)) + d.missing()
+	blob, err := putCut(tx, d.data, size)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO send (connection_id, at, start, blob_id, written, writes) VALUES (?, ?, ?, ?, ?, ?)",
+		connection, d.pieces[0].startedAt, d.start(), blob, size, string(text))
+	return err
 }
 
 // column returns the values of a query with one column.

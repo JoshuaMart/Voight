@@ -32,7 +32,7 @@ type SearchRequest struct {
 	Sequence string `json:"sequence,omitzero"`
 	// Text is looked for in the heads and the decoded bodies, ignoring the case of
 	// ASCII letters unless Exact is set. In keeps it to the "request" or the
-	// "response".
+	// "response", interim ones and leftover included.
 	Text  string `json:"text,omitzero"`
 	Exact bool   `json:"exact,omitzero"`
 	In    string `json:"in,omitzero"`
@@ -53,6 +53,9 @@ type SearchResult struct {
 	Exchanges []Exchange `json:"exchanges"`
 	// Before is what to give to read on, when there are more.
 	Before string `json:"before,omitzero"`
+	// Unwritten are the sequences that are over and whose exchanges are not here,
+	// since they cannot be written yet.
+	Unwritten []string `json:"unwritten,omitempty"`
 }
 
 func (r *SearchRequest) filter() (store.Filter, error) {
@@ -136,6 +139,7 @@ func (s *Service) Search(ctx context.Context, r SearchRequest) (*SearchResult, e
 	if limit == 0 {
 		limit = defaultLimit
 	}
+	unwritten := p.store.Unwritten()
 	found, err := p.search(ctx, filter, r, limit+1)
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
@@ -144,6 +148,9 @@ func (s *Service) Search(ctx context.Context, r SearchRequest) (*SearchResult, e
 		return nil, wrap(err, "")
 	}
 	result := &SearchResult{Exchanges: []Exchange{}}
+	for _, id := range unwritten {
+		result.Unwritten = append(result.Unwritten, sequenceID(id))
+	}
 	for i, e := range found {
 		if i == limit {
 			result.Before = result.Exchanges[limit-1].ID
@@ -212,7 +219,7 @@ func (t *textSearch) matches(ctx context.Context, page []store.Exchange) ([]bool
 	for range min(runtime.GOMAXPROCS(0), 8) {
 		wg.Go(func() {
 			for i := range next {
-				matches[i], failures[i] = t.match(ctx, page[i].ID)
+				matches[i], failures[i] = t.match(ctx, &page[i])
 			}
 		})
 	}
@@ -224,16 +231,18 @@ func (t *textSearch) matches(ctx context.Context, page []store.Exchange) ([]bool
 	return matches, errors.Join(failures...)
 }
 
-func (t *textSearch) match(ctx context.Context, exchange int64) (bool, error) {
+func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	if t.in != sideResponse {
-		req, err := t.project.request(ctx, exchange, nil)
+		stored, err := t.project.store.Request(ctx, e.ID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return false, err
 		}
-		if req != nil {
+		if err == nil {
+			parsed, _ := engine.ParseRequest(stored.Bytes)
+			req := newRequest(parsed, stored)
 			content, _, _ := req.content()
 			if t.contains(req.head()) || t.contains(content) {
 				return true, nil
@@ -243,7 +252,7 @@ func (t *textSearch) match(ctx context.Context, exchange int64) (bool, error) {
 	if t.in == sideRequest {
 		return false, nil
 	}
-	responses, err := t.project.store.Responses(ctx, exchange)
+	responses, err := t.project.store.Responses(ctx, e.ID)
 	if err != nil {
 		return false, err
 	}
@@ -252,7 +261,8 @@ func (t *textSearch) match(ctx context.Context, exchange int64) (bool, error) {
 			return true, nil
 		}
 	}
-	return false, nil
+	leftover, err := t.project.store.Leftover(ctx, e.ID)
+	return leftover != nil && t.contains(leftover.Bytes), err
 }
 
 func (t *textSearch) body(r *store.Response) bool {

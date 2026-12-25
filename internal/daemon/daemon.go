@@ -96,6 +96,12 @@ func Run(ctx context.Context, o Options) (err error) {
 	if project.Recovered > 0 {
 		fmt.Fprintf(o.Log, "sequences that a crash interrupted: %d, their exchanges say \"interrupted\"\n", project.Recovered)
 	}
+	if project.RecoveredBrowser > 0 {
+		fmt.Fprintf(o.Log, "connections of the browser that a crash cut: %d\n", project.RecoveredBrowser)
+	}
+	for _, warning := range project.Warnings {
+		fmt.Fprintf(o.Log, "warning: %s\n", warning)
+	}
 
 	select {
 	case err := <-served:

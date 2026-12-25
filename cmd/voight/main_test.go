@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -63,6 +64,21 @@ func start(t *testing.T, home string, args ...string) *daemonProcess {
 	t.Cleanup(func() { d.process.Process.Kill(); d.process.Wait() })
 	waitFor(t, "the daemon", func() bool { return strings.Contains(d.log.String(), "listens on") })
 	return d
+}
+
+// waitRecorded waits until bytes received by a running sequence are on the disk.
+func (d *daemonProcess) waitRecorded(text string) {
+	d.t.Helper()
+	db, err := sql.Open("sqlite", "file://"+filepath.Join(d.home, "projects", "default.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	defer db.Close()
+	waitFor(d.t, "the record of "+text, func() bool {
+		var found int
+		err := db.QueryRow("SELECT count(*) FROM journal WHERE instr(data, CAST(? AS BLOB)) > 0", text).Scan(&found)
+		return err == nil && found > 0
+	})
 }
 
 func waitFor(t *testing.T, what string, ready func() bool) {
@@ -259,14 +275,13 @@ func TestPrivateFiles(t *testing.T) {
 // A clean stop cancels what runs, records it, and leaves one whole file.
 func TestStopDuringSequence(t *testing.T) {
 	d := start(t, t.TempDir())
-	url, received := lab(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf")
+	url, _ := lab(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf")
 	answer := make(chan string, 1)
 	go func() {
 		out, _ := d.voight(0, "", "send", url+"/slow", "--timeout", "1m")
 		answer <- out
 	}()
-	waitFor(t, "the request", func() bool { return received() != "" })
-	time.Sleep(50 * time.Millisecond)
+	d.waitRecorded("half")
 	d.stop()
 	contains(t, <-answer, "/slow  200", "ended by: cancelled")
 	if left, _ := filepath.Glob(filepath.Join(d.home, "projects", "*")); len(left) != 1 {
@@ -297,8 +312,7 @@ func TestKill(t *testing.T) {
 		defer close(lost)
 		d.voight(1, text, "sequence", "-")
 	}()
-	waitFor(t, "the second request", func() bool { return strings.Contains(received(), "/second") })
-	time.Sleep(200 * time.Millisecond) // the answer arrives, and is written
+	d.waitRecorded("half")
 	d.process.Process.Kill()
 	d.process.Wait()
 	<-lost
@@ -324,4 +338,31 @@ func TestKill(t *testing.T) {
 	if strings.Contains(received(), "/third") {
 		t.Error("the third request left")
 	}
+}
+
+// What an answer does not show, it says how to read, and the command it gives
+// works.
+func TestReadOn(t *testing.T) {
+	d := start(t, t.TempDir())
+	early := "HTTP/1.1 103 Early Hints\r\nLink: </" + strings.Repeat("b", 300) + "hint-end>\r\n\r\n"
+	smuggled := "HTTP/1.1 200 OK\r\nContent-Length: 1006\r\n\r\n" + strings.Repeat("A", 1000) + "NEEDLE"
+	url, _ := lab(t, early+found+smuggled)
+	out, _ := d.voight(0, "", "send", url+"/")
+	contains(t, out, "leftover, after the last response asked for, 1047 bytes:", "read on with: read e1 --leftover --from 160")
+	out, _ = d.voight(0, "", "read", "e1", "--leftover", "--from", "160")
+	contains(t, out, "NEEDLE")
+	out, _ = d.voight(0, "", "read", "e1", "--leftover", "--raw")
+	if out != smuggled {
+		t.Errorf("got %q", out)
+	}
+	out, _ = d.voight(0, "", "read", "e1")
+	contains(t, out, "heads of 1 interim responses", "read e1 --interim --from 160", "read e1 --leftover --from 160")
+	out, _ = d.voight(0, "", "read", "e1", "--interim", "--from", "160")
+	contains(t, out, "hint-end")
+	out, _ = d.voight(0, "", "read", "e1", "--grep", "AA")
+	contains(t, out, "leftover at offset 41", "cut: 480 places left, read on with: read e1 --grep AA --from 20")
+	d.voight(0, "", "read", "e1", "--grep", "AA", "--from", "20")
+	out, _ = d.voight(0, "", "search", "needle", "--in", "response")
+	contains(t, out, "e1  GET ")
+	d.voight(2, "", "read", "e1", "--leftover", "--head")
 }

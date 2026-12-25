@@ -24,7 +24,7 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Fidelity | Bytes received equal bytes asked, compared as bytes. Cases: bare LF, duplicate headers, obfuscated `Transfer-Encoding`, NUL, invalid UTF-8, wrong length |
 | Untouched parts | An edit changes only the ranges it names |
 | Round trip | Parse, then take the bytes back: identical, for any input. `FuzzParseRequests` |
-| Streaming | A response read from a connection, in pieces of any size, equals the one read from its bytes: `FuzzStreamedResponses` |
+| Streaming | A response read from a connection, in pieces of any size, equals the one read from its bytes: `FuzzStreamedResponses`, and `FuzzStreamedRequests` for a client |
 | Parsers | Never panic and never allocate from a length the peer announced |
 | Pairing | One request in two sends, three requests in one send, an interim 100, a race of ten connections: each response goes to its request, and none is marked `assumed` |
 | No second send | The scripted server closes at each possible point, and counts one request |
@@ -32,6 +32,8 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Ends | A deadline, a cancelled context, and a peer that dies or stops reading leave no goroutine and no connection |
 | Single packet | The endings leave in one `Write` and one TLS record: wrap the connection and count. The packet itself is checked by hand with a capture |
 | Record | The target never holds a byte that the store does not have. Kill the process in the middle of a sequence: what was sent, what came back, and what may have left are all found (`TestKill`) |
+| Full disk | `LimitSize` bounds the file, which SQLite treats like a full disk, on any system. Each change gets a true answer, and results wait instead of being lost |
+| Memory and time | An answer made of tiny headers, ten thousand messages before a long body: assert what is kept, and a bound far above linear work |
 | Daemon | A second start, a clean stop during a sequence, files private to the user, a file of an older and of a newer format |
 | Scope | Without a list, everything goes and is recorded. With one, a refused sequence opens no connection, and a `Host` header out of scope is still sent |
 | Masking | Plant a secret, call every tool, search the answers for each of its encodings |
@@ -48,5 +50,6 @@ The tests of `cmd/voight` run the real program: the test binary acts as `voight`
 ## Pitfalls
 
 - `httptest` hides what the engine must prove: `net/http` normalizes on the receiving side too. Use the recording server.
+- To cut a sequence in the middle, wait until the journal has the bytes (`waitRecorded`), not for a duration.
 - A timing test on a loaded machine lies. Assert an order or a count, not a duration.
 - A golden file of a request needs `-text` in `.gitattributes`, or Git may change its line endings.

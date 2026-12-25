@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,11 +20,14 @@ import (
 type ReadRequest struct {
 	ID string `json:"id"` // e412, or s7
 	// Side is "request" or "response". Both are read without it, except where only
-	// one makes sense: then it is the response.
+	// one makes sense: then it is the response. Two others are read as bytes:
+	// "interim", the heads of the interim responses one after the other, and
+	// "leftover", what came after the last response asked for.
 	Side string `json:"side,omitzero"`
 	// View is "head" or "body".
 	View string `json:"view,omitzero"`
-	// From and Length select bytes of the view.
+	// From and Length select bytes of the view, of a side without views, or of the
+	// value found by JSON. With Grep, From is the first place to show.
 	From   int `json:"from,omitzero"`
 	Length int `json:"length,omitzero"`
 	// Grep looks for a text, ignoring the case of ASCII letters.
@@ -35,6 +39,8 @@ type ReadRequest struct {
 const (
 	sideRequest  = "request"
 	sideResponse = "response"
+	sideInterim  = "interim"
+	sideLeftover = "leftover"
 	viewHead     = "head"
 	viewBody     = "body"
 )
@@ -57,13 +63,24 @@ type Reading struct {
 	Times    *Times    `json:"times,omitzero"`
 	Notes    []Note    `json:"notes,omitempty"`
 	Request  *Message  `json:"request,omitzero"`
-	Interim  []Message `json:"interim,omitempty"`
+	Interim  *Interim  `json:"interim,omitzero"`
 	Response *Message  `json:"response,omitzero"`
-	// Matches are the places found by Grep, and Found their number.
+	Leftover *Excerpt  `json:"leftover,omitzero"`
+	// Matches are places found by Grep, and Found the number of all.
 	Matches []Match `json:"matches,omitzero"`
 	Found   *int    `json:"found,omitzero"`
 	// Value is the one found by JSON.
 	Value *Excerpt `json:"value,omitzero"`
+
+	// Asked is what this answers, for whoever writes how to read on.
+	Asked ReadRequest `json:"-"`
+}
+
+// Interim is the heads of the interim responses, one after the other.
+type Interim struct {
+	Count   int      `json:"count"`
+	Heads   *Excerpt `json:"heads"`
+	Notices []Notice `json:"notices,omitempty"` // their offsets are in all the heads
 }
 
 // Times dates an exchange. Those unknown are absent.
@@ -93,8 +110,8 @@ type Message struct {
 // A Match is a place where a text was found.
 type Match struct {
 	Side   string `json:"side"`
-	View   string `json:"view"`
-	Offset int    `json:"offset"` // in that view
+	View   string `json:"view,omitzero"` // absent for a side without views
+	Offset int    `json:"offset"`        // in that view
 	Around Bytes  `json:"around"`
 }
 
@@ -120,7 +137,11 @@ func (s *Service) Read(ctx context.Context, r ReadRequest) (*Reading, error) {
 		return &Reading{Sequence: sequence}, nil
 	}
 	reading, err := p.read(ctx, id, r)
-	return reading, wrap(err, r.ID)
+	if err != nil {
+		return nil, wrap(err, r.ID)
+	}
+	reading.Asked = r
+	return reading, nil
 }
 
 func (r *ReadRequest) check(kind byte) error {
@@ -130,18 +151,23 @@ func (r *ReadRequest) check(kind byte) error {
 			selects++
 		}
 	}
+	asBytes := r.Side == sideInterim || r.Side == sideLeftover
 	switch {
 	case kind == 's' && (r.Side != "" || selects > 0 || r.From != 0 || r.Length != 0):
 		return invalid("a sequence is read whole: read one of its exchanges for a part")
-	case r.Side != "" && r.Side != sideRequest && r.Side != sideResponse:
-		return invalid(`the side is "request" or "response"`)
+	case r.Side != "" && r.Side != sideRequest && r.Side != sideResponse && !asBytes:
+		return invalid(`the side is "request", "response", "interim" or "leftover"`)
+	case asBytes && (r.View != "" || r.JSON != ""):
+		return invalid("the side %q is bytes: it has no view and no JSON", r.Side)
 	case r.View != "" && r.View != viewHead && r.View != viewBody:
 		return invalid(`the view is "head" or "body"`)
 	case selects > 1:
 		return invalid("give one of a view, a text to find, and a JSON path")
 	case r.From < 0 || r.Length < 0 || r.Length > maxLength:
 		return invalid("the range starts at 0 or after, and has at most %d bytes", maxLength)
-	case (r.From > 0 || r.Length > 0) && r.View == "":
+	case r.Length > 0 && r.Grep != "":
+		return invalid("a text to find goes with a first place to show, and no length")
+	case (r.From > 0 || r.Length > 0) && selects == 0 && !asBytes:
 		return invalid(`a range needs a view: "head" or "body"`)
 	}
 	return nil
@@ -163,20 +189,46 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
+	leftover, err := p.store.Leftover(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	interim := newInterim(responses)
 	sides := []struct {
 		name    string
 		message *message
 		view    **Message
 	}{{sideRequest, req, &v.Request}, {sideResponse, resp, &v.Response}}
+	length := r.Length
+	if length == 0 {
+		length = readBudget
+	}
 
 	switch {
+	case r.Side == sideInterim && interim == nil, r.Side == sideLeftover && leftover == nil:
+		return nil, invalid("%s has no %s", r.ID, r.Side)
 	case r.Grep != "":
 		v.Matches, v.Found = []Match{}, new(int)
+		wanted := func(side string) bool { return r.Side == "" || r.Side == side }
 		for _, side := range sides {
-			if side.message != nil && (r.Side == "" || r.Side == side.name) {
-				v.grep(side.name, side.message, r.Grep)
+			if side.message != nil && wanted(side.name) {
+				content, _, _ := side.message.content()
+				v.grep(side.name, viewHead, side.message.head(), r)
+				v.grep(side.name, viewBody, content, r)
 			}
 		}
+		if interim != nil && wanted(sideInterim) {
+			v.grep(sideInterim, "", interim.bytes, r)
+		}
+		if leftover != nil && wanted(sideLeftover) {
+			v.grep(sideLeftover, "", leftover.Bytes, r)
+		}
+		return v, nil
+	case r.Side == sideInterim:
+		v.Interim = interim.view(r.From, length)
+		return v, nil
+	case r.Side == sideLeftover:
+		v.Leftover = leftoverExcerpt(leftover, r.From, length)
 		return v, nil
 	case r.JSON != "":
 		from := resp
@@ -191,14 +243,10 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 		if err != nil {
 			return nil, err
 		}
-		v.Value = excerpt(value, 0, readBudget)
+		v.Value = excerpt(value, r.From, length)
 		v.Value.Problem = problem
 		return v, nil
 	case r.View != "":
-		length := r.Length
-		if length == 0 {
-			length = readBudget
-		}
 		for _, side := range sides {
 			asked := r.Side == side.name || r.Side == "" && (r.View == viewHead || side.name == sideResponse)
 			if side.message != nil && asked {
@@ -222,9 +270,12 @@ func (p *project) read(ctx context.Context, id int64, r ReadRequest) (*Reading, 
 	for _, n := range notes {
 		v.Notes = append(v.Notes, Note(n))
 	}
-	for i := range responses {
-		if responses[i].Interim && len(v.Interim) < maxMatches {
-			v.Interim = append(v.Interim, *newResponse(&responses[i]).view(viewHead, 0, minExcerpt))
+	if r.Side != sideRequest {
+		if interim != nil {
+			v.Interim = interim.view(0, minExcerpt)
+		}
+		if leftover != nil {
+			v.Leftover = leftoverExcerpt(leftover, 0, minExcerpt)
 		}
 	}
 	for _, side := range sides {
@@ -256,27 +307,54 @@ func (m *message) view(name string, from, length int) *Message {
 	return v
 }
 
-func (v *Reading) grep(side string, m *message, text string) {
+// interimHeads is the heads of the interim responses, one after the other.
+type interimHeads struct {
+	count   int
+	bytes   []byte
+	notices []Notice
+}
+
+func newInterim(responses []store.Response) *interimHeads {
+	var all interimHeads
+	for i := range responses {
+		if !responses[i].Interim {
+			continue
+		}
+		all.count++
+		for _, n := range newNotices(newResponse(&responses[i]).Notices) {
+			n.Offset += len(all.bytes)
+			if at := slices.IndexFunc(all.notices, func(known Notice) bool { return known.Kind == n.Kind }); at >= 0 {
+				all.notices[at].Count += n.Count
+			} else {
+				all.notices = append(all.notices, n)
+			}
+		}
+		all.bytes = append(all.bytes, responses[i].Head...)
+	}
+	if all.count == 0 {
+		return nil
+	}
+	return &all
+}
+
+func (h *interimHeads) view(from, length int) *Interim {
+	return &Interim{Count: h.count, Heads: excerpt(h.bytes, from, length), Notices: h.notices}
+}
+
+// grep adds the places where the text is. It counts them all, and keeps some from
+// the first one asked for.
+func (v *Reading) grep(side, view string, data []byte, r ReadRequest) {
 	const around = 60
-	content, _, _ := m.content()
-	needle := lower([]byte(text))
-	for _, view := range []struct {
-		name string
-		data []byte
-	}{{viewHead, m.head()}, {viewBody, content}} {
-		haystack := lower(view.data)
-		for at := 0; ; {
-			i := bytes.Index(haystack[at:], needle)
-			if i < 0 {
-				break
-			}
-			at += i
-			*v.Found++
-			if len(v.Matches) < maxMatches {
-				part := view.data[max(at-around, 0):min(at+len(needle)+around, len(view.data))]
-				v.Matches = append(v.Matches, Match{Side: side, View: view.name, Offset: at, Around: NewBytes(part)})
-			}
-			at += len(needle)
+	needle, haystack := lower([]byte(r.Grep)), lower(data)
+	for at := 0; ; at += len(needle) {
+		i := bytes.Index(haystack[at:], needle)
+		if i < 0 {
+			return
+		}
+		at += i
+		if *v.Found++; *v.Found > r.From && len(v.Matches) < maxMatches {
+			part := data[max(at-around, 0):min(at+len(needle)+around, len(data))]
+			v.Matches = append(v.Matches, Match{Side: side, View: view, Offset: at, Around: NewBytes(part)})
 		}
 	}
 }
@@ -389,10 +467,26 @@ func (s *Service) Raw(ctx context.Context, id, side string) (data []byte, cut bo
 			return nil, false, wrap(err, id)
 		}
 		return stored.Bytes, stored.Size > int64(len(stored.Bytes)), nil
-	case sideResponse, "":
+	case sideLeftover:
+		leftover, err := p.store.Leftover(ctx, number)
+		if err != nil {
+			return nil, false, wrap(err, id)
+		}
+		if leftover == nil {
+			return nil, false, &Error{Kind: KindNotFound, Message: id + " has no leftover in this project"}
+		}
+		return leftover.Bytes, leftover.Size > int64(len(leftover.Bytes)), nil
+	case sideResponse, sideInterim, "":
 		responses, err := p.store.Responses(ctx, number)
 		if err != nil {
 			return nil, false, wrap(err, id)
+		}
+		if side == sideInterim {
+			interim := newInterim(responses)
+			if interim == nil {
+				return nil, false, &Error{Kind: KindNotFound, Message: id + " has no interim response in this project"}
+			}
+			return interim.bytes, false, nil
 		}
 		stored := finalResponse(responses)
 		if stored == nil {
@@ -400,7 +494,7 @@ func (s *Service) Raw(ctx context.Context, id, side string) (data []byte, cut bo
 		}
 		return stored.Raw(), stored.BodySize > int64(len(stored.Body)), nil
 	}
-	return nil, false, invalid(`the side is "request" or "response"`)
+	return nil, false, invalid(`the side is "request", "response", "interim" or "leftover"`)
 }
 
 // A NoteRequest comments or tags an exchange.

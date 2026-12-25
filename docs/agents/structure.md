@@ -73,7 +73,7 @@ The proxy port and the API port are distinct. A request through the proxy to eit
 | Finding it | A command tries the lock before it trusts `daemon.json`. After a crash another program may hold the port, and would receive the token |
 | Listening | A loopback address only |
 | Stopping | The service first: it cancels the sequences and records them, and their callers get an answer. Then the HTTP server |
-| Changing project | The new file opens before the old one closes, so that a failure changes nothing |
+| Changing project | The new file opens before the old one closes, so that a failure changes nothing. Refused while [results wait](store.md#full-disk). Once it has changed, a problem is a warning in the answer, never an error |
 
 The API gives one token, the owner's. Those of the agents come with the masking of secrets, since any token gives full access.
 

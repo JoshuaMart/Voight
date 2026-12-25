@@ -21,7 +21,7 @@ Ten is a budget: every description is in the model's context at each turn. A new
 
 The official SDK is `github.com/modelcontextprotocol/go-sdk`. The CLI mirrors the tools with the same names and prints the same text, with `--json` for scripts. Both take it from `internal/text`.
 
-`read` also takes a sequence (`s7`) and gives its steps. The answer to a send is read back from the store, so it is what a later `read` gives.
+`read` also takes a sequence (`s7`) and gives its steps. Two more parts of an exchange are read as bytes: its interim responses, and the leftover that came after it, which a search covers too. The answer to a send is read back from the store, so it is what a later `read` gives.
 
 ## Answers
 
@@ -34,7 +34,7 @@ The official SDK is `github.com/modelcontextprotocol/go-sdk`. The CLI mirrors th
 | A replay shows its differences with the base | That is the question the agent asked |
 | Binary is described, never dumped | |
 
-The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. A place where a value sent is reflected always appears.
+The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. When a text body is cut, each place past the cut where a value sent comes back is listed: values of at least four characters from the query, the cookies, a form, or the strings of a JSON object. The rest, such as another header, is found with `grep`. What a limit leaves out is counted.
 
 ## Errors
 
