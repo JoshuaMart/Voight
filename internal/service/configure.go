@@ -57,8 +57,10 @@ type ConfigureRequest struct {
 	Allowed  *[]string `json:"allowed,omitzero"`
 	Excluded *[]string `json:"excluded,omitzero"`
 	Rate     *float64  `json:"rate,omitzero"`
-	// History asks for the last changes too.
-	History bool `json:"history,omitzero"`
+	// History asks for the last changes too, and Before for those older than this
+	// one, to read on.
+	History bool  `json:"history,omitzero"`
+	Before  int64 `json:"before,omitzero"`
 }
 
 // A Configuration is the settings in force.
@@ -66,10 +68,13 @@ type Configuration struct {
 	Project string `json:"project"`
 	Settings
 	Changes []Change `json:"changes,omitzero"`
+	// ChangesLeft is how many are older than the last one of Changes.
+	ChangesLeft int `json:"changes_left,omitzero"`
 }
 
 // A Change is one value that a setting took.
 type Change struct {
+	ID    int64          `json:"id"`
 	Name  string         `json:"name"`
 	Value jsontext.Value `json:"value"`
 	Actor string         `json:"actor"`
@@ -87,15 +92,19 @@ func (s *Service) Configure(ctx context.Context, actor string, r ConfigureReques
 		return nil, err
 	}
 	defer release()
+	if r.Before < 0 || r.Before > 0 && !r.History {
+		return nil, invalid("\"before\" is the identifier of a change, and goes with the history")
+	}
 	if err := p.configure(actor, r); err != nil {
 		return nil, err
 	}
 	c := &Configuration{Project: p.name, Settings: p.currentSettings()}
 	if r.History {
-		changes, err := p.store.Changes(ctx, maxChanges)
+		changes, left, err := p.store.Changes(ctx, r.Before, maxChanges)
 		if err != nil {
 			return nil, wrap(err, "")
 		}
+		c.ChangesLeft = left
 		c.Changes = []Change{}
 		for _, change := range changes {
 			c.Changes = append(c.Changes, newChange(change))
@@ -105,7 +114,7 @@ func (s *Service) Configure(ctx context.Context, actor string, r ConfigureReques
 }
 
 func newChange(c store.Change) Change {
-	return Change{Name: c.Name, Value: jsontext.Value(c.Value), Actor: c.Actor, At: c.At}
+	return Change{ID: c.ID, Name: c.Name, Value: jsontext.Value(c.Value), Actor: c.Actor, At: c.At}
 }
 
 func (p *project) configure(actor string, r ConfigureRequest) error {

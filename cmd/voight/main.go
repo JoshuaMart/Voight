@@ -407,12 +407,13 @@ func (c *cli) note(ctx context.Context, flags *flag.FlagSet, args []string) erro
 func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	allowed, excluded, rate := hosts(flags)
 	history := flags.Bool("history", false, "show the last changes, and who made them")
+	before := flags.Int64("before", 0, "with --history, only the changes older than this `one`, to read on")
 	asJSON := jsonFlag(flags)
 	if _, err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}
 	r := settings(allowed, excluded, *rate)
-	r.History = *history
+	r.History, r.Before = *history, *before
 	return c.call(ctx, "configure", r, *asJSON)
 }
 

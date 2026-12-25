@@ -458,9 +458,16 @@ func TestNotesAndSettings(t *testing.T) {
 	if err := s.Setting(ctx, "rate", &rate); err != nil || rate != 3 {
 		t.Errorf("got %v, %v", rate, err)
 	}
-	changes := must[[]Change](t)(s.Changes(ctx, 10))
-	if len(changes) != 2 || string(changes[1].Value) != "2" || changes[0].Actor != "owner" {
-		t.Errorf("got %+v", changes)
+	changes, left, err := s.Changes(ctx, 0, 10)
+	if err != nil || left != 0 || len(changes) != 2 || string(changes[1].Value) != "2" || changes[0].Actor != "owner" {
+		t.Errorf("got %+v, %d left, %v", changes, left, err)
+	}
+	last, left, err := s.Changes(ctx, 0, 1)
+	if err != nil || left != 1 || len(last) != 1 || last[0].ID != changes[0].ID {
+		t.Errorf("got %+v, %d left, %v", last, left, err)
+	}
+	if last, left, err = s.Changes(ctx, last[0].ID, 1); err != nil || left != 0 || len(last) != 1 || last[0].ID != changes[1].ID {
+		t.Errorf("got %+v, %d left, %v", last, left, err)
 	}
 }
 

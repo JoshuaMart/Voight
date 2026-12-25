@@ -422,3 +422,23 @@ func TestReadOn(t *testing.T) {
 	contains(t, out, "e1  GET ")
 	d.voight(2, "", "read", "e1", "--leftover", "--head")
 }
+
+// The history of the settings says when it is cut, and the call it gives reads
+// the rest.
+func TestHistoryIsCut(t *testing.T) {
+	d := start(t, t.TempDir())
+	for i := range 53 {
+		d.voight(0, "", "configure", "--rate", fmt.Sprint(i+1))
+	}
+	out, _ := d.voight(0, "", "configure", "--history")
+	contains(t, out, "rate = 53  by owner", "rate = 4  by owner", "cut: 3 older changes left, read on with: configure --history --before 4\n")
+	if strings.Contains(out, "rate = 3  ") {
+		t.Errorf("got\n%s", out)
+	}
+	out, _ = d.voight(0, "", "configure", "--history", "--before", "4")
+	contains(t, out, "rate = 3  by owner", "rate = 1  by owner")
+	if strings.Contains(out, "cut:") || strings.Contains(out, "rate = 4  ") {
+		t.Errorf("got\n%s", out)
+	}
+	d.voight(1, "", "configure", "--before", "4")
+}

@@ -419,6 +419,9 @@ func Configuration(c *service.Configuration) string {
 	for _, change := range c.Changes {
 		w.line("%s  %s = %s  by %s", change.At.Format(time.RFC3339), change.Name, change.Value, change.Actor)
 	}
+	if c.ChangesLeft > 0 {
+		w.line("cut: %d older changes left, read on with: configure --history --before %d", c.ChangesLeft, c.Changes[len(c.Changes)-1].ID)
+	}
 	return w.String()
 }
 
