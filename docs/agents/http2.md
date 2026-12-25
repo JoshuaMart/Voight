@@ -15,6 +15,8 @@ The `hpack` encoder writes names and values as given, so CR, LF, upper case, and
 
 An HTTP/2 request has no text form. Represent it as an ordered list of fields, pseudo-headers included, plus the body. Never show it as an HTTP/1.1 request without saying so: the difference is the test.
 
+In the engine, HTTP/2 comes as new kinds of `Step` and as a `Message` whose `Raw` is empty and whose `Headers` hold the fields. Nothing in the types of HTTP/1.1 has to change.
+
 ## What the client must still do
 
 - Send the preface and `SETTINGS`, acknowledge the peer's, answer `PING`.

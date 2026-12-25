@@ -3,6 +3,8 @@
   "private": true,
   "license": "MIT",
   "scripts": {
+    "check": "pnpm run check:format && go vet ./... && go test -race ./... && pnpm run docs:build",
+    "check:format": "test -z \"$(gofmt -l . | tee /dev/stderr)\"",
     "docs:install": "pnpm --dir docs install",
     "docs:dev": "pnpm --dir docs dev",
     "docs:build": "pnpm --dir docs build"

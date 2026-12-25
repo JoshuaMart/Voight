@@ -6,7 +6,7 @@ How the engine represents a request. Owner page: [Moteur brut](../briques/moteur
 
 The bytes sent and received are stored as they were. Everything else (method, headers, decoded body) is an overlay computed from them, with offsets pointing back into the bytes. The overlay never regenerates the bytes.
 
-An edit patches the ranges it names and leaves the rest alone. Parsing then serializing is wrong even when the result is equivalent: it loses casing, order, spacing, duplicate headers, chunk sizes, and chunk extensions.
+A part of a message is a `Part`: bytes that alias the message, and their offset. An edit (`Message.Patch`) patches the ranges it names and leaves the rest alone. Parsing then serializing is wrong even when the result is equivalent: it loses casing, order, spacing, duplicate headers, chunk sizes, and chunk extensions.
 
 ## Why not `net/http`
 
@@ -27,7 +27,7 @@ An ordered list of raw lines, each with its name, separator, value, and line end
 
 ## Parsing
 
-The parser accepts anything and never fails on malformed input: it returns what it understood and a list of notices.
+The parser accepts anything and never fails on malformed input: it returns what it understood and a list of notices. The kinds are in `engine/notice.go`:
 
 | Notice | Example |
 | --- | --- |
@@ -39,6 +39,14 @@ The parser accepts anything and never fails on malformed input: it returns what 
 
 Notices are information. They never block a send.
 
+| Point | Rule |
+| --- | --- |
+| Number | One notice per kind, with the first offset and a count. A list with one entry per line would let a peer fill the memory |
+| Framing kinds | `NoticeKind.Framing` tells which ones put the end of the message in doubt. The [pairing](sequences.md#pairing) depends on it, so a new trick against `Transfer-Encoding` belongs there |
+| Line endings | A line ends at LF, with or without CR. A CR alone ends nothing and is reported |
+| Broken chunks | Nothing delimits what follows, so the rest of the stream is the body |
+| One scanner | `bodyScanner` reads bodies from bytes, from a connection, and in what is written. A second one would disagree on a malformed body |
+
 ## Line endings
 
 An LLM often writes `\n` where it means `\r\n`. Two tempting fixes are both wrong: converting makes bare-LF attacks impossible, which is the flaw of Burp's MCP server; sending it silently wastes the agent's time on a malformed request it did not intend.
@@ -46,13 +54,15 @@ An LLM often writes `\n` where it means `\r\n`. Two tempting fixes are both wron
 | Entry point | Behaviour |
 | --- | --- |
 | Raw send | Bytes go out as given; the answer carries the bare LF notice with the offset |
-| Structured send | The engine writes the line endings itself |
+| Structured send, `BuildRequest` | The engine writes the line endings itself |
 
 The tool description says which one to use. Bytes that are not valid UTF-8 come in as base64, since a JSON string cannot hold them.
 
 ## Lengths
 
 In raw mode nothing is recomputed. In structured mode `Content-Length` follows the body when the original had one, and a chunked body stays chunked. An edit that creates a body where there was none adds `Content-Length`: without it the target would read the body as a second request, a desync nobody asked for. A structured edit that changes neither the body nor the framing headers touches no length, even a wrong one.
+
+Two cases have no length to follow. When the framing is ambiguous, `Patch.SetBody` fails, and the raw range can still be replaced. When the same patch names a framing header, the lengths are the caller's and the body goes in as given.
 
 ## Decoding for display
 

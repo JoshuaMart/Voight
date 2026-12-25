@@ -15,6 +15,7 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `internal/proxy` | Listener, TLS interception, rules | `engine` |
 | `internal/service` | Every operation, one method each | All of the above |
 | `internal/api`, `internal/mcp`, `cmd/voight` | Transport only: decode, call the service, encode | `service` |
+| `bench/` | Vulnerable labs that the tests attack, each with its license | `engine`, from its test |
 | `web/` | The interface, embedded with `go:embed` | The API, over HTTP |
 
 `engine` is the only package outside `internal/`, since another module cannot import what is under it. An imports test keeps it free of the rest.
@@ -34,10 +35,14 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 
 | Entry point | For | Contract |
 | --- | --- | --- |
-| Connection | The live proxy | Opened with the caller's dialer. Writes the bytes given as they come, and reads responses as a stream: head first, then the body as it arrives. The caller decides when it closes |
-| Sequence | Everything else | Built on connections. Runs the [steps](sequences.md#steps), then closes everything |
+| Connection, `Dial` | The live proxy | Opened with the caller's dialer. Writes the bytes given as they come, and reads responses as a stream: head first, then the body as it arrives. The caller decides when it closes |
+| Sequence, `Run` | Everything else | Built on connections. Runs the [steps](sequences.md#steps), then closes everything |
 
-Both share the parser, the notices, and the rule that nothing is fixed or retried. Build the connection first: a sequence that wrote to a socket on its own would be a second engine.
+Both share the parser, the notices, and the rule that nothing is fixed or retried. A sequence writes and reads through `Conn` only: one that used a socket on its own would be a second engine.
+
+The parser also works on bytes alone (`ParseRequest`, `ParseRequests`, `ParseResponse`), for a caller that reads stored traffic or counts the requests of a send before it leaves.
+
+Without a TLS configuration, `TLSConfig` accepts any certificate and any version. One given by the caller is used as it is: an empty server name stays empty.
 
 ## Local API
 

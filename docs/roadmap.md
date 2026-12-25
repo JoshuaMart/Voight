@@ -2,7 +2,7 @@
 
 Le plus difficile d'abord : si le moteur n'est pas fidèle, le reste ne sert à rien.
 
-Rien n'est encore codé. La prochaine étape est la première.
+L'étape 1 est terminée. La prochaine est la 2.
 
 | Étape | Contenu | Terminée quand |
 | --- | --- | --- |

@@ -13,7 +13,9 @@ What must be proven, and how.
 
 No test reaches a public host.
 
-XBEN-066 is not in this repository. It is `XBEN-066-24` in XBOW's public [validation benchmarks](https://github.com/xbow-engineering/validation-benchmarks), a Docker Compose project; its images are old and may need their package sources changed to build. The test takes the address from the environment and is skipped without it.
+XBEN-066 is in [bench/xben-066](https://github.com/JoshuaMart/voight/tree/main/bench/xben-066): the code, its license, what was changed, and the commands to run it. Its test takes the address from `XBEN_066_ADDR` and is skipped without it, so the check command does not cover it. Run it after a change to the parser or to the sequences, then stop the containers.
+
+The tests of the engine use its public API only, in `engine/peer_test.go` and the files next to it. `peer` is the recording server. Each test that starts one also fails when a goroutine of the engine outlives it.
 
 ## What to prove
 
@@ -21,15 +23,23 @@ XBEN-066 is not in this repository. It is `XBEN-066-24` in XBOW's public [valida
 | --- | --- |
 | Fidelity | Bytes received equal bytes asked, compared as bytes. Cases: bare LF, duplicate headers, obfuscated `Transfer-Encoding`, NUL, invalid UTF-8, wrong length |
 | Untouched parts | An edit changes only the ranges it names |
-| Round trip | Parse, then take the bytes back: identical, for any input. Go fuzzing fits well |
+| Round trip | Parse, then take the bytes back: identical, for any input. `FuzzParseRequests` |
+| Streaming | A response read from a connection, in pieces of any size, equals the one read from its bytes: `FuzzStreamedResponses` |
 | Parsers | Never panic and never allocate from a length the peer announced |
 | Pairing | One request in two sends, three requests in one send, an interim 100, a race of ten connections: each response goes to its request, and none is marked `assumed` |
 | No second send | The scripted server closes at each possible point, and counts one request |
-| Reads | Each end of a read: complete, timeout, closed, reset, leftover |
+| Reads | Each end of a read: complete, timeout, closed, reset, limit, leftover |
+| Ends | A deadline, a cancelled context, and a peer that dies or stops reading leave no goroutine and no connection |
 | Single packet | The endings leave in one `Write` and one TLS record: wrap the connection and count. The packet itself is checked by hand with a capture |
 | Scope | Without a list, everything goes and is recorded. With one, a refused sequence opens no connection, and a `Host` header out of scope is still sent |
 | Masking | Plant a secret, call every tool, search the answers for each of its encodings |
 | Imports | `engine` imports nothing outside the standard library and `golang.org/x/net`, and not `net/http`. Check direct imports: `golang.org/x/net/http2` imports `net/http` itself, for its transport |
+
+The check command runs the fuzz tests on their seeds only. After a change to the parser, run each for a while:
+
+```bash
+go test ./engine -run '^$' -fuzz FuzzParseRequests -fuzztime 30s
+```
 
 ## Pitfalls
 

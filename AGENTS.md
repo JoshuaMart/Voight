@@ -20,6 +20,9 @@ An offensive HTTP proxy built for an LLM first: raw request engine, live proxy, 
 
 | Task | Command |
 | --- | --- |
+| Check everything | `pnpm run check`: format, vet, tests with the race detector, docs. Needs `pnpm run docs:install` once |
+| Test the engine alone | `go test -race ./engine` |
+| Solve the XBEN-066 lab | See [bench/xben-066](bench/xben-066/README.md) |
 | Read the docs | `pnpm run docs:install` once, then `pnpm run docs:dev` |
 | Check the docs | `pnpm run docs:build` (fails on a link to a missing page, not on a missing anchor) |
 

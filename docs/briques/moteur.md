@@ -32,11 +32,21 @@ Une requête simple tient en deux étapes : envoyer, lire. Le même mécanisme c
 
 Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne connaît pas à l'avance ce que le navigateur va envoyer.
 
+## Ce qui se règle
+
+| Réglage | Par défaut |
+| --- | --- |
+| Délai maximum d'une lecture ou d'une attente | Celui de la séquence |
+| Délai maximum de la séquence, ouverture comprise | 30 secondes |
+| Octets gardés par connexion | 64 Mo, puis la lecture s'arrête et le dit |
+| TLS | Tout est accepté, même un certificat invalide. Il est dans le résultat |
+
 ## Ce qu'il renvoie
 
 - Chaque réponse, avec son heure d'arrivée.
 - Les octets reçus en trop, qui sont souvent l'indice d'un smuggling.
 - La fin de la connexion : fermée, coupée ou délai dépassé. Un délai dépassé est un résultat, pas une erreur.
+- L'association entre requête et réponse, signalée quand elle n'est pas sûre.
 - Des remarques sur la requête, par exemple « saut de ligne sans `\r` » ou « longueur annoncée différente du corps ».
 
 ## Garde-fous
@@ -47,4 +57,4 @@ Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne conna
 | Aucun renvoi automatique | Un doublon fausse un test, et peut agir deux fois sur la cible |
 | Les connexions ne sont pas partagées entre séquences | Un test ne pollue pas le suivant |
 
-Le smuggling peut atteindre d'autres utilisateurs de la cible. Voight ne l'empêche pas : c'est à toi, ou à l'outil qui l'appelle, d'en décider.
+Le smuggling peut atteindre d'autres utilisateurs de la cible. C'est à toi, ou à l'outil appelant, d'en décider.
