@@ -50,6 +50,13 @@ var (
 	sessionName = regexp.MustCompile(`(?i)sess|^s?sid$|[._-]sid$|auth|token|jwt|api[_-]?key|secret|remember|credential|^connect\.sid`)
 )
 
+// Suspect reports whether the name of a field is that of a session or of a key, so that
+// it may authenticate somebody. That of a token against forged requests does not.
+func (f *Field) Suspect() bool {
+	pseudo := f.Part == partHeader && strings.HasPrefix(f.Name, ":") // :authority is the host
+	return sessionName.MatchString(f.Name) && !csrfName.MatchString(f.Name) && !pseudo && !strings.HasPrefix(strings.ToLower(f.Name), "sec-")
+}
+
 // Authenticate makes a request the one of another account. known are the credentials
 // that any account of the host has: they leave the request, and so does Authorization.
 // own are those of the account, none for an anonymous request: their names, with a mark,
@@ -87,7 +94,7 @@ func Authenticate(raw []byte, listing bool, known, own []Credential, mark, owner
 		case f.Name == "" || slices.Contains(a.report.CSRF, name) || slices.Contains(a.report.Suspects, name):
 		case csrfName.MatchString(f.Name):
 			a.report.CSRF = append(a.report.CSRF, name)
-		case sessionName.MatchString(f.Name) && !strings.HasPrefix(strings.ToLower(f.Name), "sec-"):
+		case f.Suspect():
 			a.report.Suspects = append(a.report.Suspects, name)
 		}
 	}
