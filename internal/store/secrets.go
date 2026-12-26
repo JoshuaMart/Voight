@@ -335,6 +335,10 @@ func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 	}
+	// The corrections of the routes go: one may have a piece of a secret with a slash.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM setting WHERE name LIKE 'route %'"); err != nil {
+		return err
+	}
 	// The values of the identities, the short ones too: a mask leaves those out.
 	if _, err := tx.ExecContext(ctx, "UPDATE credential SET value = CAST(replace(hex(zeroblob(length(value))), '00', '*') AS BLOB)"); err != nil {
 		return err

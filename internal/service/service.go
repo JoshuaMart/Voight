@@ -76,6 +76,7 @@ type project struct {
 	traffic traffic
 	breaks  breaks
 	secrets secrets
+	surface surface
 
 	hookd      *connector
 	gatherer   gatherer
@@ -382,6 +383,9 @@ func (s *Service) Rebuild(ctx context.Context) (int, error) {
 	}
 	defer release()
 	changed, err := p.store.Rebuild(ctx)
+	p.surface.mu.Lock()
+	p.surface.stale = true
+	p.surface.mu.Unlock()
 	return changed, wrap(err, "")
 }
 

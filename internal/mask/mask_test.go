@@ -168,6 +168,15 @@ func TestOffsets(t *testing.T) {
 	if text.Offset(8) != 4 || text.Offset(len(real)) != len(text.Bytes) || !text.Hides(0, 5) || text.Hides(0, 4) {
 		t.Error("the places inside a secret are wrong")
 	}
+	// The pieces of a path that has a secret with a slash.
+	for _, part := range []struct {
+		start, end int
+		want       string
+	}{{0, 3, "one"}, {4, 7, "[secret:a]"}, {8, 13, "[secret:a]"}, {0, 7, "one [secret:a]"}, {4, 17, "[secret:a] two"}} {
+		if got := string(text.Part(part.start, part.end)); got != part.want {
+			t.Errorf("%d to %d: got %q, want %q", part.start, part.end, got, part.want)
+		}
+	}
 	blank := x.Blank(real, false)
 	if len(blank) != len(real) || string(blank) != "one ********* two ********** three ************* four" {
 		t.Errorf("got %q", blank)

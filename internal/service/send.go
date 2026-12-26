@@ -311,10 +311,11 @@ func (r *StepRequest) build(target Target) ([]engine.Step, error) {
 
 // A plan is what a sequence is for.
 type plan struct {
-	base    int64 // the exchange it replays, or 0
-	literal bool  // the names that a value replaces go as they are
-	given   given // which ones do not
-	fit     bool  // the length of its one request follows the values of secrets
+	base    int64  // the exchange it replays, or 0
+	as      string // the identity that the replay was asked as, or empty
+	literal bool   // the names that a value replaces go as they are
+	given   given  // which ones do not
+	fit     bool   // the length of its one request follows the values of secrets
 	// written has the connection and the step of the requests of a sequence whose
 	// length does too: Voight wrote it.
 	written map[[2]int]bool
@@ -368,7 +369,7 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	}
 	sequence = filled
 	plan := store.Plan{
-		Base: how.base, Call: callOf(ctx), Templates: templates, Hooks: f.hooks,
+		Base: how.base, As: how.as, Call: callOf(ctx), Templates: templates, Hooks: f.hooks,
 		Actor: actor, Scheme: sequence.Target.Scheme, Host: host, Port: sequence.Target.Port,
 		Connections: sequence.Connections,
 	}

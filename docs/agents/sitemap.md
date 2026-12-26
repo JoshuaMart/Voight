@@ -1,0 +1,77 @@
+# Sitemap
+
+The routes of a target and what was tried on them. Owner page: [Sitemap](../briques/sitemap.md).
+
+```mermaid
+flowchart LR
+  S[Exchanges in the store] -->|new ones, before each answer| X[Index in memory]
+  F[Corrections, in the settings] --> V
+  X --> V[View: routes and coverage]
+  V -->|masked for an agent| A[API, CLI, tool, screen]
+```
+
+`internal/sitemap` groups and counts, without bytes nor database. `internal/service/surface.go` reads the exchanges for it, and `sitemap.go` beside it writes the answers. Only the corrections are stored: a better rule then applies to old projects.
+
+## Routes
+
+A route is an origin, a method, and a template. It has no identifier of its own: any of its exchanges names it (`sitemap e412`), and still does after a correction or new traffic.
+
+A segment becomes a parameter when:
+
+| Rule | Example |
+| --- | --- |
+| Its shape is an identifier: digits, UUID, ULID, 16 hexadecimal digits or more. An extension stays | `/users/12`, `/invoices/12.pdf` |
+| Or 40 values were seen at that place, with the same method, statuses, types, and rest of the path | `/blog/my-first-post` |
+
+Prefer splitting too much to merging too much: a merged route looks tested when one of its members never was. Hence:
+
+- A segment followed by an identifier names a collection, and is never a value. Nor is the last one of a path when another path goes on after it.
+- A word seen next to identifiers (`/users/me`) stays a route.
+- What a replay puts in place of an identifier is a value of it, whatever its shape: `/users/1'` is a test of `/users/{id}`. A word that a replay finds, answered with a 2xx, becomes a route.
+
+### Why 40
+
+Siblings counted at one place, with one method, status, and type:
+
+| Names, to keep apart | Values, to group |
+| --- | --- |
+| 3 at most in the labs of `bench/` | 65 and 67 files with a hash in their name, in the site of this documentation |
+| 17 pages in one folder of this documentation | |
+| 24 calls in the API of Voight, all `POST` with a JSON answer | |
+
+40 is between the two, as far from 24 as from 65 in proportion. The 25 hashed files of the web interface of Voight stay apart: that is the side to be wrong on, and `merge` groups them.
+
+## Coverage
+
+| Question | Answer |
+| --- | --- |
+| Compared with what | The first exchange of the chain of replays: a replay of a replay keeps the change of the one before |
+| What counts | Another value at the place of the parameter, or a parameter that the original lacks |
+| What does not | A removed parameter, the same value moved by a conversion, the authentication that `as` puts, and a header or a cookie: these are listed with the replays |
+| A request without a base | No try: nothing says what it differs from. It is counted apart, as written |
+| A request that did not leave | Nothing, only counted. After a crash, one that may not have left is not known to have |
+
+An array counts as one parameter, `items[].id`. The output says "tried", never "safe".
+
+An exchange belongs to the identities whose values its bytes have, past ones included, whoever sent it. A value that several identities share proves nothing, unless its name is that of a session. `undeclared` has something that looks like a session and that no identity declares: declare it, and the whole history follows. `sequence.sent_as` keeps what a replay was asked as, for `anonymous` only: a cookie that stays may look like a session.
+
+## Corrections
+
+A setting `route N` each, so they have an actor and a history, and go with an export of the owner. The most precise one wins, then the last one. A correction removes those that it covers.
+
+## Masking
+
+An agent gets a template, not a path, so the [mask](masking.md) cannot work on the answer alone.
+
+| Pitfall | What is done |
+| --- | --- |
+| A secret with a slash gives segments that no longer match | Each whole path of the route is masked, and a segment that a secret touches is shown as its label |
+| A secret with `&` or `=` gives names of parameters | A name is shown only if the masked request still has it, else `(hidden)` |
+| A filter on a path would confirm a guess | It works on the masked route |
+| A correction has the segments one by one | The history of the settings leaves its path out for an agent, and an agent's export has no correction |
+
+## Cost
+
+On 100,000 exchanges of 143 routes, on a laptop: 1.1 s for the first answer, 0.2 s after new traffic, a few milliseconds when nothing changed, 60 MB in memory. The slowest of 800 sends during the first answer took 3.3 ms, against 2.1 ms alone. Measure again with `VOIGHT_TEST_EXCHANGES=100000 go test ./internal/service -run TestLargeSitemap -count=1 -v`.
+
+All is read again when an identity gets a new value, since who made each request may change, and after `rebuild`.

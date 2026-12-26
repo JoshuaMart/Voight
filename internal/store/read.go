@@ -101,6 +101,8 @@ type Filter struct {
 	Sequence int64
 	// Before keeps the exchanges older than this one.
 	Before int64
+	// Only keeps those of this list, unless it is nil.
+	Only []int64
 }
 
 // A Range is two bounds, both included.
@@ -156,6 +158,10 @@ func (f *Filter) where() (string, []any) {
 	}
 	if f.Before != 0 {
 		add("e.id < ?", f.Before)
+	}
+	if f.Only != nil {
+		list, _ := json.Marshal(f.Only) // numbers always can be
+		add("e.id IN (SELECT value FROM json_each(?))", string(list))
 	}
 	return strings.Join(conditions, " AND "), args
 }

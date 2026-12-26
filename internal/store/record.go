@@ -43,6 +43,8 @@ type Plan struct {
 	Connections []engine.Connection
 	// Base is the exchange that this one replays, or 0.
 	Base int64
+	// As is the identity that the replay was asked as, or empty.
+	As string
 	// Call is the call of an agent that made it, or 0.
 	Call int64
 	// Templates are the bytes of the sends before the names of secrets were
@@ -164,7 +166,7 @@ func (r *Recording) ID() int64 { return r.id }
 
 func (r *Recording) begin(tx *sql.Tx) (err error) {
 	p, now := r.plan, r.clock.at(r.clock.base)
-	r.id, err = insert(tx, "INSERT INTO sequence (actor, at, scheme, host, port, base_id, call_id) VALUES (?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0))", p.Actor, now, p.Scheme, p.Host, p.Port, p.Base, p.Call)
+	r.id, err = insert(tx, "INSERT INTO sequence (actor, at, scheme, host, port, base_id, call_id, sent_as) VALUES (?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?)", p.Actor, now, p.Scheme, p.Host, p.Port, p.Base, p.Call, p.As)
 	if err != nil {
 		return err
 	}
@@ -466,8 +468,8 @@ func (s *Store) Refuse(plan Plan, reason string) (int64, error) {
 	r := &Recording{store: s, clock: clock{time.Now()}, plan: plan}
 	err := s.update(func(tx *sql.Tx) (err error) {
 		now := r.clock.at(r.clock.base)
-		r.id, err = insert(tx, "INSERT INTO sequence (actor, at, ended_at, scheme, host, port, outcome, error, base_id, call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0))",
-			plan.Actor, now, now, plan.Scheme, plan.Host, plan.Port, OutcomeRefused, reason, plan.Base, plan.Call)
+		r.id, err = insert(tx, "INSERT INTO sequence (actor, at, ended_at, scheme, host, port, outcome, error, base_id, call_id, sent_as) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?)",
+			plan.Actor, now, now, plan.Scheme, plan.Host, plan.Port, OutcomeRefused, reason, plan.Base, plan.Call, plan.As)
 		for _, c := range plan.Connections {
 			if err == nil {
 				err = r.saveUnsent(tx, nil, c, reason)

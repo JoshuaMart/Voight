@@ -1,0 +1,430 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/JoshuaMart/voight/internal/edit"
+	"github.com/JoshuaMart/voight/internal/sitemap"
+	"github.com/JoshuaMart/voight/internal/store"
+)
+
+// surface is what the sitemap knows of a project, in memory. It is brought up to date
+// before each answer, like [secrets], and made at the first one.
+type surface struct {
+	mu     sync.Mutex // held while it is brought up to date, and while a fix changes
+	index  sitemap.Index
+	last   int64               // the last exchange seen
+	open   map[int64]bool      // those seen before their end
+	unsent int                 // how many did not leave, as far as is known
+	first  map[int64]int64     // of each replay, the start of its chain
+	recent map[int64]*original // the originals of the last replays
+	known  []store.Credential
+	// stale is true when the exchanges have to be read again.
+	stale bool
+
+	fixes   []sitemap.Fix
+	lastFix int // the number of the last one made
+}
+
+// An original is the request that a replay is compared with.
+type original struct {
+	sitemap.Original
+	values map[sitemap.Param][]value
+}
+
+// A value is one of a request, decoded. In JSON, 1 and "1" are two values.
+type value struct {
+	text   string
+	quoted bool
+}
+
+const (
+	askedPage = 1000
+	// originalsKept bounds those kept: the replays of an agent come in runs.
+	originalsKept = 64
+	// settingFix comes before the number of a correction of the routes.
+	settingFix = "route "
+)
+
+// routes returns the routes with all that was recorded so far.
+func (p *project) routes(ctx context.Context) (*sitemap.View, int, error) {
+	s := &p.surface
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.refresh(ctx, p.store); err != nil {
+		return nil, 0, p.failure(ctx, fmt.Errorf("the requests of the project cannot be read: %w", err))
+	}
+	return s.index.View(s.fixes), s.unsent, nil
+}
+
+func (s *surface) refresh(ctx context.Context, from *store.Store) error {
+	after := int64(0)
+	if n := len(s.known); n > 0 {
+		after = s.known[n-1].ID
+	}
+	credentials, err := from.CredentialsSince(ctx, after)
+	if err != nil {
+		return err
+	}
+	if len(credentials) > 0 || s.stale || s.first == nil {
+		// Who made each request has to be told again.
+		s.known = append(s.known, credentials...)
+		s.index, s.last, s.unsent, s.stale = sitemap.Index{}, 0, 0, false
+		s.open, s.first, s.recent = map[int64]bool{}, map[int64]int64{}, map[int64]*original{}
+	}
+	put := func(a *store.Asked) error { return s.put(ctx, from, a) }
+	if len(s.open) > 0 {
+		open := make([]int64, 0, len(s.open))
+		for id := range s.open {
+			open = append(open, id)
+		}
+		if _, err := from.EachAsked(ctx, 0, 0, open, put); err != nil {
+			return err
+		}
+	}
+	for {
+		count, err := from.EachAsked(ctx, s.last, askedPage, nil, func(a *store.Asked) error {
+			if err := put(a); err != nil {
+				return err
+			}
+			s.last = a.ID
+			return nil
+		})
+		if err != nil || count < askedPage {
+			return err
+		}
+	}
+}
+
+// put adds an exchange to the index, or completes it.
+func (s *surface) put(ctx context.Context, from *store.Store, a *store.Asked) error {
+	if delete(s.open, a.ID); a.Open {
+		s.open[a.ID] = true
+	}
+	first := a.Base
+	if known := s.first[first]; known != 0 {
+		first = known
+	}
+	if first != 0 {
+		s.first[a.ID] = first
+	}
+	if a.Method == "" && len(a.Request) == 0 {
+		return nil // an answer to nothing
+	}
+	if !a.Left {
+		if !a.Open {
+			s.unsent++
+		}
+		return nil
+	}
+	fields := edit.Fields(a.Request, a.Listing)
+	c := sitemap.Call{
+		ID: a.ID, Origin: sitemap.Origin{Scheme: a.Scheme, Host: a.Host, Port: a.Port}, Method: a.Method, Target: a.Path,
+		Status: a.Status, Type: a.Type, Actor: a.Actor, As: s.accounts(fields, a.As), Written: !a.Alone && a.Base == 0,
+	}
+	params, format := parameters(fields)
+	if c.Fields = s.index.Share(a.ID, params); len(format) > 0 {
+		kind, _, _ := strings.Cut(format, ";")
+		c.Format = strings.ToLower(strings.TrimSpace(kind))
+	}
+	if first != 0 {
+		o, err := s.original(ctx, from, first)
+		if err != nil {
+			return err
+		}
+		if c.Original = &o.Original; o.values == nil {
+			c.Original.Target = a.Path // it has no request: nothing says what changed
+		} else {
+			c.Changed = changes(s.values(fields), o.values)
+		}
+	}
+	s.index.Put(c)
+	return nil
+}
+
+// original reads the request at the start of a chain of replays.
+func (s *surface) original(ctx context.Context, from *store.Store, id int64) (*original, error) {
+	if known := s.recent[id]; known != nil {
+		return known, nil
+	}
+	o := &original{Original: sitemap.Original{ID: id}}
+	if _, err := from.EachAsked(ctx, 0, 0, []int64{id}, func(a *store.Asked) error {
+		o.Origin, o.Target = sitemap.Origin{Scheme: a.Scheme, Host: a.Host, Port: a.Port}, a.Path
+		if len(a.Request) > 0 {
+			o.values = s.values(edit.Fields(a.Request, a.Listing))
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(s.recent) >= originalsKept {
+		clear(s.recent)
+	}
+	s.recent[id] = o
+	return o, nil
+}
+
+// position matches the place of an element in the path of a JSON value: those of an
+// array are one parameter.
+var position = regexp.MustCompile(`\[[0-9]+\]`)
+
+func param(f *edit.Field) (p sitemap.Param, isParameter bool) {
+	switch f.Part {
+	case "query", "form", "body":
+		return sitemap.Param{Part: f.Part, Name: f.Name}, true
+	case "json":
+		return sitemap.Param{Part: f.Part, Name: position.ReplaceAllString(f.Name, "[]")}, true
+	case sitemap.PartHeader:
+		return sitemap.Param{Part: f.Part, Name: strings.ToLower(f.Name)}, false
+	}
+	return sitemap.Param{Part: f.Part, Name: f.Name}, false
+}
+
+// parameters returns those of a request, each once, and the type of its body.
+func parameters(fields []edit.Field) (params []sitemap.Param, format string) {
+	seen := map[sitemap.Param]bool{}
+	body := false
+	for i := range fields {
+		p, isParameter := param(&fields[i])
+		if p.Part == sitemap.PartHeader && p.Name == "content-type" {
+			format = string(fields[i].Value)
+		}
+		if isParameter && !seen[p] {
+			seen[p], body = true, body || p.Part != "query"
+			params = append(params, p)
+		}
+	}
+	if !body {
+		format = ""
+	}
+	return params, format
+}
+
+// holds returns the credentials that a field may have, and whether it has the value of one.
+func (s *surface) holds(f *edit.Field) (of []store.Credential, place bool) {
+	for _, c := range s.known {
+		if !f.Holds(edit.Credential{Kind: c.Kind, Name: c.Name}) {
+			continue
+		}
+		if place = true; bytes.Equal(f.Value, c.Value) || c.Kind == store.CredentialToken && plain(f).text == string(c.Value) {
+			of = append(of, c)
+		}
+	}
+	return of, place
+}
+
+// accounts tells who a request is from: the identities whose values it has. A value that
+// several have, such as a language, says nothing unless it seems to authenticate. asked
+// is what a replay was asked as.
+func (s *surface) accounts(fields []edit.Field, asked string) []string {
+	var sure, shared []string
+	suspect, long := false, false
+	add := func(list *[]string, name string) {
+		if !slices.Contains(*list, name) {
+			*list = append(*list, name)
+		}
+	}
+	for i := range fields {
+		f := &fields[i]
+		of, place := s.holds(f)
+		one := len(of) > 0 && !slices.ContainsFunc(of, func(c store.Credential) bool { return c.Identity != of[0].Identity })
+		authenticates := (f.Part == sitemap.PartHeader || f.Part == sitemap.PartCookie) && f.Suspect()
+		for _, c := range of {
+			if one {
+				add(&sure, c.Identity)
+			} else if authenticates {
+				add(&shared, c.Identity)
+			}
+		}
+		if len(of) == 0 {
+			suspect = suspect || authenticates || place
+			long = long || f.Part == sitemap.PartCookie && len(f.Value) >= longCookie
+		}
+	}
+	switch {
+	case len(sure) > 0:
+		slices.Sort(sure)
+		return sure
+	case len(shared) > 0:
+		slices.Sort(shared)
+		return shared
+	case suspect, long && asked != Anonymous:
+		return []string{sitemap.Undeclared}
+	}
+	return []string{sitemap.Anonymous}
+}
+
+// longCookie is from what length a cookie with any name may be a session. A replay asked
+// as nobody keeps those that no identity declares, and its answer says so.
+const longCookie = 16
+
+// plain decodes the value of a field.
+func plain(f *edit.Field) value {
+	switch f.Part {
+	case "query", "form":
+		return value{text: unescape(string(f.Value))}
+	case "json":
+		if len(f.Value) > 0 && f.Value[0] == '"' {
+			return value{string(jsonText(f.Value)), true}
+		}
+	}
+	return value{text: string(f.Value)}
+}
+
+// values returns those of a request, without what authenticates it nor what follows from
+// the rest.
+func (s *surface) values(fields []edit.Field) map[sitemap.Param][]value {
+	all := map[sitemap.Param][]value{}
+	for i := range fields {
+		f := &fields[i]
+		p, _ := param(f)
+		switch {
+		case p.Part == sitemap.PartPath, p.Part == sitemap.PartHeader && (strings.HasPrefix(p.Name, ":") || p.Name == "host" || p.Name == "content-length"):
+			continue
+		}
+		if of, _ := s.holds(f); len(of) == 0 {
+			all[p] = append(all[p], plain(f))
+		}
+	}
+	return all
+}
+
+// changes returns what a replay sent with a value that the original does not have there. A
+// conversion moves a parameter to another part, which is no other value.
+func changes(sent, before map[sitemap.Param][]value) (all []sitemap.Param) {
+	for p, values := range sent {
+		had, moved := before[p], false
+		if had == nil {
+			for _, part := range []string{"query", "form", "json"} {
+				if p.Part != part && p.Part != sitemap.PartHeader && p.Part != sitemap.PartCookie {
+					had, moved = append(had, before[sitemap.Param{Part: part, Name: p.Name}]...), true
+				}
+			}
+		}
+		if slices.ContainsFunc(values, func(v value) bool {
+			return !slices.ContainsFunc(had, func(old value) bool { return old.text == v.text && (moved || old.quoted == v.quoted) })
+		}) {
+			all = append(all, p)
+		}
+	}
+	slices.SortFunc(all, func(a, b sitemap.Param) int { return strings.Compare(a.Part+" "+a.Name, b.Part+" "+b.Name) })
+	return all
+}
+
+// loadFixes reads the corrections of the routes, the numbers of those removed included.
+func (p *project) loadFixes() error {
+	stored, err := p.store.Settings(p.ctx, settingFix)
+	if err != nil {
+		return err
+	}
+	for name, text := range stored {
+		number, err := strconv.Atoi(strings.TrimPrefix(name, settingFix))
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		p.surface.lastFix = max(p.surface.lastFix, number)
+		var fix *sitemap.Fix
+		if err := json.Unmarshal(text, &fix); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if fix != nil {
+			p.surface.fixes = append(p.surface.fixes, *fix)
+		}
+	}
+	return nil
+}
+
+// A correction is what to change in the routes.
+type correction struct {
+	merge       []int64
+	split, undo int64
+	all         bool
+}
+
+// fix records a correction of the routes. The one it replaces goes away.
+func (v *reader) fix(ctx context.Context, actor string, c correction) error {
+	if _, _, err := v.routes(ctx); err != nil {
+		return err
+	}
+	s := &v.surface
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	view := s.index.View(s.fixes)
+	of := func(id int64) (*sitemap.Route, error) {
+		if r := view.Of(id); r != nil {
+			return r, nil
+		}
+		return nil, v.noRoute(ctx, id)
+	}
+	fixes, changed := slices.Clone(s.fixes), map[string]any{}
+	remove := func(gone func(*sitemap.Fix) bool) {
+		fixes = slices.DeleteFunc(fixes, func(f sitemap.Fix) bool {
+			if !gone(&f) {
+				return false
+			}
+			changed[settingFix+strconv.Itoa(f.ID)] = nil
+			return true
+		})
+	}
+	made := sitemap.Fix{ID: s.lastFix + 1}
+	switch {
+	case c.undo != 0:
+		r, err := of(c.undo)
+		if err != nil {
+			return err
+		}
+		if r.Fix == 0 {
+			return invalid("the route of %s was not corrected by hand", exchangeID(c.undo))
+		}
+		remove(func(f *sitemap.Fix) bool { return f.ID == r.Fix })
+	case c.split != 0:
+		r, err := of(c.split)
+		if err != nil {
+			return err
+		}
+		if made.Origin, made.Template = r.Origin, view.Split(c.split, c.all); made.Template == nil {
+			return invalid("the path of %s has no parameter: there is nothing to split", exchangeID(c.split))
+		}
+	default:
+		var routes []*sitemap.Route
+		for _, id := range c.merge {
+			r, err := of(id)
+			if err != nil {
+				return err
+			}
+			routes = append(routes, r)
+		}
+		template, err := sitemap.Merge(routes)
+		if err != nil {
+			return invalid("%s", err)
+		}
+		made.Origin, made.Template = routes[0].Origin, template
+	}
+	if made.Template != nil {
+		for _, segment := range made.Template {
+			if !utf8.ValidString(segment.Text) {
+				return invalid("the path has bytes that are not UTF-8, and cannot be kept in a correction")
+			}
+		}
+		remove(made.Covers)
+		fixes = append(fixes, made)
+		changed[settingFix+strconv.Itoa(made.ID)] = made
+	}
+	if err := v.store.Set(actor, changed); err != nil {
+		return wrap(err, "")
+	}
+	if s.fixes = fixes; made.Template != nil {
+		s.lastFix = made.ID
+	}
+	s.index.Forget()
+	return nil
+}

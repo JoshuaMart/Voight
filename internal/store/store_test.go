@@ -215,6 +215,25 @@ func TestUnsent(t *testing.T) {
 	if q.Outcome != OutcomeUnopened || c.Outcome != "failed" || c.Steps[0].Outcome != "skipped" || c.Steps[0].Written != 0 || !strings.Contains(q.Exchanges[0].Unsent, "no route") {
 		t.Errorf("got %+v", q)
 	}
+	if got := left(t, s, 1); got != "2 false|3 false" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// left says which exchanges after one left, for the sitemap, and checks their requests.
+func left(t *testing.T, s *Store, after int64) string {
+	t.Helper()
+	var all []string
+	_, err := s.EachAsked(context.Background(), after, 100, nil, func(a *Asked) error {
+		if all = append(all, fmt.Sprint(a.ID, a.Left)); string(a.Request) != get || a.Open {
+			t.Errorf("got %+v", a)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(all, "|")
 }
 
 // What was observed before a crash is all there after it.
@@ -269,6 +288,10 @@ func TestRecover(t *testing.T) {
 		if got != want || (e.Outcome == "complete") != (i == 0) {
 			t.Errorf("exchange %d ended with %q and %q", i, e.Outcome, got)
 		}
+	}
+	// One that may not have left is not known to have.
+	if got := left(t, s, 0); got != "1 true|2 true|3 false|4 false" {
+		t.Errorf("got %s", got)
 	}
 	if q.Exchanges[0].Wait != time.Millisecond {
 		t.Errorf("got a wait of %v", q.Exchanges[0].Wait)
@@ -413,6 +436,8 @@ func TestSearch(t *testing.T) {
 		{Filter{Unsent: &yes}, "4"},
 		{Filter{Unsent: &no, Before: 3}, "2 1"},
 		{Filter{Sequence: 3}, "3"},
+		{Filter{Only: []int64{4, 2, 9}}, "4 2"},
+		{Filter{Only: []int64{}}, ""},
 	} {
 		var got []string
 		for _, e := range must[[]Exchange](t)(s.Search(context.Background(), test.filter, 10)) {

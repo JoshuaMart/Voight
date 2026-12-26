@@ -53,6 +53,8 @@ const usage = `Voight sends exact bytes, and remembers everything.
   voight sequence FILE            play connections and steps described in JSON
   voight sequences                list the sequences, the last ones first
   voight search [TEXT]            find exchanges, the last ones first
+  voight sitemap [ID]             list the routes and what was not tried on them, or show the
+                                  route of an exchange
   voight read ID                  read a part of an exchange (e412) or a sequence (s7)
   voight note ID [TEXT]           comment or tag an exchange
   voight configure                show or change the scope, the rate, the rules of the proxy, and the
@@ -165,7 +167,7 @@ func usageError(format string, args ...any) error { return errUsage{fmt.Errorf(f
 // target, 1 for a failure, 2 for a wrong command line.
 func (c *cli) run(ctx context.Context, args []string) int {
 	commands := map[string]func(context.Context, *flag.FlagSet, []string) error{
-		"serve": c.serve, "ui": c.ui, "send": c.send, "sequence": c.sequence, "sequences": c.sequences, "search": c.search, "read": c.read,
+		"serve": c.serve, "ui": c.ui, "send": c.send, "sequence": c.sequence, "sequences": c.sequences, "search": c.search, "sitemap": c.sitemap, "read": c.read,
 		"replay": c.replay, "compare": c.compare, "agents": c.agents, "mcp": c.mcp, "hookd": c.hookd, "oob": c.oob, "activity": c.activity,
 		"note": c.note, "configure": c.configure, "proxy": c.proxy, "projects": c.projects, "rebuild": c.rebuild,
 	}
@@ -661,6 +663,7 @@ func filters(flags *flag.FlagSet) func() service.SearchRequest {
 	flags.StringVar(&r.Tag, "tag", "", "`tag`")
 	flags.StringVar(&r.Protocol, "protocol", "", "`version` spoken with the target: h2 or http/1.1")
 	flags.StringVar(&r.Sequence, "sequence", "", "`sequence`, such as s7")
+	flags.StringVar(&r.Route, "route", "", "only those of the route of this `ID`, such as e412: see voight sitemap")
 	notSent := flags.Bool("not-sent", false, "only the sends that did not leave; --not-sent=false for the others")
 	callback := flags.Bool("callback", false, "only those whose {{oob}} received something; --callback=false for the others")
 	flags.StringVar(&r.In, "in", "", "look for the text in the `side` \"request\" or \"response\" only")

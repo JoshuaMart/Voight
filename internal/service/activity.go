@@ -88,6 +88,10 @@ func foundBy(answer any) string {
 			return many(len(answer.Sequences), "sequence") + " and more"
 		}
 		return many(len(answer.Sequences), "sequence")
+	case *Sitemap:
+		if answer.Route == nil {
+			return many(answer.Count, "route")
+		}
 	case *Reading:
 		if answer.Found != nil {
 			return many(*answer.Found, "match")
@@ -201,6 +205,7 @@ func (r SearchRequest) Asks() (about, what string) {
 	w.value("tag", r.Tag)
 	w.value("protocol", r.Protocol)
 	w.value("sequence", r.Sequence)
+	w.value("route", r.Route)
 	if r.NotSent != nil {
 		w.add("not sent: %t", *r.NotSent)
 	}
@@ -501,7 +506,7 @@ type ActivityRequest struct {
 // kinds are the calls of each kind. The others are sorted by something else than their
 // names.
 var kinds = map[string][]string{
-	"read":      {"search", "sequences", "read", "raw", "compare", "draft", "oob", "activity", "projects/export", "projects/export-har"},
+	"read":      {"search", "sequences", "read", "raw", "compare", "draft", "oob", "activity", "sitemap", "projects/export", "projects/export-har"},
 	"send":      {"send", "replay", "sequence"},
 	"note":      {"note"},
 	"configure": {"configure"},

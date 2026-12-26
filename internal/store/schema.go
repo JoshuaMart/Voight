@@ -359,4 +359,8 @@ CREATE INDEX call_actor ON call(actor, id);
 CREATE INDEX call_running ON call(id) WHERE ended_at IS NULL;
 ALTER TABLE sequence ADD COLUMN call_id INTEGER REFERENCES call; -- the one that made it
 CREATE INDEX sequence_call ON sequence(call_id) WHERE call_id IS NOT NULL;
+`, `
+-- The identity that a replay was asked as, "anonymous" included, or nothing. What was
+-- sent says who it was, except for nobody: a cookie that is left may be of no account.
+ALTER TABLE sequence ADD COLUMN sent_as TEXT NOT NULL DEFAULT '';
 `}

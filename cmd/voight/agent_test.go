@@ -428,6 +428,12 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	}
 	server.Fire(hooked[1], "smtp", "192.0.2.1", map[string]any{"helo": "a", "mail_from": "a@b", "rcpt_to": []string{"c@d"}, "subject": session, "body": "csrf=" + carol["token"]})
 	ask(owner, "oob", `{"id":"h1","wait":true}`)
+	// A path and names of parameters that have them, in each form, for the routes.
+	for _, form := range slices.Sorted(maps.Keys(encodings("a"))) {
+		value := encodings(session)[form]
+		d.voight(0, "", "send", site+"/files/"+url.PathEscape(value)+"/12?"+url.QueryEscape(encodings(bearer)[form])+"=1")
+	}
+	d.voight(0, "", "send", site+"/files/none/12", "-X", "POST", "-d", session+"=1&"+carol["key"]+"=2", "-H", "Content-Type: application/x-www-form-urlencoded")
 	// The secret that makes the hooks readable.
 	db, err := sql.Open("sqlite", "file://"+filepath.Join(home, "projects", "default.db")+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -549,6 +555,20 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	for _, kind := range []string{"read", "send", "configure", "failed", "callback"} {
 		add("activity", `{"kind":%q,"agent":"bob","limit":10}`, kind)
 	}
+	add("sitemap", `{}`)
+	add("sitemap", `{"limit":500}`)
+	for _, left := range []string{"route", "parameter", "identity"} {
+		add("sitemap", `{"not_tried":%q,"as":"carol","limit":500}`, left)
+	}
+	routed := last + 3 // after the one signed in and that of the hook
+	for id := 1; id <= routed+len(encodings("a")); id++ {
+		add("sitemap", `{"id":"e%d"}`, id)
+	}
+	add("sitemap", `{"path":%s}`, quote(session))
+	add("sitemap", `{"split":"e%d"}`, routed)
+	add("sitemap", `{"merge":["e%d","e%d"]}`, routed, routed+1)
+	add("search", `{"route":"e%d","limit":100}`, routed)
+	add("configure", `{"history":true}`)
 	add("sequences", `{}`)
 	add("sequences", `{"actor":"agent:bob","before":"s9","limit":2}`)
 	add("release", `{"id":"b1","raw":%s}`, quote(session))
@@ -616,7 +636,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 			}
 		}
 	}
-	for _, route := range []string{"search", "read", "raw", "compare", "replay", "draft", "send", "sequence", "configure", "oob", "activity"} {
+	for _, route := range []string{"search", "read", "raw", "compare", "replay", "draft", "send", "sequence", "configure", "oob", "activity", "sitemap"} {
 		if hidden[route] == 0 {
 			t.Errorf("the owner saw no secret in %s: the test proves nothing there", route)
 		}
@@ -641,7 +661,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 
 	// The tools, which are the same calls.
 	tools := d.connect("bob")
-	named := map[string]bool{"search": true, "read": true, "replay": true, "send": true, "sequence": true, "compare": true, "configure": true, "note": true, "oob": true}
+	named := map[string]bool{"search": true, "read": true, "replay": true, "send": true, "sequence": true, "compare": true, "configure": true, "note": true, "oob": true, "sitemap": true}
 	largest := map[string]int{}
 	for i, c := range calls {
 		// The text is the one checked above: a sample shows that nothing is added.
@@ -681,6 +701,12 @@ func nothingLeaks(t *testing.T, http2 bool) {
 				a, b := run(agent, "agent", call{"search", fmt.Sprintf(request, quote(right))}), run(agent, "agent", call{"search", fmt.Sprintf(request, quote(wrong))})
 				if a != b {
 					t.Errorf("a search tells that %q is right: %s", right, a)
+				}
+			}
+			for _, request := range []string{`{"path":%s}`, `{"type":%s}`, `{"method":%s}`} {
+				a, b := run(agent, "agent", call{"sitemap", fmt.Sprintf(request, quote(right))}), run(agent, "agent", call{"sitemap", fmt.Sprintf(request, quote(wrong))})
+				if a != b {
+					t.Errorf("the sitemap tells that %q is right: %s", right, a)
 				}
 			}
 			a, b := run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(right))}), run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(wrong))})

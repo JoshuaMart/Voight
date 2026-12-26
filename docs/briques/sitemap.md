@@ -2,7 +2,7 @@
 
 La surface connue d'une cible, calculée à partir de l'historique. Pour un LLM, c'est la réponse à « qu'est-ce qui existe, et qu'est-ce que je n'ai pas encore testé ? ».
 
-Pour les agents : [Store](../agents/store.md#sitemap).
+Pour les agents : [Sitemap](../agents/sitemap.md).
 
 ## Une liste de routes
 
@@ -12,6 +12,9 @@ Un arbre d'URL devient vite illisible. Voight regroupe les adresses qui se resse
 | --- | --- |
 | `/users/12`, `/users/98` | `/users/{id}` |
 | `/orders/7f3c.../items` | `/orders/{uuid}/items` |
+| 40 articles ou plus sous `/blog/` | `/blog/{slug}` |
+
+En cas de doute, il sépare : une route regroupée à tort semblerait testée alors qu'une de ses adresses ne l'a jamais été.
 
 | Pour chaque route | Exemple |
 | --- | --- |
@@ -23,9 +26,32 @@ Un arbre d'URL devient vite illisible. Voight regroupe les adresses qui se resse
 
 ## Ce que « testé » veut dire
 
-Voight compte ce qui a été envoyé : quel paramètre a été modifié, combien de fois, avec quelles identités. Il ne dit pas qu'une route est sûre.
+Un paramètre est essayé quand un rejeu a envoyé une autre valeur que l'original. Voight compte ces essais par paramètre et par identité. Il ne dit pas qu'une route est sûre.
+
+Une requête qui n'est pas partie ne compte pas : refusée par le scope, ou cible injoignable. Une requête écrite à la main non plus, puisqu'elle n'a pas d'original. Elle est signalée à part.
+
+## Demander ce qui reste
+
+| Question | Commande |
+| --- | --- |
+| Quelles routes n'ont aucun rejeu ? | `voight sitemap --not-tried route` |
+| Où reste-t-il un paramètre jamais modifié ? | `voight sitemap --not-tried parameter` |
+| Quelles routes une identité n'a-t-elle jamais appelées ? | `voight sitemap --not-tried identity` |
+| Qu'est-ce que bob n'a pas essayé ? | `voight sitemap --not-tried parameter --as bob` |
+| Que sait-on de la route de `e412` ? | `voight sitemap e412` |
+
+L'agent pose les mêmes questions avec son outil. Dans l'[interface](ui.md), l'écran « Sitemap » mène d'une route à ses échanges et au repeater.
+
+Une requête signée par un compte que tu n'as pas déclaré est notée `undeclared`. Déclare l'[identité](identites.md), et tout l'historique est recalculé.
+
+## Corriger une route
+
+`voight sitemap merge e12 e15` réunit deux routes. `voight sitemap split e12` donne sa propre route à une adresse, et `--all` en donne une à chacune. `voight sitemap undo e12` annule.
+
+Une correction reste après un redémarrage, dans l'export de ton projet et avec le trafic suivant. L'agent peut en faire aussi. Les réglages gardent leur auteur.
 
 ## Limites
 
 - Il ne montre que ce qui est passé par Voight. Il ne crawle pas.
-- Le regroupement peut se tromper, par exemple entre `/users/me` et `/users/12`. Tu peux séparer ou fusionner des routes à la main.
+- Un en-tête ou un cookie modifié est listé avec les rejeux, pas comme un paramètre.
+- L'export d'un agent n'a pas les corrections : une adresse peut contenir un secret.

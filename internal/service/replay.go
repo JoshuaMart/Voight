@@ -236,7 +236,7 @@ func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchan
 			if changed.Bytes, p.applied, err = v.apply(ctx, stored, target.Host, as, p.how.mark); err != nil {
 				return nil, err
 			}
-			stored = &changed
+			stored, p.how.as = &changed, as
 		}
 		if request, err = v.edited(stored, r.Edits, p); err != nil {
 			return nil, err

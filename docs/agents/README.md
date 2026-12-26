@@ -12,7 +12,8 @@ How to build Voight. The owner's pages, in French, say what each brick does and 
 | Service | [Proxy](proxy.md) | TLS interception, protocol choice, streaming, rules |
 | | [HTTP/2 through the proxy](http2-proxy.md) | Streams, limits, resets, the end of a connection |
 | | [Breakpoints](breakpoints.md) | Holding a request of the browser, what ends the wait |
-| | [Store](store.md) | What is recorded, what is derived, the sitemap |
+| | [Store](store.md) | What is recorded, what is derived |
+| | [Sitemap](sitemap.md) | Grouping paths into routes, what counts as tried, masking a template |
 | | [Conversions](conversions.md) | Structured edits and body conversions, what each loses |
 | | [Identities](identities.md) | Replaying as an account, placeholders |
 | | [Masking](masking.md) | What an agent reads in place of a secret, everywhere |

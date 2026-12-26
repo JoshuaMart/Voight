@@ -1,0 +1,36 @@
+package text
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/JoshuaMart/voight/internal/service"
+)
+
+func TestSitemapText(t *testing.T) {
+	route := service.Route{
+		Example: "e4", Scheme: "https", Host: "lab.test", Port: 443, Method: "GET", Path: "/a/{id}\n", Exchanges: 3, Replays: 1,
+		Called: []service.Called{{As: "bob", Statuses: map[int]int{200: 2, 0: 1}}}, NotCalled: []string{"alice", "anonymous"},
+		Parameters: []service.Parameter{{Part: "query", Name: "q\x1b"}, {Part: "path", Name: "{id}", Tried: 1, As: map[string]int{"bob": 1}}}, ParameterCount: 9, NotTried: 4,
+	}
+	got := Sitemap(&service.Sitemap{Routes: []service.Route{route}, Count: 5, From: 1, Next: 2, NotSent: 1})
+	want := `0 routes, 0 not replayed; 0 parameters, 0 not tried; 0 routes that an identity never called
+e4  GET https://lab.test/a/{id}\n  bob 1 x no response, 2 x 200  never as alice, anonymous  1 replay  not tried: query q\x1b, 3 more  tried: path {id}, 4 more
+cut: 3 of 5 routes left, read on with the same filters and --from 2
+not counted: 1 request that did not leave
+`
+	if got != want {
+		t.Errorf("got\n%s", got)
+	}
+	route.Replayed = []service.Replayed{{Actor: "agent:a", Count: 3, Same: 1, Changed: []service.Changed{{Part: "path", Name: "{id}", Count: 2}, {Part: "body", Count: 1}}}}
+	route.Written = []service.Written{{Actor: "owner", Count: 1}}
+	got = Sitemap(&service.Sitemap{Route: &route, As: "bob"})
+	for _, line := range []string{
+		"never called as: alice, anonymous", `query q\x1b: NOT TRIED as bob`, "path {id}: tried by 1 replay as bob  (bob 1)", "cut: 7 more parameters",
+		"replayed by agent:a: 3 times, changed path {id} (2), body, 1 with no other value", "owner wrote 1 request to it",
+	} {
+		if !strings.Contains(got, line) {
+			t.Errorf("no %q in\n%s", line, got)
+		}
+	}
+}

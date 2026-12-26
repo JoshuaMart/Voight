@@ -36,6 +36,8 @@ type SearchRequest struct {
 	// false.
 	Callback *bool  `json:"callback,omitzero"`
 	Sequence string `json:"sequence,omitzero"`
+	// Route is an exchange, and keeps those of its route in the sitemap.
+	Route string `json:"route,omitzero"`
 	// Text is looked for in the heads and the decoded bodies, ignoring the case of
 	// ASCII letters unless Exact is set. In keeps it to the "request" or the
 	// "response", interim ones and leftover included. So are the messages of a
@@ -106,6 +108,11 @@ func (r *SearchRequest) filter() (store.Filter, error) {
 			return f, err
 		}
 		f.Before = id
+	}
+	if r.Route != "" {
+		if _, err := parseExchangeID(r.Route); err != nil {
+			return f, err
+		}
 	}
 	switch {
 	case !knownProtocol(r.Protocol):
@@ -191,6 +198,15 @@ func (s *Service) Search(ctx context.Context, actor string, r SearchRequest) (an
 // For an agent, what matches is what it would see: a search for a guessed secret
 // finds nothing, whether the guess is right or not.
 func (p *reader) search(ctx context.Context, filter store.Filter, r SearchRequest, limit int) ([]store.Exchange, error) {
+	if r.Route != "" {
+		id, err := parseExchangeID(r.Route)
+		if err != nil {
+			return nil, err
+		}
+		if filter.Only, err = p.exchanges(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	if r.Text == "" && (p.secrets == nil || filter.Path+filter.Type+filter.Method+filter.Tag == "") {
 		return p.store.Search(ctx, filter, limit)
 	}

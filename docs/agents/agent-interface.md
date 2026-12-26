@@ -12,12 +12,12 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 | `send` | A raw or structured request without a base |
 | `sequence` | Connections and steps ([Sequences](sequences.md)) |
 | `compare` | Two exchanges |
-| `sitemap` | Routes, filtered; detail of one route |
+| `sitemap` | Routes and what was not tried on them, filtered; detail of one route; split or merge ([Sitemap](sitemap.md)) |
 | `oob` | What the hooks received: list, wait, read. Make one alone ([Out-of-band](oob.md)) |
 | `configure` | Read and change the scope, the rate, the identities, the proxy rules |
 | `note` | Tag or comment an exchange |
 
-Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. A tool appears when it works: `sitemap` is not there yet. The nine tools and the instructions take about 3,400 tokens, and a test bounds them.
+Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. The ten tools and the instructions take about 3,700 tokens, and a test bounds them.
 
 The official SDK is `github.com/modelcontextprotocol/go-sdk`. `voight mcp --agent NAME` serves one agent over stdio and passes each call to the daemon with the agent's token. It checks nothing itself: the daemon reads the arguments strictly, and its errors name the wrong field. The schemas are written by hand in `internal/mcp`, since generated ones are several times longer, and a test compares them with the types of the service.
 

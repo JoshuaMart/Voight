@@ -21,8 +21,6 @@ L'agent passe par le MCP (Claude Code, Pi) ou par la ligne de commande. Les deux
 | Régler | Scope, débit, identités, règles du proxy |
 | Noter | Étiqueter un échange, garder une observation |
 
-Le sitemap arrive avec son étape : voir la [roadmap](../roadmap.md).
-
 ## Connecter un agent
 
 ```bash

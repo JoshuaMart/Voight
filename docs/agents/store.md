@@ -113,18 +113,3 @@ Every exchange has one: `owner`, `proxy`, or `agent:<name>`. The transport sets 
 | Opening a project is not followed | It waits for the calls of the current one, and would wait for itself |
 
 A call that ran when the process died is closed at the opening, with an error.
-
-## Sitemap {#sitemap}
-
-A view over exchanges, computed on demand. The only stored part is the owner's corrections: split or merge.
-
-A path segment becomes a parameter when:
-
-| Rule | Example |
-| --- | --- |
-| Its shape is an identifier: digits, UUID, ULID, long hexadecimal | `/users/12` |
-| Or many values were seen at that place, with the same method, status, and type | `/blog/my-first-post` |
-
-The second rule needs a threshold, to be set on real traffic. A literal seen next to identifiers (`/users/me`) stays a route of its own. Prefer splitting too much to merging too much: a merged route looks tested when one of its members never was.
-
-Coverage counts replays per parameter and identity. A parameter counts as tried when its value differs from the original's. The output says "tried", never "safe".

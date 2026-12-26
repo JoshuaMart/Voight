@@ -58,6 +58,9 @@ func (p *project) loadSettings() error {
 	if err := p.store.Setting(p.ctx, settingNever, &p.settings.NeverDecrypt); err != nil {
 		return err
 	}
+	if err := p.loadFixes(); err != nil {
+		return err
+	}
 	return p.loadRules()
 }
 
@@ -183,6 +186,9 @@ func (s *Service) Configure(ctx context.Context, actor string, r ConfigureReques
 		c.ChangesLeft = left
 		c.Changes = []Change{}
 		for _, change := range changes {
+			if p.secrets != nil && strings.HasPrefix(change.Name, settingFix) {
+				change.Value = withoutPath(change.Value)
+			}
 			c.Changes = append(c.Changes, newChange(change))
 		}
 	}
@@ -191,6 +197,21 @@ func (s *Service) Configure(ctx context.Context, actor string, r ConfigureReques
 
 func newChange(c store.Change) Change {
 	return Change{ID: c.ID, Name: c.Name, Value: jsontext.Value(c.Value), Actor: c.Actor, At: c.At}
+}
+
+// withoutPath takes the path out of a correction of the routes. It may have a piece of a
+// secret with a slash, that no mask would recognize. The sitemap shows the route.
+func withoutPath(value []byte) []byte {
+	var fix map[string]jsontext.Value
+	if json.Unmarshal(value, &fix) != nil || fix == nil {
+		return value // it was removed
+	}
+	delete(fix, "template")
+	left, err := json.Marshal(fix, json.Deterministic(true))
+	if err != nil {
+		return []byte("null")
+	}
+	return left
 }
 
 func (p *project) configure(actor string, r ConfigureRequest) error {

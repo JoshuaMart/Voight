@@ -57,6 +57,19 @@ func (f *Field) Suspect() bool {
 	return sessionName.MatchString(f.Name) && !csrfName.MatchString(f.Name) && !pseudo && !strings.HasPrefix(strings.ToLower(f.Name), "sec-")
 }
 
+// Holds reports whether a field is a place for a credential.
+func (f *Field) Holds(c Credential) bool {
+	switch f.Part {
+	case partCookie:
+		return c.is(Cookie, f.Name)
+	case partHeader:
+		return c.is(Header, f.Name)
+	case partQuery, partForm, partJSON:
+		return c.Kind == Token && tokenNamed(*f, c.Name)
+	}
+	return false
+}
+
 // Authenticate makes a request the one of another account. known are the credentials
 // that any account of the host has: they leave the request, and so does Authorization.
 // own are those of the account, none for an anonymous request: their names, with a mark,

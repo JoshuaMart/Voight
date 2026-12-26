@@ -22,6 +22,7 @@ Voight records, changes and replays HTTP traffic, and sends requests byte for by
 | Live proxy | Records the traffic of a browser, HTTPS and WebSocket included, and changes it with rules |
 | Repeater | Replays a request with changes, or as several accounts side by side |
 | Agent tools | MCP or command line. Cookies and `Authorization` are masked, and every call is recorded |
+| Sitemap | Groups what it saw into routes, and says what was not tried on each: replays, parameters, accounts |
 | Callbacks | Links a DNS, HTTP or SMTP callback to the request that caused it, with [Hookd](https://github.com/JoshuaMart/Hookd) |
 
 ## Quick start
