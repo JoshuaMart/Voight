@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/JoshuaMart/voight/engine"
+	"github.com/JoshuaMart/voight/internal/mask"
 	"github.com/JoshuaMart/voight/internal/store"
 )
 
@@ -429,13 +430,14 @@ func harURL(e store.Exchange) string {
 // set fills what requests and responses share. startLine is what an importer
 // writes from the other fields: when the head it makes is not the one recorded,
 // something is lost.
-func (h *harMessage) set(m *message, startLine string, lose func(string)) {
+func (h *harMessage) set(v *reader, m *message, startLine string, lose func(string)) {
 	h.Cookies, h.Headers = []harCookie{}, []harField{}
 	written := startLine + "\r\n"
 	for _, header := range m.Headers {
 		field := harField{Name: valid(header.Name.Bytes), Value: valid(header.Value.Bytes)}
-		h.Headers = append(h.Headers, field)
 		written += field.Name + ": " + field.Value + "\r\n"
+		field.Value = v.secrets.Field(field.Name, field.Value)
+		h.Headers = append(h.Headers, field)
 	}
 	head := m.head()
 	if m.listed() {
@@ -461,9 +463,9 @@ func valid(b []byte) string { return strings.ToValidUTF8(string(b), "\uFFFD") }
 func (h *harRequest) set(v *reader, m *message, lose func(string)) {
 	req := parseRequest(m.record, m.listed())
 	h.Method, h.Version = valid(req.Method.Bytes), valid(req.Version.Bytes)
-	h.harMessage.set(m, h.Method+" "+valid(req.Target.Bytes)+" "+h.Version, lose)
+	h.harMessage.set(v, m, h.Method+" "+valid(req.Target.Bytes)+" "+h.Version, lose)
 	for _, header := range m.Lookup("Cookie") {
-		for pair := range strings.SplitSeq(valid(header.Value.Bytes), ";") {
+		for pair := range strings.SplitSeq(v.secrets.Field(mask.Cookie, valid(header.Value.Bytes)), ";") {
 			name, value, _ := strings.Cut(strings.TrimSpace(pair), "=")
 			h.Cookies = append(h.Cookies, harCookie{Name: name, Value: value})
 		}
@@ -494,10 +496,11 @@ func (h *harRequest) set(v *reader, m *message, lose func(string)) {
 func (h *harResponse) set(v *reader, m *message, lose func(string)) {
 	resp := parseResponse(m.head(), m.listed(), "HEAD")
 	h.Status, h.Text, h.Version = resp.Status, valid(resp.Reason.Bytes), valid(resp.Version.Bytes)
-	h.harMessage.set(m, fmt.Sprintf("%s %03d %s", h.Version, h.Status, h.Text), lose)
+	h.harMessage.set(v, m, fmt.Sprintf("%s %03d %s", h.Version, h.Status, h.Text), lose)
 	for _, header := range m.Lookup("Set-Cookie") {
 		if c, err := http.ParseSetCookie(valid(header.Value.Bytes)); err == nil {
-			cookie := harCookie{Name: c.Name, Value: c.Value, Path: c.Path, Domain: c.Domain, HTTPOnly: c.HttpOnly, Secure: c.Secure}
+			_, value, _ := strings.Cut(v.secrets.Field(mask.SetCookie, c.Name+"="+c.Value), "=")
+			cookie := harCookie{Name: c.Name, Value: value, Path: c.Path, Domain: c.Domain, HTTPOnly: c.HttpOnly, Secure: c.Secure}
 			if !c.Expires.IsZero() {
 				cookie.Expires = c.Expires.Format(time.RFC3339)
 			}

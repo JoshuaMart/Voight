@@ -16,7 +16,11 @@ func Activity(a *service.Activity) string {
 	w := newWriter()
 	for i := range a.Agents {
 		agent := &a.Agents[i]
-		w.line("%s  %d calls, the last one at %s", agent.Name, agent.Calls, agent.Last.Format(time.RFC3339))
+		reads := ""
+		if agent.InClear {
+			reads = ", reads the secrets in clear"
+		}
+		w.line("%s  %d calls, the last one at %s%s", agent.Name, agent.Calls, agent.Last.Format(time.RFC3339), reads)
 		for j := range agent.Running {
 			call := &agent.Running[j]
 			w.line("  now: %s, for %s", asked(call), time.Since(call.At).Round(time.Second))

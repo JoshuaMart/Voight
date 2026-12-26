@@ -106,6 +106,60 @@ func TestAgents(t *testing.T) {
 	d.voight(1, "", "agents", "remove", "bob")
 }
 
+// The owner chooses which agents read the secrets, and changes that while they work.
+func TestAgentInClear(t *testing.T) {
+	d := start(t, t.TempDir())
+	const session = "0123456789abcdef"
+	d.voight(0, "", "send", reflecting(t, "unused", false)+"/reflect?n=1", "-H", "Cookie: session="+session)
+	reads := func(agent string, clear bool) {
+		t.Helper()
+		answer, err := d.as(agent).Call(t.Context(), "read", map[string]string{"id": "e1"})
+		out := string(answer)
+		if err != nil || strings.Contains(out, session) != clear || strings.Contains(out, "[secret:cookie.session]") == clear {
+			t.Errorf("%s, in clear %v: %v\n%s", agent, clear, err, out)
+		}
+	}
+	out, _ := d.voight(0, "", "agents", "create", "bob", "--clear")
+	contains(t, out, "mcp --agent bob")
+	d.voight(0, "", "agents", "create", "eve")
+	reads("bob", true)
+	reads("eve", false)
+	out, _ = d.voight(0, "", "agents")
+	contains(t, out, "secrets in clear", "secrets masked")
+	out, _ = d.voight(0, "", "agents", "--json")
+	contains(t, out, `"in_clear": true`)
+	if got := d.connect("bob").InitializeResult().Instructions; !strings.Contains(got, "in clear") {
+		t.Errorf("got %s", got)
+	}
+
+	// Its token stays, and so does the date.
+	before, err := os.Stat(filepath.Join(d.home, "agents", "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := d.as("bob")
+	d.voight(0, "", "agents", "mask", "bob")
+	reads("bob", false)
+	if _, err := client.Call(t.Context(), "search", struct{}{}); err != nil {
+		t.Error(err)
+	}
+	if after, err := os.Stat(filepath.Join(d.home, "agents", "bob")); err != nil || !after.ModTime().Equal(before.ModTime()) || after.Mode().Perm() != 0o600 {
+		t.Errorf("got %v, %v", after, err)
+	}
+	d.voight(0, "", "agents", "unmask", "bob")
+	reads("bob", true)
+	d.voight(0, "", "activity", "bob")
+	d.voight(1, "", "agents", "unmask", "nobody")
+	d.voight(2, "", "agents", "remove", "bob", "--clear")
+
+	// No agent gives itself that.
+	t.Setenv("VOIGHT_AGENT", "eve")
+	_, failure := d.voight(1, "", "agents", "unmask", "eve")
+	contains(t, failure, "only the owner")
+	d.voight(1, "", "agents", "create", "eve2", "--clear")
+	reads("eve", false)
+}
+
 // connect gives the tools of an agent, as its client sees them.
 func (d *daemonProcess) connect(agent string) *sdk.ClientSession {
 	d.t.Helper()
@@ -135,7 +189,7 @@ func tool(t *testing.T, session *sdk.ClientSession, name, arguments string) (str
 // The daemon may start after the agent, and stop before it.
 func TestToolsWithoutDaemon(t *testing.T) {
 	home := t.TempDir()
-	if err := daemon.Home(home).CreateAgent("bob"); err != nil {
+	if err := daemon.Home(home).CreateAgent("bob", false); err != nil {
 		t.Fatal(err)
 	}
 	d := &daemonProcess{t: t, home: home}

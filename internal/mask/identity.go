@@ -29,7 +29,7 @@ func (x *Index) Own(identity, kind, name, value string) (more bool) {
 	switch kind {
 	case kindCookie:
 		cookie(name+"="+value, add)
-		return false
+		return x.declare(name)
 	case kindHeader:
 		header(name, value, true, add)
 		if !slices.Contains(headers, lower) {

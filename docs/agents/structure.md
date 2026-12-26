@@ -63,7 +63,7 @@ A caller that must survive its own crash gives an `Observer`: the engine reports
 
 Any page open in the owner's browser can reach `127.0.0.1`. The API therefore needs all three:
 
-1. A bearer token. The owner's is made at first start, in a file only the owner can read; each agent gets its own, in `agents/NAME`. Any valid token makes any call, and an agent's reads through the [mask](masking.md).
+1. A bearer token. The owner's is made at first start, in a file only the owner can read; each agent gets its own, in `agents/NAME`. Any valid token makes any call, and an agent's reads through the [mask](masking.md), unless the owner put it in clear.
 2. A `Host` header check against the listening address, which stops DNS rebinding.
 3. No permissive CORS header.
 

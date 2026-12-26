@@ -20,7 +20,7 @@ import (
 )
 
 // Owner is the actor who sees everything in clear. Any other one reads through
-// the masking, a new kind of actor included.
+// the masking, a new kind of actor included, but for the agents of [Options.InClear].
 const Owner = "owner"
 
 // AgentPrefix comes before the name of an agent in its actor.
@@ -45,7 +45,8 @@ const (
 	headsAsked = 500
 )
 
-// A reader reads a project for someone. Without secrets, it is the owner.
+// A reader reads a project for someone. Without secrets, it is someone who sees them in
+// clear.
 type reader struct {
 	*project
 	secrets *mask.Index
@@ -54,7 +55,7 @@ type reader struct {
 // readFor returns how an actor reads the project, with all that was recorded so
 // far known.
 func (p *project) readFor(ctx context.Context, actor string) (*reader, error) {
-	if actor == Owner {
+	if p.clear(actor) {
 		return &reader{project: p}, nil
 	}
 	s := &p.secrets
@@ -68,6 +69,10 @@ func (p *project) readFor(ctx context.Context, actor string) (*reader, error) {
 		return nil, p.failure(ctx, fmt.Errorf("the secrets of the project cannot be read, so nothing is shown: %w", err))
 	}
 	return &reader{project: p, secrets: s.index}, nil
+}
+
+func (p *project) clear(actor string) bool {
+	return actor == Owner || p.inClear != nil && p.inClear(actor)
 }
 
 func (s *secrets) refresh(ctx context.Context, from *store.Store) error {

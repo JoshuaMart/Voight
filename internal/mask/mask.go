@@ -49,11 +49,17 @@ type Index struct {
 	// longest first.
 	starts   map[uint64][]length
 	patterns map[uint64]pattern // by hash
-	labels   []label
-	numbers  map[string]int // how many labels each name has
+	// common has the labels of the common words, by hash: they are hidden in the headers
+	// of the cookies only.
+	common  map[uint64]int32
+	labels  []label
+	numbers map[string]int // how many labels each name has
 	// headers and tokens are the names, in lower case, that an identity declares: what
 	// they hold is a secret everywhere, whoever it belongs to.
 	headers, tokens []string
+	// cookies are the names of those that an identity declares: none of their values is
+	// a common word.
+	cookies []string
 }
 
 type length struct {
@@ -85,7 +91,7 @@ func (l label) String() string {
 func New() *Index {
 	return &Index{
 		base: 1<<32 + rand.Uint64N(prime-1<<33), filter: make([]uint64, 1<<10), shift: 64 - 16,
-		starts: map[uint64][]length{}, patterns: map[uint64]pattern{}, numbers: map[string]int{},
+		starts: map[uint64][]length{}, patterns: map[uint64]pattern{}, common: map[uint64]int32{}, numbers: map[string]int{},
 	}
 }
 
@@ -96,7 +102,7 @@ func (x *Index) Empty() bool {
 	}
 	x.mu.RLock()
 	defer x.mu.RUnlock()
-	return len(x.patterns) == 0
+	return len(x.patterns)+len(x.common) == 0
 }
 
 // The names of the headers whose values are secret, in lower case.
@@ -182,7 +188,7 @@ func (x *Index) Header(name, value string) {
 	x.mu.RLock()
 	watched := slices.Contains(x.headers, strings.ToLower(name))
 	x.mu.RUnlock()
-	header(name, value, watched, x.Add)
+	header(name, value, watched, x.learn)
 }
 
 // header gives to add the secrets of a header with their labels. One that no standard
@@ -266,10 +272,7 @@ func (x *Index) add(name, value string, others []string, owned bool) {
 	if known {
 		x.mu.Lock()
 		defer x.mu.Unlock()
-		if l := &x.labels[p.label]; !l.owned {
-			x.numbers[name]++
-			*l = label{name: name, number: x.numbers[name], owned: true}
-		}
+		x.own(p.label, name)
 		return
 	}
 	forms := []string{value}
@@ -304,9 +307,13 @@ func (x *Index) add(name, value string, others []string, owned bool) {
 	if _, known := x.patterns[first]; known {
 		return
 	}
-	x.numbers[name]++
-	x.labels = append(x.labels, label{name: name, number: x.numbers[name], owned: owned})
-	id := int32(len(x.labels) - 1)
+	id, known := x.common[first]
+	if !known {
+		id = x.label(name, owned)
+	} else if owned {
+		x.own(id, name)
+	}
+	delete(x.common, first)
 	for _, form := range forms {
 		x.put([]byte(form), pattern{label: id})
 		for before := range 3 {
@@ -316,6 +323,21 @@ func (x *Index) add(name, value string, others []string, owned bool) {
 				x.put([]byte(strings.NewReplacer("+", "-", "/", "_").Replace(text)), pattern{label: id, left: left, right: right})
 			}
 		}
+	}
+}
+
+// label makes a label, and own gives one the name that an identity has for its value,
+// unless it is that of another one already.
+func (x *Index) label(name string, owned bool) int32 {
+	x.numbers[name]++
+	x.labels = append(x.labels, label{name: name, number: x.numbers[name], owned: owned})
+	return int32(len(x.labels) - 1)
+}
+
+func (x *Index) own(id int32, name string) {
+	if l := &x.labels[id]; !l.owned {
+		x.numbers[name]++
+		*l = label{name: name, number: x.numbers[name], owned: true}
 	}
 }
 
@@ -551,7 +573,7 @@ func (x *Index) spans(text []byte, cut bool) []span {
 		return nil
 	}
 	x.mu.RLock()
-	all := x.find(text, cut)
+	all := append(x.find(text, cut), x.words(text)...)
 	var undone []places
 	for plain := text; len(undone) < layers; {
 		next, moved := unescape(plain)

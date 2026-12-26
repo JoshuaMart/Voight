@@ -34,7 +34,31 @@ Avant même que tu crées une identité, les cookies et l'en-tête `Authorizatio
 
 Deux sessions différentes ont deux étiquettes, pour que l'agent les distingue. Toi, tu vois toujours tout en clair.
 
+Un cookie n'est pas toujours un secret. Voici ce que l'agent peut lire :
+
+| Cookie | Dans les en-têtes de cookies | Ailleurs |
+| --- | --- | --- |
+| Valeur de 6 à 11 caractères, seulement des lettres ou seulement des chiffres : `uid=100002` | Masqué | Lisible |
+| La même, mais le nom évoque une session ou une clé : `session`, `token`, `auth` | Masqué | Masqué |
+| Déclaré dans une identité | Masqué | Masqué |
+| Moins de 6 caractères | Lisible | Lisible |
+| Tout le reste | Masqué | Masqué |
+
 Le masquage évite les accidents. Un agent qui a un terminal sur ta machine peut lire le fichier du projet : pour qu'il ne voie rien, donne-lui seulement les outils de Voight.
+
+## Un agent en clair
+
+Lire un cookie sert parfois : décoder un JWT, repérer une valeur prévisible, retrouver un identifiant ailleurs. Tu peux l'autoriser pour un agent :
+
+| Pour | Commande |
+| --- | --- |
+| Créer un agent en clair | `voight agents create claude --clear` |
+| Passer un agent existant en clair | `voight agents unmask claude` |
+| Masquer de nouveau | `voight agents mask claude` |
+
+Le changement vaut dès l'appel suivant, sans refaire la connexion à Claude Code. Ouvre quand même une nouvelle session : c'est là que l'agent apprend ce qu'il voit.
+
+Un agent en clair lit et exporte tout comme toi. Deux risques : ces valeurs partent chez le fournisseur du modèle, et une page piégée peut demander à l'agent de les envoyer ailleurs. Préfère des comptes créés pour le test.
 
 ## Garder une session vivante
 

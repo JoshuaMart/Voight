@@ -8,6 +8,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -16,9 +17,10 @@ import (
 // error is one of the call, whose text says what to change.
 type Caller func(ctx context.Context, name string, request jsontext.Value) (string, error)
 
-// Serve answers one client, until its input ends.
-func Serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser, call Caller) error {
-	err := newServer(call).Run(ctx, &mcp.IOTransport{Reader: in, Writer: out, MaxLineLength: maxLine})
+// Serve answers one client, until its input ends. inClear tells that the agent reads the
+// secrets.
+func Serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser, inClear bool, call Caller) error {
+	err := newServer(inClear, call).Run(ctx, &mcp.IOTransport{Reader: in, Writer: out, MaxLineLength: maxLine})
 	if errors.Is(err, io.EOF) || ctx.Err() != nil {
 		return nil
 	}
@@ -28,9 +30,13 @@ func Serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser, call Calle
 // maxLine is that of the API: a raw request in base64 fits.
 const maxLine = 100 << 20
 
-func newServer(call Caller) *mcp.Server {
+func newServer(inClear bool, call Caller) *mcp.Server {
+	text := instructions
+	if inClear {
+		text = strings.Replace(text, hidden, shown, 1)
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "voight", Version: "0.1.0"}, &mcp.ServerOptions{
-		Instructions: instructions, Capabilities: &mcp.ServerCapabilities{},
+		Instructions: text, Capabilities: &mcp.ServerCapabilities{},
 	})
 	for _, tool := range tools {
 		server.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: jsontext.Value(tool.schema)},

@@ -541,10 +541,12 @@ type Activity struct {
 
 // An Agent is one that made calls.
 type Agent struct {
-	Name  string    `json:"name" mask:"-"`
-	Actor string    `json:"actor" mask:"-"`
-	Calls int       `json:"calls"`
-	Last  time.Time `json:"last"`
+	Name  string `json:"name" mask:"-"`
+	Actor string `json:"actor" mask:"-"`
+	// InClear is true for one that reads the secrets.
+	InClear bool      `json:"in_clear,omitzero"`
+	Calls   int       `json:"calls"`
+	Last    time.Time `json:"last"`
 	// Running are its calls that have not ended.
 	Running []Call `json:"running,omitempty"`
 }
@@ -655,7 +657,7 @@ func (v *reader) agents(ctx context.Context) ([]Agent, error) {
 	}
 	all := []Agent{}
 	for _, c := range callers {
-		a := Agent{Name: strings.TrimPrefix(c.Actor, AgentPrefix), Actor: c.Actor, Calls: c.Calls, Last: c.Last}
+		a := Agent{Name: strings.TrimPrefix(c.Actor, AgentPrefix), Actor: c.Actor, InClear: v.clear(c.Actor), Calls: c.Calls, Last: c.Last}
 		running, err := v.store.Calls(ctx, store.CallFilter{Actor: c.Actor, Running: true}, runningShown)
 		if err != nil {
 			return nil, err

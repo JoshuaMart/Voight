@@ -93,6 +93,7 @@
 		{:else}
 			<h1 class="mr-2 flex items-center gap-2 text-sm font-semibold"><ActorMark actor={'agent:' + name} />{name}</h1>
 			{#if agent}
+				{#if agent.in_clear}<span class="mr-2 rounded-md border px-1.5 py-0.5 text-xs" title="It reads cookies and tokens. To hide them: voight agents mask {name}">secrets in clear</span>{/if}
 				<p class="min-w-0 truncate" aria-live="polite">
 					{#if agent.running?.length}
 						{const c = $derived(agent.running[0])}
@@ -111,6 +112,7 @@
 		<div class="text-muted-foreground space-y-2 px-4 py-3">
 			<p>No agent made a call in this project yet.</p>
 			<p><code class="text-foreground font-mono text-xs">voight agents create claude</code> makes one, and prints the line that connects Claude Code to it.</p>
+			<p>It does not see cookies or tokens. <code class="text-foreground font-mono text-xs">voight agents unmask claude</code> shows them to it.</p>
 		</div>
 	{:else if activity.error}
 		<p class="text-muted-foreground px-4 py-3">{activity.error}</p>

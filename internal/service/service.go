@@ -45,6 +45,9 @@ type Options struct {
 	// Hookd gives the server of the callbacks, empty when none is set. It is asked each
 	// time: the owner may change it meanwhile.
 	Hookd func() (hookd.Config, error)
+	// InClear tells which agents read the secrets, none when it is nil. It is asked for
+	// each answer.
+	InClear func(actor string) bool
 }
 
 // A Service runs the operations on the open project, one at a time.
@@ -76,6 +79,7 @@ type project struct {
 	traffic traffic
 	breaks  breaks
 	secrets secrets
+	inClear func(actor string) bool
 	surface surface
 
 	hookd      *connector
@@ -330,7 +334,7 @@ func (s *Service) openProject(name, path string, create bool) (*project, error) 
 	if err != nil {
 		return nil, wrap(err, "")
 	}
-	p := &project{name: name, store: file, hookd: s.hookd, gatherer: newGatherer()}
+	p := &project{name: name, store: file, inClear: s.options.InClear, hookd: s.hookd, gatherer: newGatherer()}
 	p.ctx, p.cancel = context.WithCancelCause(context.Background())
 	if err := p.loadSettings(); err != nil {
 		return nil, errors.Join(wrap(err, ""), file.Close())

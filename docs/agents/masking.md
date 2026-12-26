@@ -13,7 +13,14 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 - Search runs on real bytes, so a search for a guessed secret would confirm it. Refuse a match that falls inside a masked value.
 - Masking shifts offsets. Those given to an agent refer to the masked text, and the read operation translates them.
 - Values under 6 bytes are not masked: they would match everywhere.
+- A cookie may hold a common word or a small number: `theme=default`, `uid=100002`. From 6 to 11 bytes, letters only or digits only, it is hidden in the lines of `Cookie` and `Set-Cookie` and nowhere else (`internal/mask/common.go`). Hidden everywhere, it would take away the identifier that a test of access control needs. It is a secret like the others when the name of the cookie is that of a session or a key, when an identity declares a cookie of that name, or when the same value is one elsewhere.
 - Two values of one name have two labels, `[secret:cookie.session]` and `[secret:cookie.session#2]`: an agent has to tell two sessions apart. The numbers hold while the daemon runs, and may change when it starts again. So does the name of an identity on a value that renewed its cookie.
+
+## An agent in clear
+
+The owner may let an agent read the secrets: `voight agents create NAME --clear`, or `unmask` and `mask` later. The word `clear` follows the token in the file of the agent, which is read for each answer, so the change needs no restart. Its [reader](#in-the-code) has no index, like that of the owner: every way out follows, exports included. It stays an agent for the rest: its calls are recorded, and it has no breakpoint.
+
+The commands refuse this when `VOIGHT_AGENT` is set. That stops an accident, not an agent with a shell. `voight mcp` gives other instructions to such an agent, chosen when it starts.
 
 ## In the code
 
@@ -21,10 +28,11 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 
 | Rule | Why |
 | --- | --- |
-| Anyone but the owner reads through the mask | A new kind of actor is masked until someone decides otherwise |
+| Anyone but the owner and an agent in clear reads through the mask | A new kind of actor is masked until someone decides otherwise |
 | Mask a content before anything is cut or split from it | Half a secret matches nothing. This goes for an excerpt, a range, the fields of a query |
 | In HTTP/2, learn from the fields and not from the listing (`secrets.head`) | A `cookie` may come in several fields, and a value may hold the line of another header |
 | Each operation defers `show`, right after `useFor` | It masks every other string of the answer or of the error, so a new field is safe by default. It learns nothing: a text cut inside a label would teach a piece of it |
+| The value of a header shown without its name goes through `Field` | A common word is hidden by the name on its line, which the text alone does not have |
 | `mask:"-"` marks a field that has words of Voight only | A cookie named after a status would otherwise hide the status |
 | The host is not masked | The agent cannot work without it |
 

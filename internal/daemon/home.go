@@ -157,7 +157,7 @@ var ErrNotRunning = errors.New(`Voight is not running: start it with "voight ser
 func (h Home) Find(agent string) (address, token string, err error) {
 	if agent != "" {
 		// Its absence matters more than that of the daemon.
-		if token, err = h.agentToken(agent); err != nil {
+		if token, _, err = h.agent(agent); err != nil {
 			return "", "", err
 		}
 	}

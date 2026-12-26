@@ -83,7 +83,10 @@ func TestSchemas(t *testing.T) {
 
 // All this is in the context at each turn. A token is about 3.5 bytes here.
 func TestDescriptionsAreShort(t *testing.T) {
-	size := len(instructions)
+	if !strings.Contains(instructions, hidden) {
+		t.Error("the part on the secrets is not there")
+	}
+	size := len(instructions) + max(0, len(shown)-len(hidden))
 	for _, tool := range tools {
 		size += len(tool.name) + len(tool.description) + len(strings.ReplaceAll(tool.schema, "\n", ""))
 	}
@@ -107,7 +110,7 @@ func TestServe(t *testing.T) {
 	in, toServer := io.Pipe()
 	fromServer, out := io.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- Serve(t.Context(), in, out, call) }()
+	go func() { done <- Serve(t.Context(), in, out, false, call) }()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
 	session, err := client.Connect(t.Context(), &mcp.IOTransport{Reader: fromServer, Writer: toServer}, nil)
 	if err != nil {
@@ -140,5 +143,18 @@ func TestServe(t *testing.T) {
 	session.Close()
 	if err := <-done; err != nil {
 		t.Error(err)
+	}
+}
+
+// An agent that reads the secrets is not told that it cannot.
+func TestInstructionsInClear(t *testing.T) {
+	client, server := mcp.NewInMemoryTransports()
+	go newServer(true, nil).Run(t.Context(), server)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(), client, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := session.InitializeResult().Instructions; !strings.Contains(got, shown) || strings.Contains(got, "cannot see") {
+		t.Errorf("got %s", got)
 	}
 }

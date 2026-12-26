@@ -62,7 +62,7 @@ A refusal by the scope says that it is Voight's rule, or the agent takes it for 
 
 ## No permissions
 
-An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. [Breakpoints](breakpoints.md) are the one exception, to spare the agent a deadlock. A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls: see [Masking](masking.md). A change made with `configure` is recorded with its [actor](store.md#actor).
+An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. There are two exceptions: [breakpoints](breakpoints.md), to spare the agent a deadlock, and the choice of who reads the secrets. A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls, unless the owner [chose so](masking.md#an-agent-in-clear). A change made with `configure` is recorded with its [actor](store.md#actor).
 
 An identity made from an exchange names that exchange and the fields to take, so that the agent creates it without reading the values.
 
@@ -72,7 +72,7 @@ Everything from a target may address the model. Delimit it with a marker random 
 
 In text, the control characters of the target are written `\xNN`: they could move the cursor of a terminal and hide a line. `read --raw` gives the exact bytes. A value of the target inside a line of ours, such as a path, has its line breaks written `\n`, or it could add an exchange to a list.
 
-The marker lowers the risk and does not remove it. What holds is that no tool returns a secret known to Voight or reaches another project.
+The marker lowers the risk and does not remove it. What holds is that no tool reaches another project, or returns a secret known to Voight to an agent that is not in clear.
 
 ## Concurrency
 

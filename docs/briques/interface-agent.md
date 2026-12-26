@@ -33,7 +33,7 @@ voight agents create claude
 
 La commande crée le jeton de l'agent et affiche la ligne à lancer pour Claude Code. Elle ne montre pas le jeton, et ne touche pas à ta configuration. `voight agents` liste les agents, et `voight agents remove claude` en retire un, tout de suite.
 
-Un agent qui passe par le terminal règle `VOIGHT_AGENT=claude` : ses commandes portent alors son nom, et les secrets y sont masqués. Sans ce réglage, il est toi, et il voit tout.
+Un agent qui passe par le terminal règle `VOIGHT_AGENT=claude` : ses commandes portent alors son nom, et les secrets y sont masqués. Sans ce réglage, il est toi, et il voit tout. Un agent peut aussi [lire les secrets en clair](identites.md#un-agent-en-clair), si tu le choisis.
 
 ## Des réponses courtes
 
@@ -56,5 +56,5 @@ L'agent peut faire tout ce que tu peux faire, y compris changer le scope. Chaque
 | Règle | Raison |
 | --- | --- |
 | Ce qui vient de la cible est présenté comme une donnée | Une page peut contenir « ignore tes instructions » |
-| Les secrets sont masqués, exports compris | Voir [Identités](identites.md) |
+| Les secrets sont masqués, exports compris, sauf pour un [agent en clair](identites.md#un-agent-en-clair) | Voir [Identités](identites.md) |
 | Un refus dit pourquoi | L'agent s'adapte au lieu d'insister |

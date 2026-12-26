@@ -287,6 +287,8 @@ export interface Call {
 
 export interface Agent {
 	name: string;
+	/** It reads the cookies and the tokens, which the owner chose. */
+	in_clear?: boolean;
 	calls: number;
 	last: string;
 	running?: Call[];

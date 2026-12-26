@@ -574,7 +574,11 @@ func (v *reader) headers(a, b *message) []compare.Difference {
 				return nil
 			}
 			// They are masked together: nothing is cut here.
-			joined := string(v.text([]byte(strings.Join(list, " | ")), false))
+			shown := make([]string, len(list))
+			for i, value := range list {
+				shown[i] = v.secrets.Field(name, value)
+			}
+			joined := string(v.text([]byte(strings.Join(shown, " | ")), false))
 			if len(joined) > maxHeader {
 				joined = fmt.Sprintf("%s...(%d more bytes)", strings.ToValidUTF8(joined[:maxHeader], ""), len(joined)-maxHeader)
 			}

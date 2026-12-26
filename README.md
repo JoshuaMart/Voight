@@ -21,7 +21,7 @@ Voight records, changes and replays HTTP traffic, and sends requests byte for by
 | Raw engine | Sends the exact bytes, malformed ones included, in HTTP/1.1 and HTTP/2: smuggling, race conditions |
 | Live proxy | Records the traffic of a browser, HTTPS and WebSocket included, and changes it with rules |
 | Repeater | Replays a request with changes, or as several accounts side by side |
-| Agent tools | MCP or command line. Cookies and `Authorization` are masked, and every call is recorded |
+| Agent tools | MCP or command line. Cookies and `Authorization` are masked unless you choose otherwise, and every call is recorded |
 | Sitemap | Groups what it saw into routes, and says what was not tried on each: replays, parameters, accounts |
 | Callbacks | Links a DNS, HTTP or SMTP callback to the request that caused it, with [Hookd](https://github.com/JoshuaMart/Hookd) |
 
@@ -72,6 +72,8 @@ voight agents create claude
 ```
 
 It prints the command that adds Voight to Claude Code. Any other MCP client can run `voight mcp --agent claude`.
+
+The agent uses cookies and tokens without seeing them. To let it read them, to decode a JWT for example, run `voight agents unmask claude`.
 
 ## Go further
 

@@ -1,0 +1,120 @@
+package service
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The number of an account is in a cookie and in the addresses: an agent that tests who
+// may read what needs it.
+func TestCommonWordsAreRead(t *testing.T) {
+	s := newTest(t)
+	l := newLab(t, response("Set-Cookie: theme=default; Path=/\r\n", "user 100002 has the default theme"))
+	one := mustSend(t, s, rawRequest(l.Target, "GET /users/100002 HTTP/1.1\r\nHost: a\r\nCookie: uid=100002; session=sunflower\r\n\r\n"))
+	other := newLab(t, response("Set-Cookie: theme=contrast; Path=/\r\n", "sunflower"))
+	mustSend(t, s, rawRequest(other.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+
+	if path := one.Exchanges[0].Path; path != "/users/100002" {
+		t.Fatalf("got %q", path)
+	}
+	found, err := s.Search(t.Context(), agent, SearchRequest{Path: "100002", Text: "the default theme"})
+	if err != nil || len(found.Exchanges) != 1 || found.Exchanges[0].Path != "/users/100002" {
+		t.Errorf("got %+v, %v", found, err)
+	}
+	read, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head := shown(read.Request.Head); !strings.Contains(head, "GET /users/100002 ") || !strings.Contains(head, "Cookie: uid=[secret:cookie.uid]; session=[secret:cookie.session]") {
+		t.Errorf("got %s", head)
+	}
+	if head, body := shown(read.Response.Head), shown(read.Response.Body); !strings.Contains(head, "theme=[secret:cookie.theme];") || body != "user 100002 has the default theme" {
+		t.Errorf("got %s\n%s", head, body)
+	}
+	if read, err = s.Read(t.Context(), agent, ReadRequest{ID: "e2", View: "body"}); err != nil || shown(read.Response.Body) != "[secret:cookie.session]" {
+		t.Errorf("got %+v, %v", read, err)
+	}
+	c, err := s.Compare(t.Context(), agent, CompareRequest{ID: "e1", With: "e2"})
+	if err != nil || len(c.Headers) == 0 {
+		t.Fatalf("got %+v, %v", c, err)
+	}
+	for _, d := range c.Headers {
+		if d.Where == "set-cookie" && (*d.Before != "theme=[secret:cookie.theme]; Path=/" || *d.After != "theme=[secret:cookie.theme#2]; Path=/") {
+			t.Errorf("got %q, %q", *d.Before, *d.After)
+		}
+	}
+	har := filepath.Join(t.TempDir(), "agent.har")
+	if _, err := s.ExportHAR(t.Context(), agent, HARRequest{File: har}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range readHAR(t, har).Log.Entries {
+		for _, c := range append(e.Request.Cookies, e.Response.Cookies...) {
+			if !strings.HasPrefix(c.Value, "[secret:cookie."+c.Name) {
+				t.Errorf("got %+v", c)
+			}
+		}
+		for _, h := range append(e.Request.Headers, e.Response.Headers...) {
+			if strings.Contains(h.Value, "uid=1") || strings.Contains(h.Value, "theme=d") || strings.Contains(h.Value, "theme=c") {
+				t.Errorf("got %+v", h)
+			}
+		}
+	}
+	file := exported(t, s, agent)
+	if strings.Contains(file, "uid=100002") || strings.Contains(file, "theme=default") || strings.Contains(file, "sunflower") || !strings.Contains(file, "has the default theme") {
+		t.Error("the copy has the cookies, or lost the page")
+	}
+}
+
+// The owner lets an agent read the secrets, and takes that back, while it works.
+func TestAgentInClear(t *testing.T) {
+	s, err := New(Options{Dir: t.TempDir(), InClear: func(actor string) bool { return actor == agent }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Stop() })
+	if _, err := s.Open("test", MayCreate); err != nil {
+		t.Fatal(err)
+	}
+	const session = "0123456789abcdef"
+	l := newLab(t, response("Set-Cookie: session="+session+"\r\n", "you are "+session))
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: session="+session+"\r\n\r\n"))
+	const other = "agent:other"
+	for actor, clear := range map[string]bool{agent: true, other: false, "": false, "proxy": false} {
+		read, err := s.Read(t.Context(), actor, ReadRequest{ID: "e1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := s.Raw(t.Context(), actor, "e1", "request", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := s.Search(t.Context(), actor, SearchRequest{Text: session})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, got := range map[string]bool{
+			"head": strings.Contains(shown(read.Request.Head), session), "body": strings.Contains(shown(read.Response.Body), session),
+			"raw": strings.Contains(string(data.Data), session), "search": len(found.Exchanges) == 1, "export": strings.Contains(exported(t, s, actor), session),
+		} {
+			if got != clear {
+				t.Errorf("%q, %s: in clear %v, want %v", actor, what, got, clear)
+			}
+		}
+	}
+	// It stays an agent in all the rest.
+	followed(t, s, agent, "search", SearchRequest{}, s.Search)
+	followed(t, s, other, "search", SearchRequest{}, s.Search)
+	a := activity(t, s, ActivityRequest{})
+	if len(a.Agents) != 2 || len(a.Calls) != 2 {
+		t.Fatalf("got %+v", a)
+	}
+	for _, one := range a.Agents {
+		if one.InClear != (one.Actor == agent) {
+			t.Errorf("got %+v", one)
+		}
+	}
+	if _, err := s.Release(t.Context(), agent, ReleaseRequest{}); err == nil {
+		t.Error("a breakpoint is the owner's")
+	}
+}

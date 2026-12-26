@@ -72,7 +72,7 @@ func Run(ctx context.Context, o Options) (err error) {
 	}
 	defer listener.Close()
 
-	options := service.Options{Dir: string(o.Home), Own: []netip.AddrPort{address}, Hookd: o.Home.Hookd}
+	options := service.Options{Dir: string(o.Home), Own: []netip.AddrPort{address}, Hookd: o.Home.Hookd, InClear: o.Home.InClear}
 	if options.Authority, err = o.Home.authority(); err != nil {
 		return err
 	}
