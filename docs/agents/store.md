@@ -27,6 +27,7 @@ Connections, sends, responses, and messages are facts. A request is a range of t
 | Bytes after the last response expected | On the connection, and read with the last exchange answered before them |
 | A refused request | An exchange without a send, with its bytes and the reason |
 | A replay | A link to the exchange it replays, on the sequence and on its exchanges |
+| A request of HTTP/2 | A `send` per stream, with its [listing](http2.md#a-message): the frames mix the streams, and their blocks need all those before. `exchange.protocol` says it, and `exchange.stream` and `exchange.reset` go with it. What was written byte for byte (`Send`, `Frames`) is kept as such |
 | A send with [placeholders](identities.md#placeholders) | The bytes sent, and the template beside them |
 
 The schema and its comments are in `internal/store/schema.go`. A send has its offset in the bytes of its connection, so that one request is found without reading the others.
@@ -47,6 +48,7 @@ At the opening of a file, whatever has no end is completed from the journal, wit
 | --- | --- |
 | A send in the journal | It left |
 | A send of a sequence that is not there | `written` is NULL: it may have left just before the crash. Its requests appear in the history, without a response |
+| HTTP/2 | The journal has the parts of each stream, by lane, and the listings are made from them. A body that waited for the window and is not there did not leave |
 | A message cut at 10 MB | Its size, and no hash: nothing tells what the end was. While it goes by, the size is noted every 4 MB |
 
 ## Full disk {#full-disk}

@@ -9,6 +9,7 @@ import (
 	"github.com/JoshuaMart/voight/internal/compare"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
+	"github.com/JoshuaMart/voight/internal/store"
 )
 
 func TestEscape(t *testing.T) {
@@ -74,6 +75,32 @@ func TestExchangeLines(t *testing.T) {
 		if got := Exchange(&e); got != want {
 			t.Errorf("got  %s\nwant %s", got, want)
 		}
+	}
+}
+
+func TestStreams(t *testing.T) {
+	start, end := 1.0, 1.5
+	var steps []service.Step
+	for i := range 20 {
+		steps = append(steps, service.Step{Kind: "request", Outcome: "complete", Stream: uint32(2*i + 1), Size: 80, StartMS: &start, EndMS: &end, StepDetail: store.StepDetail{Hold: true}})
+	}
+	steps = append(steps, service.Step{Kind: "release", Outcome: "complete", StartMS: &start, EndMS: &end, StepFinding: store.StepFinding{Released: 20, Packets: 2, Bytes: 2000}})
+	s := &service.Sequence{ID: "s1", Connections: []service.Connection{{ID: "a", Protocol: "h2", Outcome: "complete", Steps: steps}}}
+	got := Sequence(s)
+	for _, want := range []string{
+		"HTTP/2", "request on stream 1, its end held  complete  and 19 more like it, to stream 39\n",
+		"release of 20 requests, 2000 bytes in 2 packets, so they did not arrive together",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "\n") > 5 {
+		t.Errorf("got\n%s", got)
+	}
+	e := service.Exchange{ID: "e4", Actor: "owner", Method: "GET", Scheme: "https", Host: "a", Port: 443, Path: "/", Protocol: "h2", Outcome: "reset", Reset: "CANCEL"}
+	if line := Exchange(&e); line != "e4  GET https://a/  no response  HTTP/2  ended by: reset  stream reset: CANCEL" {
+		t.Errorf("got %s", line)
 	}
 }
 

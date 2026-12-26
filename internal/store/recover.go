@@ -78,8 +78,18 @@ func (r *Recording) recover(tx *sql.Tx) error {
 	return err
 }
 
+func isHTTP2(tx *sql.Tx, connection int64) (streams bool, err error) {
+	err = tx.QueryRow("SELECT protocol = ? FROM connection WHERE id = ?", engine.ProtocolHTTP2, connection).Scan(&streams)
+	return streams, err
+}
+
 // recoverConnection returns when the last thing recorded happened.
 func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err error) {
+	if streams, err := isHTTP2(tx, id); err != nil {
+		return 0, err
+	} else if streams {
+		return r.recoverStreams(tx, id)
+	}
 	journal, err := readJournal(tx, id)
 	if err != nil {
 		return 0, err
@@ -160,6 +170,18 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 	journal, err := readJournal(tx, id)
 	if err != nil {
 		return err
+	}
+	ended := max(r.clock.base.UnixNano(), journal.last)
+	if ended == 0 {
+		ended = time.Now().UnixNano() // nothing is dated
+	}
+	if streams, err := isHTTP2(tx, id); err != nil {
+		return err
+	} else if streams {
+		if err := r.recoverBrowserStreams(tx, id, outcome); err != nil {
+			return err
+		}
+		return r.saveEnd(tx, id, nil, engine.Reading{}, outcome, reason, ended)
 	}
 	open, err := openExchanges(tx, id)
 	if err != nil {
@@ -253,10 +275,6 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 		if _, err := tx.Exec("UPDATE exchange SET outcome = ? WHERE id = ?", outcome, e.id); err != nil {
 			return err
 		}
-	}
-	ended := max(r.clock.base.UnixNano(), journal.last)
-	if ended == 0 {
-		ended = time.Now().UnixNano() // nothing is dated
 	}
 	return r.saveEnd(tx, id, exchanges, reading, outcome, reason, ended)
 }

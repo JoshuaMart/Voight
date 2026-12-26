@@ -56,9 +56,10 @@ type Loss struct {
 // A Hider tells which parts of a content may not be found.
 type Hider func(content []byte) func(start, end int) bool
 
-// Apply returns the request after the edits. hide may be nil.
-func Apply(request []byte, edits []Edit, hide Hider) ([]byte, []Loss, error) {
-	d := &draft{raw: request, hide: hide}
+// Apply returns the request after the edits. hide may be nil. In HTTP/2 listing is
+// true, and so is the form of the request, before and after.
+func Apply(request []byte, listing bool, edits []Edit, hide Hider) ([]byte, []Loss, error) {
+	d := &draft{raw: request, listing: listing, hide: hide}
 	// The lengths are the caller's when an edit names them. Those edits come last:
 	// a wrong length would hide a part of the body from the others.
 	var framing []int
@@ -111,10 +112,11 @@ func isFraming(name string) bool {
 
 // A draft is a request being changed.
 type draft struct {
-	raw    []byte
-	framed bool
-	hide   Hider
-	losses []Loss
+	raw     []byte
+	listing bool
+	framed  bool
+	hide    Hider
+	losses  []Loss
 }
 
 func (d *draft) lose(field, format string, args ...any) {
@@ -129,6 +131,10 @@ type request struct {
 }
 
 func (d *draft) parse() *request {
+	if d.listing {
+		r := engine.ParseListedRequest(d.raw, true)
+		return &request{Request: r, patch: r.Patch()}
+	}
 	r, rest := engine.ParseRequest(d.raw)
 	return &request{Request: r, rest: rest, patch: r.Patch()}
 }
@@ -473,10 +479,13 @@ func (d *draft) header(r *request, e Edit) error {
 		}
 	}
 	if e.Op == opAdd {
-		r.patch.AddHeader(e.Name, string(value))
+		d.addHeader(r, e.Name, string(value), e.Raw)
 		return nil
 	}
 	found := r.Lookup(e.Name)
+	if d.listing && len(found) == 0 && strings.EqualFold(e.Name, "Host") {
+		found = r.Lookup(":authority") // what Host is in HTTP/2
+	}
 	if len(found) == 0 {
 		var names []string
 		for _, h := range r.Headers {
@@ -511,6 +520,15 @@ func (d *draft) header(r *request, e Edit) error {
 	return nil
 }
 
+// addHeader writes the name in lower case in HTTP/2, which has no other, unless it
+// is raw.
+func (d *draft) addHeader(r *request, name, value string, raw bool) {
+	if d.listing && !raw {
+		name = strings.ToLower(name)
+	}
+	r.patch.AddHeader(name, value)
+}
+
 func (d *draft) cookie(r *request, e Edit) error {
 	var value []byte
 	var err error
@@ -526,7 +544,7 @@ func (d *draft) cookie(r *request, e Edit) error {
 	if e.Op == opAdd {
 		pair := e.Name + "=" + string(value)
 		if len(headers) == 0 {
-			r.patch.AddHeader("Cookie", pair)
+			d.addHeader(r, "Cookie", pair, false)
 			return nil
 		}
 		last := headers[len(headers)-1].Value

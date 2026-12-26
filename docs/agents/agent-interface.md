@@ -17,7 +17,7 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 | `configure` | Read and change the scope, the rate, the identities, the proxy rules |
 | `note` | Tag or comment an exchange |
 
-Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. A tool appears when it works: `sitemap` and `oob` are not there yet, nor the identities of `replay` and `configure`. The eight tools and the instructions take about 2,200 tokens, and a test bounds them.
+Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. A tool appears when it works: `sitemap` and `oob` are not there yet, nor the identities of `replay` and `configure`. The eight tools and the instructions take about 2,600 tokens, and a test bounds them.
 
 The official SDK is `github.com/modelcontextprotocol/go-sdk`. `voight mcp --agent NAME` serves one agent over stdio and passes each call to the daemon with the agent's token. It checks nothing itself: the daemon reads the arguments strictly, and its errors name the wrong field. The schemas are written by hand in `internal/mcp`, since generated ones are several times longer, and a test compares them with the types of the service.
 
@@ -41,6 +41,8 @@ The CLI mirrors the tools with the same names and prints the same text, with `--
 | Binary is described, never dumped | |
 
 The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. When a text body is cut, each place past the cut where a value sent comes back is listed: values of at least four characters from the query, the cookies, a form, or the strings of a JSON object. The rest, such as another header, is found with `grep`. What a limit leaves out is counted.
+
+A message of HTTP/2 is shown as its [listing](http2.md#a-message), and the line of an exchange says `HTTP/2`. `protocol` chooses the version of a `send`, a `replay`, or a connection of a `sequence`. In a sequence, `times` repeats a request and the answer groups the steps alike, so that a race of 30 requests stays short.
 
 ## Errors
 

@@ -372,6 +372,9 @@ func (p *project) harComment(ctx context.Context, e store.Exchange, lost []strin
 	} else if e.Outcome != "" && e.Outcome != string(engine.OutcomeComplete) {
 		parts = append(parts, "ended by: "+e.Outcome)
 	}
+	if e.Reset != "" {
+		parts = append(parts, "stream ended by: "+e.Reset)
+	}
 	parts = append(parts, e.Rules...)
 	if len(e.Tags) > 0 {
 		parts = append(parts, "tags: "+strings.Join(e.Tags, ", "))
@@ -418,10 +421,16 @@ func (h *harMessage) set(m *message, startLine string, lose func(string)) {
 		written += field.Name + ": " + field.Value + "\r\n"
 	}
 	head := m.head()
-	if written+"\r\n" != string(head) {
+	if m.listed() {
+		// The size of its frames is not that of the listing.
+		h.HeadersSize = -1
+		if !utf8.Valid(head) {
+			lose(lostHead)
+		}
+	} else if h.HeadersSize = len(head); written+"\r\n" != string(head) {
 		lose(lostHead)
 	}
-	h.HeadersSize, h.BodySize = len(head), m.size-int64(len(head))
+	h.BodySize = m.size - int64(len(head))
 	if len(m.Trailers) > 0 {
 		lose(lostTrailers)
 	}
@@ -433,7 +442,7 @@ func (h *harMessage) set(m *message, startLine string, lose func(string)) {
 func valid(b []byte) string { return strings.ToValidUTF8(string(b), "\uFFFD") }
 
 func (h *harRequest) set(v *reader, m *message, lose func(string)) {
-	req, _ := engine.ParseRequest(m.Raw)
+	req := parseRequest(m.record, m.listed())
 	h.Method, h.Version = valid(req.Method.Bytes), valid(req.Version.Bytes)
 	h.harMessage.set(m, h.Method+" "+valid(req.Target.Bytes)+" "+h.Version, lose)
 	for _, header := range m.Lookup("Cookie") {
@@ -466,7 +475,7 @@ func (h *harRequest) set(v *reader, m *message, lose func(string)) {
 }
 
 func (h *harResponse) set(v *reader, m *message, lose func(string)) {
-	resp, _ := engine.ParseResponse(m.head(), "HEAD")
+	resp := parseResponse(m.head(), m.listed(), "HEAD")
 	h.Status, h.Text, h.Version = resp.Status, valid(resp.Reason.Bytes), valid(resp.Version.Bytes)
 	h.harMessage.set(m, fmt.Sprintf("%s %03d %s", h.Version, h.Status, h.Text), lose)
 	for _, header := range m.Lookup("Set-Cookie") {

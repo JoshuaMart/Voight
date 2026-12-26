@@ -110,22 +110,22 @@ func (d *draft) convert(e Edit) error {
 			return err
 		}
 	}
-	if err := setContentType(r, contentType); err != nil {
+	if err := d.setContentType(r, contentType); err != nil {
 		return err
 	}
 	d.setBody(r, body)
 	return d.save(r)
 }
 
-func setContentType(r *request, value string) error {
+func (d *draft) setContentType(r *request, value string) error {
 	switch types := r.Lookup("Content-Type"); {
 	case len(types) > 1:
 		return fmt.Errorf("%d headers are named Content-Type: remove the others first", len(types))
 	case len(types) == 0:
-		r.patch.AddHeader("Content-Type", value)
+		d.addHeader(r, "Content-Type", value, false)
 	default:
 		h := types[0]
-		r.patch.Replace(engine.Part{Offset: h.Name.End(), Bytes: r.Raw[h.Name.End():h.Value.End()]}, []byte(": "+value))
+		r.patch.Replace(engine.Part{Offset: h.Name.End(), Bytes: slices.Concat(h.Separator.Bytes, h.Value.Bytes)}, []byte(": "+value))
 	}
 	return nil
 }
@@ -138,10 +138,10 @@ func (d *draft) toPost(r *request, content []byte) error {
 	path, query, _ := bytes.Cut(r.Target.Bytes, []byte("?"))
 	r.patch.Replace(r.Method, []byte("POST"))
 	r.patch.Replace(engine.Part{Offset: r.Target.Offset + len(path), Bytes: r.Target.Bytes[len(path):]}, nil)
-	if err := setContentType(r, "application/x-www-form-urlencoded"); err != nil {
+	if err := d.setContentType(r, "application/x-www-form-urlencoded"); err != nil {
 		return err
 	}
-	if len(query) == 0 && !d.framed && len(r.Lookup("Content-Length"))+len(r.Lookup("Transfer-Encoding")) == 0 {
+	if len(query) == 0 && !d.listing && !d.framed && len(r.Lookup("Content-Length"))+len(r.Lookup("Transfer-Encoding")) == 0 {
 		r.patch.AddHeader("Content-Length", "0")
 	} else {
 		d.setBody(r, query)

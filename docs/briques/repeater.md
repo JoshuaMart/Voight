@@ -23,6 +23,8 @@ Dans les deux cas, ce qui n'est pas modifié reste identique à l'original : ord
 | POST vers GET | Les champs du corps passent dans l'URL |
 | Formulaire, JSON, multipart, XML | Le corps est réécrit et le `Content-Type` suit |
 
+| HTTP/1.1 vers HTTP/2, ou l'inverse | La requête est réécrite dans l'autre version. Sans le demander, un rejeu garde celle de l'original |
+
 Certaines conversions perdent de l'information : un formulaire n'a ni nombres, ni objets imbriqués, et un fichier ne tient pas dans une URL. Voight fait un choix documenté et dit ce qui a été perdu, pour que l'agent ne conclue pas de travers.
 
 ## Utiliser un secret sans le voir

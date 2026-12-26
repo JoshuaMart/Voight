@@ -38,6 +38,10 @@ type SendRequest struct {
 	Headers []Field `json:"headers,omitzero"`
 	Body    *Bytes  `json:"body,omitzero"`
 
+	// Protocol is "http/1.1", the default, or "h2". In HTTP/2, the headers are fields
+	// with their names in lower case, and Raw is a listing: see [engine.List].
+	Protocol string `json:"protocol,omitzero"`
+
 	// Responses is how many to wait for, 1 by default.
 	Responses int `json:"responses,omitzero"`
 	// TimeoutMS bounds the read, 10 seconds by default.
@@ -58,8 +62,10 @@ type SequenceRequest struct {
 
 // A ConnectionRequest is the plan of one connection.
 type ConnectionRequest struct {
-	ID    string        `json:"id"`
-	Steps []StepRequest `json:"steps"`
+	ID string `json:"id"`
+	// Protocol is as in a [SendRequest].
+	Protocol string        `json:"protocol,omitzero"`
+	Steps    []StepRequest `json:"steps"`
 }
 
 // A StepRequest has exactly one field.
@@ -71,6 +77,10 @@ type StepRequest struct {
 	Wait    *NamedStep `json:"wait,omitzero"`
 	Barrier *NamedStep `json:"barrier,omitzero"`
 	Close   *bool      `json:"close,omitzero"`
+	// Those of a connection in HTTP/2.
+	Request *RequestStep `json:"request,omitzero"`
+	Release *ReleaseStep `json:"release,omitzero"`
+	Frames  []FrameStep  `json:"frames,omitzero"`
 }
 
 // A SendStep writes bytes, cut at the offsets of Split with a pause at each.
@@ -100,7 +110,7 @@ func millis(ms int64) time.Duration { return time.Duration(min(ms, maxTimeout)) 
 
 // Send sends one request, or the bytes given for one, and reads the answer.
 func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (*Sequence, error) {
-	target, data, err := r.build()
+	target, step, err := r.build()
 	if err != nil {
 		return nil, err
 	}
@@ -110,15 +120,17 @@ func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (*Seque
 	framed := slices.ContainsFunc(r.Headers, func(h Field) bool {
 		return strings.EqualFold(h.Name, "Content-Length") || strings.EqualFold(h.Name, "Transfer-Encoding")
 	})
-	timeout, steps := readOnce(data, r.Responses, r.TimeoutMS)
+	timeout, steps := readOnce(step, r.Responses, r.TimeoutMS)
 	return s.run(ctx, actor, plan{literal: r.Literal, fit: r.Raw == nil && !framed}, engine.Sequence{
-		Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Steps: steps}},
+		Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Protocol: r.Protocol, Steps: steps}},
 	})
 }
 
-func (r *SendRequest) build() (Target, []byte, error) {
+func (r *SendRequest) build() (Target, engine.Step, error) {
 	structured := r.Method != "" || r.URL != "" || len(r.Headers) > 0 || r.Body != nil
 	switch {
+	case !knownProtocol(r.Protocol):
+		return Target{}, nil, errProtocol
 	case r.Raw != nil && structured:
 		return Target{}, nil, invalid("give raw bytes with a target, or a method, a URL, headers and a body, not both")
 	case r.Raw != nil && r.Target == nil:
@@ -128,7 +140,8 @@ func (r *SendRequest) build() (Target, []byte, error) {
 		if err != nil {
 			return Target{}, nil, invalid("raw: %s", err)
 		}
-		return *r.Target, data, nil
+		step, err := rawStep(data, r.Protocol)
+		return *r.Target, step, err
 	case r.URL == "":
 		return Target{}, nil, invalid("give a URL, or raw bytes with a target")
 	}
@@ -152,6 +165,9 @@ func (r *SendRequest) build() (Target, []byte, error) {
 			method = "POST"
 		}
 	}
+	if r.Protocol == engine.ProtocolHTTP2 {
+		return target, engine.Submit{Fields: streamFields(method, target.Scheme, authority, path, r.Headers, body), Body: body}, nil
+	}
 	var fields []engine.Field
 	if !slices.ContainsFunc(r.Headers, func(h Field) bool { return strings.EqualFold(h.Name, "Host") }) {
 		fields = append(fields, engine.Field{Name: "Host", Value: authority})
@@ -159,7 +175,7 @@ func (r *SendRequest) build() (Target, []byte, error) {
 	for _, h := range r.Headers {
 		fields = append(fields, engine.Field(h))
 	}
-	return target, engine.BuildRequest(method, path, fields, body), nil
+	return target, engine.Send{Data: engine.BuildRequest(method, path, fields, body)}, nil
 }
 
 // splitURL reads a URL without decoding nor cleaning anything: what follows the
@@ -219,20 +235,25 @@ func (t Target) engine() engine.Target {
 func (s *Service) Sequence(ctx context.Context, actor string, r SequenceRequest) (*Sequence, error) {
 	sequence := engine.Sequence{Target: r.Target.engine(), Timeout: millis(r.TimeoutMS)}
 	for _, c := range r.Connections {
-		connection := engine.Connection{ID: c.ID}
+		if !knownProtocol(c.Protocol) {
+			return nil, errProtocol
+		}
+		connection := engine.Connection{ID: c.ID, Protocol: c.Protocol}
 		for i, step := range c.Steps {
-			built, err := step.build()
+			built, err := step.build(r.Target)
 			if err != nil {
 				return nil, invalid("connection %q, step %d: %s", c.ID, i, err)
 			}
-			connection.Steps = append(connection.Steps, built)
+			if connection.Steps = append(connection.Steps, built...); len(connection.Steps) > maxSteps {
+				return nil, invalid("connection %q has more than %d steps", c.ID, maxSteps)
+			}
 		}
 		sequence.Connections = append(sequence.Connections, connection)
 	}
 	return s.run(ctx, actor, plan{literal: r.Literal}, sequence)
 }
 
-func (r *StepRequest) build() (engine.Step, error) {
+func (r *StepRequest) build(target Target) ([]engine.Step, error) {
 	var steps []engine.Step
 	if r.Send != nil {
 		data, err := Bytes{Text: r.Send.Text, Base64: r.Send.Base64}.Data()
@@ -259,10 +280,27 @@ func (r *StepRequest) build() (engine.Step, error) {
 	if r.Close != nil && *r.Close {
 		steps = append(steps, engine.Close{})
 	}
-	if len(steps) != 1 {
-		return nil, errors.New("a step is one of send, read, sleep, signal, wait, barrier, and close: true")
+	if r.Release != nil {
+		steps = append(steps, r.Release.build())
 	}
-	return steps[0], nil
+	if len(r.Frames) > 0 {
+		frames, err := buildFrames(r.Frames)
+		if err != nil {
+			return nil, err
+		}
+		steps = append(steps, frames)
+	}
+	if r.Request != nil {
+		built, err := r.Request.build(target)
+		if err != nil || len(steps) == 0 {
+			return built, err
+		}
+		steps = append(steps, built...)
+	}
+	if len(steps) != 1 {
+		return nil, errors.New("a step is one of send, read, sleep, signal, wait, barrier, and close: true, or in h2 one of request, release and frames")
+	}
+	return steps, nil
 }
 
 // A plan is what a sequence is for.
@@ -293,16 +331,15 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	}
 	var templates map[[2]int][]byte
 	if !how.literal {
-		if how.fit {
+		if send, ok := sequence.Connections[0].Steps[0].(engine.Send); ok && how.fit {
 			steps := slices.Clone(sequence.Connections[0].Steps)
-			send := steps[0].(engine.Send)
 			if send.Data, err = p.fit(ctx, sequence.Target.Host, send.Data, how.given); err != nil {
 				return nil, err
 			}
 			steps[0] = send
 			sequence.Connections = []engine.Connection{{Steps: steps}}
 		}
-		if templates, err = p.fill(ctx, &sequence, how.given); err != nil {
+		if templates, err = p.fill(ctx, &sequence, how); err != nil {
 			return nil, err
 		}
 	}
@@ -387,9 +424,21 @@ func countRequests(connections []engine.Connection) int {
 	for _, c := range connections {
 		var data []byte
 		for _, step := range c.Steps {
-			if send, ok := step.(engine.Send); ok {
-				data = append(data, send.Data...)
+			switch step := step.(type) {
+			case engine.Send:
+				data = append(data, step.Data...)
+			case engine.Submit:
+				count++
+			case engine.Frames:
+				for _, f := range step.Frames {
+					data = f.Append(data)
+				}
 			}
+		}
+		if c.Protocol == engine.ProtocolHTTP2 {
+			parts, _ := engine.ReadStreams(data)
+			count += len((&engine.StreamTranscript{Sent: parts}).Read().Exchanges)
+			continue
 		}
 		requests, _ := engine.ParseRequests(data)
 		count += len(requests)

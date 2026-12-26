@@ -21,8 +21,12 @@ type ReplayRequest struct {
 	// Edits apply in order. What they do not name keeps its bytes, and the lengths
 	// follow the body unless an edit names them.
 	Edits []edit.Edit `json:"edits,omitempty"`
-	// Raw is sent in place of the request, as it is: no length is adjusted.
+	// Raw is sent in place of the request, as it is: no length is adjusted. In
+	// HTTP/2, it is a listing.
 	Raw *Bytes `json:"raw,omitzero"`
+	// Protocol is "http/1.1" or "h2", that of the original by default. The other one
+	// writes the request again, after the edits, and Lost says what changed.
+	Protocol string `json:"protocol,omitzero"`
 	// Target is where to send it, that of the original by default.
 	Target *Target `json:"target,omitzero"`
 	// Noise sends the original again first, to leave out of the comparison what
@@ -102,6 +106,9 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 	if r.Responses < 0 || r.TimeoutMS < 0 {
 		return nil, errPositive
 	}
+	if !knownProtocol(r.Protocol) {
+		return nil, errProtocol
+	}
 	caller := ctx
 	ctx, v, release, err := s.useFor(ctx, actor)
 	if err != nil {
@@ -112,6 +119,10 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 	base, err := v.store.Exchange(ctx, id)
 	if err != nil {
 		return nil, wrap(err, r.ID)
+	}
+	protocol := r.Protocol
+	if protocol == "" {
+		protocol = base.Protocol
 	}
 	target := Target{Scheme: base.Scheme, Host: base.Host, Port: base.Port}
 	if r.Target != nil {
@@ -124,7 +135,17 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		if request, err = r.Raw.Data(); err != nil {
 			return nil, invalid("raw: %s", err)
 		}
-	} else if request, answer.Lost, how.given, err = v.edited(ctx, id, target.Host, r); err != nil {
+	} else if request, answer.Lost, how.given, how.fit, err = v.edited(ctx, id, target.Host, r); err != nil {
+		return nil, err
+	} else if protocol != base.Protocol {
+		var lost []edit.Loss
+		if request, lost, err = converted(request, protocol, target); err != nil {
+			return nil, invalid("not sent: %s", err)
+		}
+		answer.Lost = append(answer.Lost, lost...)
+	}
+	step, err := rawStep(request, protocol)
+	if err != nil {
 		return nil, err
 	}
 	if v.secrets != nil && scope.Host(target.Host) != base.Host {
@@ -139,9 +160,9 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 			return nil, err
 		}
 	}
-	timeout, steps := readOnce(request, r.Responses, r.TimeoutMS)
+	timeout, steps := readOnce(step, r.Responses, r.TimeoutMS)
 	answer.Sequence, err = s.play(ctx, caller, v, actor, how, engine.Sequence{
-		Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Steps: steps}},
+		Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Protocol: protocol, Steps: steps}},
 	})
 	if err != nil {
 		return nil, err
@@ -152,58 +173,63 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 var errPositive = invalid("the number of responses and the timeout are positive")
 
 // readOnce is a send and the read of its answer, with a bound for both.
-func readOnce(data []byte, responses int, timeoutMS int64) (time.Duration, []engine.Step) {
+func readOnce(send engine.Step, responses int, timeoutMS int64) (time.Duration, []engine.Step) {
 	timeout := defaultReadTimeout
 	if timeoutMS > 0 {
 		timeout = millis(timeoutMS)
 	}
-	return timeout + sendMargin, []engine.Step{engine.Send{Data: data}, engine.Read{Responses: max(responses, 1), Timeout: timeout}}
+	return timeout + sendMargin, []engine.Step{send, engine.Read{Responses: max(responses, 1), Timeout: timeout}}
 }
 
 // edited returns the request of an exchange after the edits, and which names of
-// secrets are theirs.
-func (v *reader) edited(ctx context.Context, id int64, host string, r ReplayRequest) ([]byte, []edit.Loss, given, error) {
+// secrets are theirs. fit tells that the length of its body has still to follow
+// their values.
+func (v *reader) edited(ctx context.Context, id int64, host string, r ReplayRequest) (request []byte, lost []edit.Loss, from given, fit bool, err error) {
 	stored, err := v.store.Request(ctx, id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return nil, nil, nil, invalid("%s has no request to replay", r.ID)
+		return nil, nil, nil, false, invalid("%s has no request to replay", r.ID)
 	case err != nil:
-		return nil, nil, nil, wrap(err, r.ID)
+		return nil, nil, nil, false, wrap(err, r.ID)
 	case stored.Size > int64(len(stored.Bytes)):
-		return nil, nil, nil, invalid("not sent: only the first %d of the %d bytes of the request were kept: send raw bytes", len(stored.Bytes), stored.Size)
+		return nil, nil, nil, false, invalid("not sent: only the first %d of the %d bytes of the request were kept: send raw bytes", len(stored.Bytes), stored.Size)
 	}
-	from := givenIn(stored.Bytes, r.Edits)
+	from = givenIn(stored.Bytes, r.Edits)
 	if len(r.Edits) == 0 {
-		return stored.Bytes, nil, from, nil
+		return stored.Bytes, nil, from, false, nil
 	}
 	var hide edit.Hider
 	if v.secrets != nil {
 		hide = func(content []byte) func(int, int) bool { return v.masked(content, false).Hides }
 	}
-	request, lost, err := edit.Apply(stored.Bytes, r.Edits, hide)
+	request, lost, err = edit.Apply(stored.Bytes, stored.Listing, r.Edits, hide)
 	if err != nil {
-		return nil, nil, nil, invalid("not sent: %s", err)
+		return nil, nil, nil, false, invalid("not sent: %s", err)
 	}
 	framed := slices.ContainsFunc(r.Edits, func(e edit.Edit) bool {
 		return e.Part == "header" && (strings.EqualFold(e.Name, "Content-Length") || strings.EqualFold(e.Name, "Transfer-Encoding"))
 	})
-	if !r.Literal && !framed {
+	if !r.Literal && !framed && !stored.Listing {
 		request, err = v.fit(ctx, host, request, from)
 	}
-	return request, lost, from, err
+	return request, lost, from, stored.Listing && !framed, err
 }
 
 // again sends the request of an exchange a second time and returns the identifier
 // of the new one.
 func (s *Service) again(ctx, caller context.Context, v *reader, actor string, base store.Exchange) (string, error) {
-	request, _, _, err := v.edited(ctx, base.ID, base.Host, ReplayRequest{ID: exchangeID(base.ID)})
+	request, _, _, _, err := v.edited(ctx, base.ID, base.Host, ReplayRequest{ID: exchangeID(base.ID)})
 	if err != nil {
 		return "", err
 	}
-	timeout, steps := readOnce(request, 1, 0)
+	step, err := rawStep(request, base.Protocol)
+	if err != nil {
+		return "", err
+	}
+	timeout, steps := readOnce(step, 1, 0)
 	sent, err := s.play(ctx, caller, v, actor, plan{base: base.ID, literal: true}, engine.Sequence{
 		Target:  Target{Scheme: base.Scheme, Host: base.Host, Port: base.Port}.engine(),
-		Timeout: timeout, Connections: []engine.Connection{{Steps: steps}},
+		Timeout: timeout, Connections: []engine.Connection{{Protocol: base.Protocol, Steps: steps}},
 	})
 	if err != nil {
 		var known *Error
@@ -413,6 +439,9 @@ func (v *reader) headers(a, b *message) []compare.Difference {
 	collect := func(m *message, to func(*values) *[]string) {
 		for _, h := range m.Headers {
 			name := strings.ToLower(h.Name.String())
+			if name == ":status" { // the line of the exchange has it
+				continue
+			}
 			if all[name] == nil {
 				all[name] = &values{}
 				names = append(names, name)

@@ -156,12 +156,10 @@ func first(heads [][]Field) []Field {
 }
 
 // A StreamObserver is an [Observer] that follows the connections of HTTP/2 too. One
-// that is not only gets the writes of these.
+// that is not only gets the writes of these. Those of a [Submit] have its request
+// in the form of the wire.
 type StreamObserver interface {
 	Observer
-	// SentPart is called after a part of a request has left, with the index of its
-	// step. What raw frames send is not told: only their writes are.
-	SentPart(connection, step int, part StreamPart)
 	// ReceivedPart is called with what came, in its order. The data is valid during the
 	// call only.
 	ReceivedPart(connection int, part StreamPart)
@@ -333,14 +331,6 @@ func (p *streamPlayer) sent(i int, packet *packet, r *StepResult) bool {
 	return true
 }
 
-// tell gives a part that left to the observer.
-func (p *streamPlayer) tell(i int, packet *packet, part StreamPart) {
-	if p.follower != nil {
-		part.Start, part.At = packet.write.Start, packet.write.End
-		p.follower.SentPart(p.number, i, part)
-	}
-}
-
 // raw writes bytes as they are, cut where the step says.
 func (p *streamPlayer) raw(i int, step Send, r *StepResult) {
 	start := 0
@@ -389,17 +379,15 @@ func (p *streamPlayer) submit(i int, step Submit, r *StepResult) {
 		p.link.writeHead(f, id, step.Fields, ends)
 		return nil
 	})
-	headPart := StreamPart{Stream: id, Kind: PartHead, Fields: step.Fields, End: ends}
 	for len(body) > 0 {
 		n := min(len(body), p.link.frameSize(), maxTogether)
 		if !step.IgnoreWindow {
 			var outcome Outcome
 			var err error
 			if n, outcome, err = p.reserve(id, len(body)); outcome != OutcomeComplete {
-				if head != nil && p.sent(i, head, r) {
-					p.tell(i, head, headPart)
+				if head == nil || p.sent(i, head, r) {
+					r.Outcome, r.Err = outcome, err
 				}
-				r.Outcome, r.Err = outcome, err
 				return
 			}
 		}
@@ -414,21 +402,16 @@ func (p *streamPlayer) submit(i int, step Submit, r *StepResult) {
 			if !p.sent(i, head, r) {
 				return
 			}
-			p.tell(i, head, headPart)
 			head = nil
 		}
 		if !p.sent(i, packet, r) {
 			return
 		}
-		p.tell(i, packet, StreamPart{Stream: id, Kind: PartData, Data: piece, End: ends})
 		body = body[n:]
 		r.Unsent = len(body)
 	}
-	if head != nil {
-		if !p.sent(i, head, r) {
-			return
-		}
-		p.tell(i, head, headPart)
+	if head != nil && !p.sent(i, head, r) {
+		return
 	}
 	switch {
 	case step.Hold:
@@ -438,7 +421,6 @@ func (p *streamPlayer) submit(i int, step Submit, r *StepResult) {
 		if !p.sent(i, packet, r) {
 			return
 		}
-		p.tell(i, packet, last.part())
 	}
 	r.Outcome = OutcomeComplete
 }
@@ -484,13 +466,6 @@ func (p *streamPlayer) endings(f *http2.Framer, all []ending) []byte {
 		}
 	}
 	return nil
-}
-
-func (e *ending) part() StreamPart {
-	if len(e.trailers) > 0 {
-		return StreamPart{Stream: e.stream, Kind: PartHead, Fields: e.trailers, End: true}
-	}
-	return StreamPart{Stream: e.stream, Kind: PartData, Data: e.data, End: true}
 }
 
 func (p *streamPlayer) release(i int, step Release, r *StepResult) {
@@ -552,9 +527,6 @@ func (p *streamPlayer) release(i int, step Release, r *StepResult) {
 	packet := p.link.post(true, func(f *http2.Framer) []byte { return p.endings(f, ends) })
 	if !p.sent(i, packet, r) {
 		return
-	}
-	for _, e := range ends {
-		p.tell(i, packet, e.part())
 	}
 	size := packet.write.Len
 	if p.conn.info.TLS != nil {

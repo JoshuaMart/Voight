@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/compare"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
@@ -133,6 +134,9 @@ func Exchange(e *service.Exchange) string {
 	if e.WaitMS != nil {
 		parts = append(parts, millis(*e.WaitMS))
 	}
+	if e.Protocol == engine.ProtocolHTTP2 {
+		parts = append(parts, "HTTP/2")
+	}
 	switch {
 	case e.NotSent != "" || e.Outcome == "complete":
 	case e.Open:
@@ -143,6 +147,9 @@ func Exchange(e *service.Exchange) string {
 		parts = append(parts, "given up by the browser")
 	default:
 		parts = append(parts, "ended by: "+e.Outcome)
+	}
+	if e.Reset != "" {
+		parts = append(parts, "stream reset: "+e.Reset)
 	}
 	if e.Assumed {
 		parts = append(parts, "pairing assumed")
@@ -253,9 +260,19 @@ func Send(s *service.Sequence) string {
 		if len(s.Exchanges) == 0 {
 			w.line("%s  no request found in the bytes  ended by: %s", s.ID, c.Outcome)
 		}
+		w.streamFindings(&c)
 		w.connectionEnd(&c)
 	}
 	return w.String()
+}
+
+// streamFindings says what a send alone does not show of its steps.
+func (w *writer) streamFindings(c *service.Connection) {
+	for _, t := range c.Steps {
+		if t.Unsent > 0 {
+			w.line("%d bytes of the body did not leave: the target gave no window for them, or ended the stream", t.Unsent)
+		}
+	}
 }
 
 // Replay writes the answer to a replay: what differs from the original first.
@@ -300,6 +317,15 @@ func (w *writer) comparison(c *service.Comparison, alone bool) {
 		if before != after {
 			parts = append(parts, fmt.Sprintf("%s %s -> %s", what, before, after))
 		}
+	}
+	if c.Before.Protocol != c.After.Protocol {
+		name := func(e *service.Exchange) string {
+			if e.Protocol == engine.ProtocolHTTP2 {
+				return "HTTP/2"
+			}
+			return "HTTP/1.1"
+		}
+		change("version", name(&c.Before), name(&c.After))
 	}
 	change("status", fmt.Sprint(c.Before.Status), fmt.Sprint(c.After.Status))
 	change("type", inline(c.Before.Type), inline(c.After.Type))
@@ -407,14 +433,40 @@ func Sequence(s *service.Sequence) string {
 		if name == "" {
 			name = "(unnamed)"
 		}
-		w.line("connection %s  %s  opened in %s  ended by: %s  %s", name, c.Remote, millis(c.OpenMS), c.Outcome, strings.Join(c.Exchanges, " "))
-		for _, t := range c.Steps {
-			w.line("  %s", step(&t))
+		version := ""
+		if c.Protocol == engine.ProtocolHTTP2 {
+			version = "  HTTP/2"
 		}
+		w.line("connection %s  %s%s  opened in %s  ended by: %s  %s", name, c.Remote, version, millis(c.OpenMS), c.Outcome, strings.Join(c.Exchanges, " "))
+		w.steps(c.Steps)
 		w.connectionEnd(&c)
 	}
 	w.answers(s)
 	return w.String()
+}
+
+// steps writes those of a connection. Requests in a row that went the same way take
+// one line.
+func (w *writer) steps(all []service.Step) {
+	alike := func(a, b *service.Step) bool {
+		return a.Kind == "request" && b.Kind == "request" && a.Outcome == b.Outcome && a.Error == b.Error && a.Size == b.Size &&
+			a.Hold == b.Hold && a.IgnoreWindow == b.IgnoreWindow && a.Unsent == b.Unsent && (a.StartMS == nil) == (b.StartMS == nil)
+	}
+	for i := 0; i < len(all); {
+		end := i + 1
+		for end < len(all) && alike(&all[i], &all[end]) {
+			end++
+		}
+		line := step(&all[i])
+		if n := end - i; n > 1 {
+			line += fmt.Sprintf("  and %d more like it", n-1)
+			if last := all[end-1].Stream; last > 0 {
+				line += fmt.Sprintf(", to stream %d", last)
+			}
+		}
+		w.line("  %s", line)
+		i = end
+	}
 }
 
 func step(t *service.Step) string {
@@ -435,6 +487,34 @@ func step(t *service.Step) string {
 		what = "sleep " + millis(t.Millis)
 	case "signal", "wait", "barrier":
 		what += " " + inline(t.Name)
+	case "request":
+		if t.Stream > 0 {
+			what = fmt.Sprintf("request on stream %d", t.Stream)
+		}
+		if t.Hold {
+			what += ", its end held"
+		}
+		if t.IgnoreWindow {
+			what += ", whatever the window"
+		}
+		if t.Unsent > 0 {
+			what += fmt.Sprintf(", %d bytes of its body did not leave", t.Unsent)
+		}
+	case "release":
+		if t.StartMS != nil {
+			what = fmt.Sprintf("release of %d requests, %d bytes", t.Released, t.Bytes)
+			switch {
+			case t.Packets == 1:
+				what += " in one packet"
+			case t.Packets > 1:
+				what += fmt.Sprintf(" in %d packets, so they did not arrive together: hold fewer requests", t.Packets)
+			}
+		}
+	case "frames":
+		what = "frames " + inline(strings.Join(t.Frames, ", "))
+		if t.Written != nil && *t.Written < t.Size {
+			what += fmt.Sprintf(", %d of %d bytes sent", *t.Written, t.Size)
+		}
 	}
 	parts := []string{what, t.Outcome}
 	if t.StartMS != nil {

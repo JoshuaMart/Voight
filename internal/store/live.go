@@ -35,6 +35,8 @@ type Opened struct {
 	Host   string
 	Port   int
 	Info   engine.ConnInfo
+	// Protocol is the one spoken on both sides. An empty one is HTTP/1.1.
+	Protocol string
 	// Client is the TLS state on the browser's side, nil without TLS, and Offered
 	// the protocols that the browser proposed.
 	Client  *tls.ConnectionState
@@ -45,7 +47,7 @@ type Opened struct {
 }
 
 // A Live is a connection of the browser, recorded as it happens. It pairs the
-// nth request with the nth response.
+// nth request with the nth response, except in HTTP/2: see [Live.Stream].
 //
 // The methods that take bytes return once these are in the file, so that nothing
 // reaches the target or the browser without a trace, whenever Voight dies. When
@@ -84,7 +86,7 @@ type liveExchange struct {
 	req   *engine.Request
 	start time.Time // of the request
 	sent  time.Time // its end, zero before
-	head  int       // size of that of the response
+	head  int       // size of that of the response, or of the request in HTTP/2
 	rules []string
 }
 
@@ -164,15 +166,20 @@ func (l *Live) open() {
 		valid := *l.opened.Certificate == ""
 		secured.Valid, secured.Problem = &valid, *l.opened.Certificate
 	}
-	protocol := ""
+	protocol, side := l.opened.Protocol, l.opened.Protocol
+	if protocol == "" {
+		protocol = engine.ProtocolHTTP1
+	}
 	if client != nil {
 		client.Offered = l.opened.Offered
-		protocol = client.Protocol
+		if side == "" {
+			side = client.Protocol
+		}
 	}
 	l.add(c, 0, func(tx *sql.Tx) (err error) {
 		o, info := l.opened, l.opened.Info
-		c.id, err = insert(tx, `INSERT INTO connection (actor, scheme, host, port, client_protocol, local, remote, dialed_at, connected_at, ready_at, tls, client_tls)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, o.Actor, o.Scheme, o.Host, o.Port, protocol, address(info.LocalAddr), address(info.RemoteAddr),
+		c.id, err = insert(tx, `INSERT INTO connection (actor, scheme, host, port, protocol, client_protocol, local, remote, dialed_at, connected_at, ready_at, tls, client_tls)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, o.Actor, o.Scheme, o.Host, o.Port, protocol, side, address(info.LocalAddr), address(info.RemoteAddr),
 			l.clock.at(info.DialStart), l.clock.at(info.Connected), l.clock.at(info.Ready), secured.column(), client.column())
 		return err
 	})
@@ -663,15 +670,36 @@ func (l *Live) leftover(tx *sql.Tx, c *liveConn, exchange int64, head int, size 
 	return first.Int64, id, exchange, nil
 }
 
-// Unsent records a request of the browser that Voight could not pass on.
+// parseRequest reads a request as recorded: its bytes, or its listing in HTTP/2.
+func parseRequest(protocol string, data []byte, complete bool) *engine.Request {
+	if protocol == engine.ProtocolHTTP2 {
+		return engine.ParseListedRequest(data, complete)
+	}
+	req, _ := engine.ParseRequest(data)
+	return req
+}
+
+func parseResponse(protocol string, data []byte, method string, complete bool) *engine.Response {
+	if protocol == engine.ProtocolHTTP2 {
+		return engine.ParseListedResponse(data, method, complete)
+	}
+	resp, _ := engine.ParseResponse(data, method)
+	return resp
+}
+
+// Unsent records a request of the browser that Voight could not pass on: its bytes,
+// or its listing in HTTP/2.
 func (s *Store) Unsent(o Opened, request []byte, reason string) {
 	now := clock{time.Now()}
 	request = slices.Clone(request)
 	number, taken := s.browser.add(event{size: len(request), lost: func(error) {}, apply: func(tx *sql.Tx) error {
-		req, _ := engine.ParseRequest(request)
+		req, protocol := parseRequest(o.Protocol, request, true), o.Protocol
+		if protocol == "" {
+			protocol = engine.ProtocolHTTP1
+		}
 		d := derive(req, nil)
-		id, err := insert(tx, "INSERT INTO exchange (actor, at, scheme, host, port, request_size, method, path, unsent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			o.Actor, now.base.UnixNano(), o.Scheme, o.Host, o.Port, len(request), d.method, d.path, reason)
+		id, err := insert(tx, "INSERT INTO exchange (actor, at, scheme, host, port, request_size, method, path, unsent, protocol) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			o.Actor, now.base.UnixNano(), o.Scheme, o.Host, o.Port, len(request), d.method, d.path, reason, protocol)
 		if err != nil {
 			return err
 		}

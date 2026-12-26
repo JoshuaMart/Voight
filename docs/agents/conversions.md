@@ -29,6 +29,18 @@ A JSON path may start with `$`, as in `$.user`. `$where` is a name.
 | GET to POST | The query moves to a form body, keeping its order and its encoding. The path keeps no `?`. `Content-Type` and `Content-Length` are added ([lengths](wire.md#lengths)) |
 | POST to GET | Fields are appended to the existing query, with their encoding. Blanks, line breaks, control characters, and `#` would end the URL: they are encoded, and reported. `Content-Type`, `Content-Length`, and `Transfer-Encoding` are removed |
 
+## Between versions
+
+A replay keeps the version of the original. The other one is asked for with `protocol`, and applies after the edits (`internal/edit/version.go`).
+
+| From, to | Rule | Reported |
+| --- | --- | --- |
+| HTTP/1.1 to HTTP/2 | Names in lower case, `Host` becomes `:authority`, chunks are undone, the headers of the connection are left out | Yes, except `Host` |
+| HTTP/2 to HTTP/1.1 | Pseudo-headers make the request line and `Host`, `cookie` fields are joined, trailers are left out. A line break in a value makes a line | Yes, except the first |
+| A body whose end is not clear in HTTP/1.1 | An error: it is the test, and HTTP/2 cannot say it | |
+
+An edit works on a [listing](http2.md#a-message) with the same names. `Host` is `:authority` there, and an added header is written in lower case unless it is `raw`.
+
 ## Between bodies
 
 Every body is read into an ordered list of (path, value, type), then written.

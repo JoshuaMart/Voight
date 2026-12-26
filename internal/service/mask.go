@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -79,7 +80,7 @@ func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
 	learn := func(all []store.Heads) {
 		for _, h := range all {
 			for _, head := range h.Heads {
-				s.index.Head(headOf(head))
+				s.head(head, h.Listing)
 			}
 			s.index.Content(h.Leftover)
 			if h.Open {
@@ -109,7 +110,11 @@ func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
 			break
 		}
 	}
-	s.sent, err = from.Sent(ctx, s.sent, func(data []byte) {
+	s.sent, err = from.Sent(ctx, s.sent, func(data []byte, listing bool) {
+		if listing {
+			s.head(data, true)
+			return
+		}
 		requests, rest := engine.ParseRequests(data)
 		for _, r := range requests {
 			s.index.Head(r.Raw[:r.Body.Offset])
@@ -117,6 +122,22 @@ func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
 		s.index.Content(rest)
 	})
 	return err
+}
+
+// head learns the secrets of a head, which a body may follow.
+func (s *secrets) head(data []byte, listing bool) {
+	if !listing {
+		s.index.Head(headOf(data))
+		return
+	}
+	// A line break in a field makes other headers, once written in HTTP/1.1. So does a
+	// colon in a name.
+	fields, trailers, _, _ := engine.ReadListing(data)
+	var lines []byte
+	for _, f := range slices.Concat(fields, trailers) {
+		lines = append(lines, f.Name+": "+f.Value+"\n"...)
+	}
+	s.index.Head(lines)
 }
 
 // headOf cuts the body that follows a head. One without an end is all head.
@@ -174,7 +195,7 @@ func (v *reader) body(m *message) (body []byte, encoding, problem string) {
 func (v *reader) notices(m *message) []Notice {
 	all := newNotices(m.Notices)
 	if v.secrets != nil && len(all) > 0 {
-		wire := v.masked(m.Raw, !m.Complete)
+		wire := v.masked(m.record, !m.Complete)
 		for i := range all {
 			all[i].Offset = wire.Offset(all[i].Offset)
 		}
@@ -187,13 +208,14 @@ func (v *reader) form(stored *store.Request, response bool) []byte {
 	if v.secrets == nil {
 		return stored.Bytes
 	}
-	m := &message{kept: int64(len(stored.Bytes)), size: stored.Size}
+	m := &message{kept: int64(len(stored.Bytes)), size: stored.Size, record: stored.Bytes}
 	if response {
-		parsed, _ := engine.ParseResponse(stored.Bytes, "")
-		m.Message = parsed.Message
+		m.Message = parseResponse(stored.Bytes, stored.Listing, "").Message
 	} else {
-		parsed, _ := engine.ParseRequest(stored.Bytes)
-		m.Message = parsed.Message
+		m.Message = parseRequest(stored.Bytes, stored.Listing).Message
+	}
+	if !stored.Listing {
+		m.record = m.Raw
 	}
 	data, _ := v.raw(m)
 	return data
@@ -207,7 +229,7 @@ func (v *reader) leftover(l *store.Leftover) (data []byte, note string) {
 	rest := l.Bytes
 	for bytes.HasPrefix(rest, []byte("HTTP/")) {
 		parsed, after := engine.ParseResponse(rest, "")
-		m := &message{Message: parsed.Message, kept: int64(len(parsed.Raw)), size: int64(len(parsed.Raw))}
+		m := &message{Message: parsed.Message, record: parsed.Raw, kept: int64(len(parsed.Raw)), size: int64(len(parsed.Raw))}
 		one, why := v.raw(m)
 		data = append(data, one...)
 		if why != "" {
@@ -225,21 +247,25 @@ func (v *reader) leftover(l *store.Leftover) (data []byte, note string) {
 	return append(data, last.Bytes...), note
 }
 
-// noteMasked goes with raw bytes that are not those of the wire.
-const noteMasked = "secrets are masked: these are not the exact bytes"
+// noteMasked goes with raw bytes that are not those of the wire, and noteListing
+// with a message that has none.
+const (
+	noteMasked  = "secrets are masked: these are not the exact bytes"
+	noteListing = "this is HTTP/2, which has no text form: its fields one a line, then its body"
+)
 
 // raw returns the bytes of a message for an agent. Those that hide a secret under
 // their chunks or their compression come without either, and note says so.
 func (v *reader) raw(m *message) (data []byte, note string) {
 	if v.secrets == nil {
-		return m.Raw, ""
+		return m.record, ""
 	}
 	content, _, problem := m.content()
 	body := v.masked(content, problem != "" || !m.Complete)
-	wire := v.masked(m.Raw, !m.Complete)
+	wire := v.masked(m.record, !m.Complete)
 	switch {
 	case !body.Changed() && !wire.Changed():
-		return m.Raw, ""
+		return m.record, ""
 	case !body.Changed() || bytes.Equal(content, m.Body.Bytes):
 		return wire.Bytes, noteMasked
 	}
@@ -350,15 +376,13 @@ func rewriteFields(of reflect.Value, v *reader) {
 // exportBlank writes a copy of the project without its secrets. Those that only a
 // page shows are learned from the copy first, as reading the page would.
 func (v *reader) exportBlank(ctx context.Context, path, work string) error {
-	content := func(head, body []byte, response bool, method string) ([]byte, string) {
-		raw := append(bytes.Clone(head), body...)
+	content := func(p store.Piece) ([]byte, string) {
+		raw := append(bytes.Clone(p.Head), p.Body...)
 		var m message
-		if response {
-			parsed, _ := engine.ParseResponse(raw, method)
-			m = message{Message: parsed.Message}
+		if p.Response {
+			m = message{Message: parseResponse(raw, p.Listing, p.Method).Message}
 		} else {
-			parsed, _ := engine.ParseRequest(raw)
-			m = message{Message: parsed.Message}
+			m = message{Message: parseRequest(raw, p.Listing).Message}
 		}
 		content, _, problem := m.content()
 		return content, problem
@@ -368,17 +392,17 @@ func (v *reader) exportBlank(ctx context.Context, path, work string) error {
 			v.secrets.Content(data)
 			return data
 		},
-		Clean: func(head, body []byte, response bool, method string, _ bool) bool {
-			content, _ := content(head, body, response, method)
+		Clean: func(p store.Piece) bool {
+			content, _ := content(p)
 			v.secrets.Content(content)
 			return true
 		},
 	}
 	blank := store.Blanker{
 		Blank: v.secrets.Blank,
-		Clean: func(head, body []byte, response bool, method string, cut bool) bool {
-			content, problem := content(head, body, response, method)
-			return !v.secrets.Mask(content, cut || problem != "").Changed()
+		Clean: func(p store.Piece) bool {
+			content, problem := content(p)
+			return !v.secrets.Mask(content, p.Cut || problem != "").Changed()
 		},
 	}
 	return v.store.ExportBlank(ctx, path, work, func(copied *store.Store) error {

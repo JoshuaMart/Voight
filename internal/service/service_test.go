@@ -302,7 +302,7 @@ func TestSequenceJSON(t *testing.T) {
 	}
 	for _, c := range r.Connections {
 		for i, step := range c.Steps {
-			if _, err := step.build(); err != nil {
+			if _, err := step.build(r.Target); err != nil {
 				t.Errorf("%s, step %d: %v", c.ID, i, err)
 			}
 		}

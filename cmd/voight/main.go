@@ -29,6 +29,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 
+	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/api"
 	"github.com/JoshuaMart/voight/internal/daemon"
 	"github.com/JoshuaMart/voight/internal/edit"
@@ -310,7 +311,8 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	data := flags.String("data", "", "`body`, or @file, or @- for the input")
 	flags.StringVar(data, "d", "", "same as --data")
 	to := flags.String("to", "", "`target` to connect to, such as https://lab.test:8443, whatever the request says")
-	raw := flags.String("raw", "", "`file` sent byte for byte, - for the input; needs --to")
+	raw := flags.String("raw", "", "`file` sent byte for byte, - for the input; needs --to. In HTTP/2, a listing as \"voight read ID --request --raw\" writes it")
+	h2 := flags.Bool("http2", false, "send in HTTP/2")
 	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
 	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
 	flags.BoolVar(&r.Literal, "literal", false, literalHelp)
@@ -320,6 +322,9 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 		return err
 	}
 	r.TimeoutMS = timeout.Milliseconds()
+	if *h2 {
+		r.Protocol = engine.ProtocolHTTP2
+	}
 	if *to != "" {
 		target, err := service.ParseTarget(*to)
 		if err != nil {
@@ -415,6 +420,7 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 	flags.Var(changes{&r.Edits, ""}, "edit", "an `edit` in JSON")
 	raw := flags.String("raw", "", "`file` sent byte for byte in place of the request, - for the input")
 	to := flags.String("to", "", "another `target` to connect to, such as https://lab.test:8443")
+	flags.StringVar(&r.Protocol, "protocol", "", "`version` to send in: h2 or http/1.1; that of the original by default, and the other one converts the request")
 	flags.BoolVar(&r.Noise, "noise", false, "send the original again first, and leave out what changes by itself")
 	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
 	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
@@ -592,6 +598,7 @@ func filters(flags *flag.FlagSet) func() service.SearchRequest {
 	high := flags.Int64("max-size", -1, "largest size of the response body, in `bytes`")
 	flags.StringVar(&r.Actor, "actor", "", "`who` sent it: owner, proxy, or agent:name")
 	flags.StringVar(&r.Tag, "tag", "", "`tag`")
+	flags.StringVar(&r.Protocol, "protocol", "", "`version` spoken with the target: h2 or http/1.1")
 	flags.StringVar(&r.Sequence, "sequence", "", "`sequence`, such as s7")
 	notSent := flags.Bool("not-sent", false, "only the sends that did not leave; --not-sent=false for the others")
 	flags.StringVar(&r.In, "in", "", "look for the text in the `side` \"request\" or \"response\" only")
@@ -643,7 +650,7 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	flags.IntVar(&r.Length, "length", 0, "`number` of bytes to show")
 	flags.StringVar(&r.Grep, "grep", "", "show the places where this `text` is, whatever its case")
 	flags.StringVar(&r.JSON, "json-path", "", "show the value at this `path` of a JSON body, such as user.roles[0]")
-	raw := flags.Bool("raw", false, "write the exact bytes of the response, or of the request, the interim responses, the leftover, or one message with their option")
+	raw := flags.Bool("raw", false, "write the exact bytes of the response (in HTTP/2, which has none, its fields one a line then its body), or of the request, the interim responses, the leftover, or one message with their option")
 	asJSON := jsonFlag(flags)
 	others, err := parse(flags, args, 1, 2)
 	if err != nil {

@@ -19,7 +19,7 @@ func apply(t testing.TB, request, edits string) (string, []Loss, error) {
 		t.Fatalf("%s: %v", edits, err)
 	}
 	before := []byte(request)
-	out, losses, err := Apply(before, list, nil)
+	out, losses, err := Apply(before, false, list, nil)
 	if string(before) != request {
 		t.Error("the original changed")
 	}
@@ -235,7 +235,7 @@ func TestHidden(t *testing.T) {
 	}
 	request := []byte("GET / HTTP/1.1\r\nX: a hidden a\r\n\r\n")
 	set := func(find string) error {
-		_, _, err := Apply(request, []Edit{{Op: "set", Part: "header", Name: "X", Find: find, Value: []byte(`"b"`)}}, hide)
+		_, _, err := Apply(request, false, []Edit{{Op: "set", Part: "header", Name: "X", Find: find, Value: []byte(`"b"`)}}, hide)
 		return err
 	}
 	right, wrong := set("hidd"), set("hid-")
@@ -244,7 +244,7 @@ func TestHidden(t *testing.T) {
 	}
 	// A parameter whose name is a piece of a secret is not there.
 	request = []byte("GET /?a=1&hidden=2 HTTP/1.1\r\n\r\n")
-	_, _, err := Apply(request, []Edit{{Op: "remove", Part: "query", Name: "hidden"}}, hide)
+	_, _, err := Apply(request, false, []Edit{{Op: "remove", Part: "query", Name: "hidden"}}, hide)
 	if err == nil || !strings.HasSuffix(err.Error(), `named "hidden": there are ["a"]`) {
 		t.Errorf("got %v", err)
 	}
@@ -400,8 +400,16 @@ func FuzzApply(f *testing.F) {
 			f.Add([]byte(post(contentType, body)))
 		}
 	}
+	f.Add([]byte(listed))
 	f.Fuzz(func(t *testing.T, request []byte) {
-		out, _, err := Apply(request, []Edit{{Op: "add", Part: "header", Name: "X-Added", Value: []byte(`"1"`)}}, nil)
+		if in2, _, err := ToHTTP2(request, "https", "a"); err == nil {
+			if _, _, _, err := engine.ReadListing(in2); err != nil {
+				t.Fatalf("%q gives the listing %q: %v", request, in2, err)
+			}
+			ToHTTP1(in2, "https")
+		}
+		ToHTTP1(request, "https")
+		out, _, err := Apply(request, false, []Edit{{Op: "add", Part: "header", Name: "X-Added", Value: []byte(`"1"`)}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -415,13 +423,15 @@ func FuzzApply(f *testing.F) {
 					if op != "remove" {
 						e.Value = []byte(`"v"`)
 					}
-					Apply(request, []Edit{e}, nil)
+					Apply(request, false, []Edit{e}, nil)
+					Apply(request, true, []Edit{e}, nil)
 				}
 			}
 		}
 		for _, to := range []string{"GET", "POST", "form", "json", "xml", "multipart"} {
 			for _, e := range []Edit{{Op: "convert", To: to}, {Op: "convert", To: to, Types: true, Nested: true, Dots: true}} {
-				out, _, err := Apply(request, []Edit{e}, nil)
+				Apply(request, true, []Edit{e}, nil)
+				out, _, err := Apply(request, false, []Edit{e}, nil)
 				if err != nil || to != "json" {
 					continue
 				}

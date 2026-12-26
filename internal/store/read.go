@@ -33,6 +33,11 @@ type Exchange struct {
 	Assumed    bool
 	Unsent     string // why nothing left, or empty
 	Outcome    string // how the response ended, or empty while it is open
+	// Protocol is the one spoken with the target. In HTTP/2, Stream is the number of
+	// the stream, and Reset why a side ended it, or empty.
+	Protocol string
+	Stream   uint32
+	Reset    string
 	// RequestSize is that of the whole request, ResponseSize that of the body.
 	RequestSize, ResponseSize int64
 	// Wait is from the last byte sent to the first received, negative when
@@ -46,14 +51,16 @@ type Exchange struct {
 const exchangeColumns = `e.id, coalesce(e.sequence_id, 0), coalesce(e.connection_id, 0), coalesce(e.base_id, 0), e.actor, e.at,
 	e.scheme, e.host, e.port, e.method, e.path, e.status, e.type, e.assumed, e.unsent, coalesce(e.outcome, ''),
 	e.request_size, e.response_size, coalesce(e.wait, -1),
-	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name)), e.rules`
+	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name)), e.rules,
+	e.protocol, e.stream, e.reset`
 
 func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
 	var e Exchange
 	var at, wait int64
 	var tags, rules string
 	err := row.Scan(&e.ID, &e.Sequence, &e.Connection, &e.Base, &e.Actor, &at, &e.Scheme, &e.Host, &e.Port, &e.Method, &e.Path,
-		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &tags, &rules)
+		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &tags, &rules,
+		&e.Protocol, &e.Stream, &e.Reset)
 	if err != nil {
 		return e, err
 	}
@@ -77,6 +84,8 @@ type Filter struct {
 	Actor  string
 	Tag    string
 	Unsent *bool
+	// Protocol is http/1.1 or h2.
+	Protocol string
 	// Sequence keeps the exchanges of one sequence.
 	Sequence int64
 	// Before keeps the exchanges older than this one.
@@ -125,6 +134,9 @@ func (f *Filter) where() (string, []any) {
 	if f.Unsent != nil {
 		add("(e.unsent <> '') = ?", *f.Unsent)
 	}
+	if f.Protocol != "" {
+		add("e.protocol = ?", f.Protocol)
+	}
 	if f.Sequence != 0 {
 		add("e.sequence_id = ?", f.Sequence)
 	}
@@ -166,13 +178,19 @@ func notFound(err error) error {
 	return err
 }
 
-// A Request is the bytes of a request as recorded.
+// Streams tells whether the exchange is of HTTP/2. Its messages are then kept as
+// listings: see [engine.List].
+func (e *Exchange) Streams() bool { return e.Protocol == engine.ProtocolHTTP2 }
+
+// A Request is the bytes of a request as recorded, or its listing in HTTP/2.
 type Request struct {
 	Bytes []byte
 	// Size is the size of the request. It is larger than Bytes when the end was
 	// not kept.
-	Size       int64
-	Complete   bool
+	Size     int64
+	Complete bool
+	// Listing is true in HTTP/2.
+	Listing    bool
 	Start, End time.Time
 }
 
@@ -217,13 +235,24 @@ func arriving(ctx context.Context, db reader, connection int64, outgoing bool, s
 
 func request(ctx context.Context, db reader, exchange int64) (*Request, error) {
 	var r Request
-	var connection, start, blob, startedAt, endedAt sql.NullInt64
-	err := db.QueryRowContext(ctx, "SELECT connection_id, start, size, blob_id, started_at, ended_at, complete FROM request WHERE exchange_id = ?", exchange).
-		Scan(&connection, &start, &r.Size, &blob, &startedAt, &endedAt, &r.Complete)
+	var connection, start, blob, listing, startedAt, endedAt sql.NullInt64
+	var stream int64
+	var open bool // it is in the journal
+	err := db.QueryRowContext(ctx, `SELECT q.connection_id, q.start, q.size, q.blob_id, q.listing_id, q.started_at, q.ended_at, q.complete, e.stream,
+		e.protocol = 'h2' AND e.unsent = '' AND q.listing_id IS NULL, e.protocol = 'h2' FROM request q JOIN exchange e ON e.id = q.exchange_id WHERE q.exchange_id = ?`, exchange).
+		Scan(&connection, &start, &r.Size, &blob, &listing, &startedAt, &endedAt, &r.Complete, &stream, &open, &r.Listing)
 	if err != nil {
 		return nil, notFound(err)
 	}
 	r.Start, r.End = toTime(startedAt), toTime(endedAt)
+	if open {
+		l, err := readLane(ctx, db, connection.Int64, true, stream, nil)
+		r.Bytes, r.Size = append(l.head, l.body...), int64(len(l.head))+l.bodySize
+		return &r, err
+	}
+	if listing.Valid {
+		blob = listing
+	}
 	if !start.Valid {
 		err := db.QueryRowContext(ctx, "SELECT data FROM blob WHERE id = ?", blob.Int64).Scan(&r.Bytes)
 		return &r, err
@@ -244,29 +273,29 @@ func request(ctx context.Context, db reader, exchange int64) (*Request, error) {
 func (s *Store) BrowserSide(ctx context.Context, exchange int64) (sent, received *Request, err error) {
 	read := func(query string) (*Request, error) {
 		var r Request
-		err := s.reads.QueryRowContext(ctx, query, exchange).Scan(&r.Bytes, &r.Size)
+		err := s.reads.QueryRowContext(ctx, query, exchange).Scan(&r.Bytes, &r.Size, &r.Listing)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return &r, err
 	}
-	if sent, err = read("SELECT b.data, b.size FROM request q JOIN blob b ON b.id = q.blob_id WHERE q.exchange_id = ? AND q.start IS NOT NULL"); err != nil {
+	if sent, err = read("SELECT b.data, b.size, (SELECT protocol FROM exchange WHERE id = q.exchange_id) = 'h2' FROM request q JOIN blob b ON b.id = q.blob_id WHERE q.exchange_id = ? AND (SELECT unsent FROM exchange WHERE id = q.exchange_id) = ''"); err != nil {
 		return nil, nil, err
 	}
-	received, err = read("SELECT b.data, b.size FROM response r JOIN blob b ON b.id = r.changed_id WHERE r.exchange_id = ? ORDER BY r.id DESC LIMIT 1")
+	received, err = read("SELECT b.data, b.size, (SELECT protocol FROM exchange WHERE id = r.exchange_id) = 'h2' FROM response r JOIN blob b ON b.id = r.changed_id WHERE r.exchange_id = ? ORDER BY r.id DESC LIMIT 1")
 	return sent, received, err
 }
 
 // maxNext is how far [Store.Next] looks.
 const maxNext = 64 << 10
 
-// Next returns the start of what the connection sent after the request of an
+// Next returns, in HTTP/1.1, the start of what the connection sent after the request of an
 // exchange, up to the end of its first line that is not blank, and how much it
 // sent in all after it. It tells whether the request stops where it says.
 func (s *Store) Next(ctx context.Context, exchange int64) (next []byte, size int64, err error) {
 	var connection, end sql.NullInt64
 	err = s.reads.QueryRowContext(ctx, "SELECT connection_id, start + size FROM request WHERE exchange_id = ?", exchange).Scan(&connection, &end)
-	if err != nil || !end.Valid {
+	if err != nil || !end.Valid { // it did not leave, or it is a stream
 		return nil, 0, notFound(err)
 	}
 	var total int64
@@ -326,10 +355,12 @@ func sent(ctx context.Context, db reader, connection, from, to int64, yield func
 	return rows.Err()
 }
 
-// A Response is the bytes of a response as recorded.
+// A Response is the bytes of a response as recorded, or its listing in HTTP/2, with
+// its trailers in the head.
 type Response struct {
-	Head []byte
-	Body []byte // as on the wire
+	Listing bool
+	Head    []byte
+	Body    []byte // as on the wire
 	// Blob identifies the body: two responses with the same body share it. It is 0
 	// without a body.
 	Blob int64
@@ -357,7 +388,7 @@ func (s *Store) Responses(ctx context.Context, exchange int64) (all []Response, 
 
 func responses(ctx context.Context, db reader, exchange int64) ([]Response, error) {
 	rows, err := db.QueryContext(ctx, `SELECT r.head, b.data, coalesce(b.id, 0), coalesce(b.size, 0), r.method, r.interim, r.complete, r.started_at, r.ended_at,
-		r.connection_id, r.start, e.outcome IS NULL
+		r.connection_id, r.start, e.outcome IS NULL, e.stream, e.protocol = 'h2'
 		FROM response r JOIN exchange e ON e.id = r.exchange_id LEFT JOIN blob b ON b.id = r.blob_id WHERE r.exchange_id = ? ORDER BY r.id`, exchange)
 	if err != nil {
 		return nil, err
@@ -365,12 +396,12 @@ func responses(ctx context.Context, db reader, exchange int64) ([]Response, erro
 	defer rows.Close()
 	var all []Response
 	var open bool
-	var connection, at int64
+	var connection, at, stream int64
 	for rows.Next() {
 		var r Response
 		var start, end sql.NullInt64
 		if err := rows.Scan(&r.Head, &r.Body, &r.Blob, &r.BodySize, &r.Method, &r.Interim, &r.Complete, &start, &end,
-			&connection, &at, &open); err != nil {
+			&connection, &at, &open, &stream, &r.Listing); err != nil {
 			return nil, err
 		}
 		r.Start, r.End = toTime(start), toTime(end)
@@ -381,6 +412,14 @@ func responses(ctx context.Context, db reader, exchange int64) ([]Response, erro
 	}
 	rows.Close()
 	last := &all[len(all)-1]
+	if stream != 0 {
+		if last.Interim {
+			return all, nil
+		}
+		l, err := readLane(ctx, db, connection, false, stream, last.Head)
+		last.Head, last.Body, last.BodySize = l.head, l.body, l.bodySize
+		return all, err
+	}
 	data, size, err := arriving(ctx, db, connection, false, at)
 	if head := len(last.Head); len(data) > head {
 		last.Body, last.BodySize = data[head:], size-int64(head)
@@ -495,16 +534,19 @@ type Sequence struct {
 
 // A Connection is a connection as recorded.
 type Connection struct {
-	ID             int64
-	Name           string
-	Local, Remote  string
-	Dialed         time.Time
-	Connected      time.Time
-	Ready          time.Time
-	End            time.Time
-	TLS            *TLS
-	Outcome, Error string
-	Steps          []Step
+	ID            int64
+	Name          string
+	Local, Remote string
+	Dialed        time.Time
+	Connected     time.Time
+	Ready         time.Time
+	End           time.Time
+	TLS           *TLS
+	// Protocol is the one spoken with the target, and ClientProtocol with the
+	// browser. The second is empty without TLS, or for a sequence.
+	Protocol, ClientProtocol string
+	Outcome, Error           string
+	Steps                    []Step
 	// Unparsed is how many bytes were sent in which no request was read.
 	Unparsed int64
 	// Leftover is the exchange that has what came after the last response
@@ -523,6 +565,8 @@ type Step struct {
 	Size       int64
 	Written    int64 // -1 when unknown
 	Writes     int
+	Stream     uint32 // that the step opened, in HTTP/2
+	Found      StepFinding
 }
 
 // Sequence returns one sequence with its steps and its exchanges.
@@ -578,7 +622,8 @@ func (s *Store) Connection(ctx context.Context, id int64) (*Connection, error) {
 
 func (s *Store) connections(ctx context.Context, where string, args ...any) ([]Connection, error) {
 	rows, err := s.reads.QueryContext(ctx, `SELECT c.id, c.name, c.local, c.remote, c.dialed_at, c.connected_at, c.ready_at, c.ended_at, c.tls,
-		coalesce(c.outcome, ''), c.error, c.unparsed, coalesce(c.leftover_exchange_id, 0) FROM connection c WHERE `+where, args...)
+		coalesce(c.outcome, ''), c.error, c.unparsed, coalesce(c.leftover_exchange_id, 0),
+		c.protocol, c.client_protocol FROM connection c WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -589,7 +634,7 @@ func (s *Store) connections(ctx context.Context, where string, args ...any) ([]C
 		var dialed, connected, ready, end sql.NullInt64
 		var secured sql.NullString
 		if err := rows.Scan(&c.ID, &c.Name, &c.Local, &c.Remote, &dialed, &connected, &ready, &end, &secured,
-			&c.Outcome, &c.Error, &c.Unparsed, &c.Leftover); err != nil {
+			&c.Outcome, &c.Error, &c.Unparsed, &c.Leftover, &c.Protocol, &c.ClientProtocol); err != nil {
 			return nil, err
 		}
 		c.Dialed, c.Connected, c.Ready, c.End = toTime(dialed), toTime(connected), toTime(ready), toTime(end)
@@ -605,7 +650,7 @@ func (s *Store) connections(ctx context.Context, where string, args ...any) ([]C
 
 func (s *Store) steps(ctx context.Context, connection int64) ([]Step, error) {
 	rows, err := s.reads.QueryContext(ctx, `SELECT t.kind, t.detail, coalesce(t.outcome, ''), t.error, t.started_at, t.ended_at, t.responses,
-		coalesce(b.size, 0), coalesce(s.written, -1), coalesce(json_array_length(s.writes), 0)
+		coalesce(b.size, 0), coalesce(s.written, -1), coalesce(json_array_length(s.writes), 0), coalesce(s.stream, 0), t.result
 		FROM step t LEFT JOIN send s ON s.connection_id = t.connection_id AND s.step = t.position LEFT JOIN blob b ON b.id = s.blob_id
 		WHERE t.connection_id = ? ORDER BY t.position`, connection)
 	if err != nil {
@@ -615,14 +660,19 @@ func (s *Store) steps(ctx context.Context, connection int64) ([]Step, error) {
 	var all []Step
 	for rows.Next() {
 		var t Step
-		var detail string
+		var detail, found string
 		var start, end sql.NullInt64
-		if err := rows.Scan(&t.Kind, &detail, &t.Outcome, &t.Error, &start, &end, &t.Responses, &t.Size, &t.Written, &t.Writes); err != nil {
+		if err := rows.Scan(&t.Kind, &detail, &t.Outcome, &t.Error, &start, &end, &t.Responses, &t.Size, &t.Written, &t.Writes, &t.Stream, &found); err != nil {
 			return nil, err
 		}
 		t.Start, t.End = toTime(start), toTime(end)
 		if err := json.Unmarshal([]byte(detail), &t.Detail); err != nil {
 			return nil, err
+		}
+		if found != "" {
+			if err := json.Unmarshal([]byte(found), &t.Found); err != nil {
+				return nil, err
+			}
 		}
 		all = append(all, t)
 	}
@@ -821,12 +871,16 @@ func (s *Store) Rebuild(ctx context.Context) (changed int, err error) {
 func rebuild(ctx context.Context, tx *sql.Tx, id int64) (int, error) {
 	var req *engine.Request
 	var resp *engine.Response
+	var protocol string
+	if err := tx.QueryRowContext(ctx, "SELECT protocol FROM exchange WHERE id = ?", id).Scan(&protocol); err != nil {
+		return 0, err
+	}
 	stored, err := request(ctx, tx, id)
 	if err == nil && len(stored.Bytes) == 0 && stored.Size > 0 {
 		return 0, nil // its bytes were not kept: what is there is all we know
 	}
 	if err == nil {
-		req, _ = engine.ParseRequest(stored.Bytes)
+		req = parseRequest(protocol, stored.Bytes, stored.Complete)
 	} else if !errors.Is(err, ErrNotFound) {
 		return 0, err
 	}
@@ -835,7 +889,7 @@ func rebuild(ctx context.Context, tx *sql.Tx, id int64) (int, error) {
 		return 0, err
 	}
 	if n := len(all); n > 0 && !all[n-1].Interim {
-		resp, _ = engine.ParseResponse(all[n-1].Raw(), all[n-1].Method)
+		resp = parseResponse(protocol, all[n-1].Raw(), all[n-1].Method, all[n-1].Complete)
 	}
 	d := derive(req, resp)
 	result, err := tx.Exec("UPDATE exchange SET method = ?1, path = ?2, status = ?3, type = ?4 WHERE id = ?5 AND (method, path, status, type) IS NOT (?1, ?2, ?3, ?4)",

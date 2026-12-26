@@ -236,4 +236,31 @@ ALTER TABLE send ADD COLUMN template_id INTEGER REFERENCES blob;
 -- are known.
 ALTER TABLE sequence ADD COLUMN base_id INTEGER REFERENCES exchange;
 CREATE INDEX exchange_base ON exchange(base_id) WHERE base_id IS NOT NULL;
+`, `
+-- HTTP/2. It has no text form: a request or a response is kept as a listing, one
+-- field a line after the line "HTTP/2" (see engine/fields.go), then its body. The
+-- protocol is the one spoken with the target.
+ALTER TABLE exchange ADD COLUMN protocol TEXT NOT NULL DEFAULT 'http/1.1';
+ALTER TABLE exchange ADD COLUMN stream INTEGER NOT NULL DEFAULT 0;
+-- Why a side ended the stream, such as "RST_STREAM CANCEL", or nothing.
+ALTER TABLE exchange ADD COLUMN reset TEXT NOT NULL DEFAULT '';
+
+-- The listing of what left, body included. It is NULL in HTTP/1.1, where start and
+-- size give the bytes, and until the request has left. size is that of the listing.
+ALTER TABLE request ADD COLUMN listing_id INTEGER REFERENCES blob;
+
+-- The stream that a step opened. The blob is then the listing of its request, and
+-- "written" counts the bytes of it that left. The frames themselves are made from
+-- it, always the same. NULL for bytes sent as given.
+ALTER TABLE send ADD COLUMN stream INTEGER;
+
+-- What a step of HTTP/2 found, in JSON, or nothing.
+ALTER TABLE step ADD COLUMN result TEXT NOT NULL DEFAULT '';
+
+-- In HTTP/2, a row is a part of a stream: "head" and "trailers" have the listing of
+-- their fields, "data" a piece of the body, and "reset" the reason. start says
+-- nothing then. final tells that nothing follows.
+ALTER TABLE journal ADD COLUMN stream INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE journal ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE journal ADD COLUMN final INTEGER NOT NULL DEFAULT 0;
 `}

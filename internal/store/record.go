@@ -53,8 +53,24 @@ type StepDetail struct {
 	Name      string  `json:"name,omitzero"`
 	Responses int     `json:"responses,omitzero"`
 	Split     []int   `json:"split,omitzero"`
-	Millis    float64 `json:"ms,omitzero"` // the gap, the sleep, or the timeout
+	Millis    float64 `json:"ms,omitzero"` // the gap, the sleep, the timeout, or the time before a release
+	// Those of HTTP/2: the end of a request is held back, its body does not wait for
+	// the window, and the frames that were written.
+	Hold         bool     `json:"hold,omitzero"`
+	IgnoreWindow bool     `json:"ignore_window,omitzero"`
+	Frames       []string `json:"frames,omitzero"`
 }
+
+// A StepFinding is what a step of HTTP/2 found.
+type StepFinding struct {
+	Unsent   int `json:"unsent,omitzero"`   // bytes of the body that did not leave
+	Released int `json:"released,omitzero"` // streams that a release ended
+	Packets  int `json:"packets,omitzero"`  // that their ends take, at least
+	Bytes    int `json:"bytes,omitzero"`    // of these ends
+}
+
+// maxFrames is how many frames of a step are described.
+const maxFrames = 20
 
 func describe(step engine.Step) (kind string, detail StepDetail) {
 	millis := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
@@ -71,6 +87,24 @@ func describe(step engine.Step) (kind string, detail StepDetail) {
 		return "wait", StepDetail{Name: step.Name, Millis: millis(step.Timeout)}
 	case engine.Barrier:
 		return "barrier", StepDetail{Name: step.Name, Millis: millis(step.Timeout)}
+	case engine.Submit:
+		return "request", StepDetail{Hold: step.Hold, IgnoreWindow: step.IgnoreWindow}
+	case engine.Release:
+		settle := step.Settle
+		if settle == 0 {
+			settle = engine.DefaultSettle
+		}
+		return "release", StepDetail{Millis: max(millis(settle), 0)}
+	case engine.Frames:
+		var detail StepDetail
+		for i, f := range step.Frames {
+			if i == maxFrames {
+				detail.Frames = append(detail.Frames, fmt.Sprintf("%d more", len(step.Frames)-i))
+				break
+			}
+			detail.Frames = append(detail.Frames, fmt.Sprintf("%s on stream %d", engine.FrameTypeName(f.Type), f.Stream))
+		}
+		return "frames", detail
 	}
 	return "close", StepDetail{}
 }
@@ -124,13 +158,13 @@ func (r *Recording) begin(tx *sql.Tx) (err error) {
 	}
 	r.connections = nil
 	for i, c := range p.Connections {
-		id, err := insert(tx, "INSERT INTO connection (sequence_id, position, name, actor, scheme, host, port) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			r.id, i, c.ID, p.Actor, p.Scheme, p.Host, p.Port)
+		id, err := insert(tx, "INSERT INTO connection (sequence_id, position, name, actor, scheme, host, port, protocol) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			r.id, i, c.ID, p.Actor, p.Scheme, p.Host, p.Port, protocolOf(c))
 		if err != nil {
 			return err
 		}
 		r.connections = append(r.connections, id)
-		start := 0
+		start, streams := 0, c.Streams()
 		for j, step := range c.Steps {
 			kind, detail := describe(step)
 			text, err := json.Marshal(detail)
@@ -140,8 +174,8 @@ func (r *Recording) begin(tx *sql.Tx) (err error) {
 			if _, err := tx.Exec("INSERT INTO step (connection_id, position, kind, detail) VALUES (?, ?, ?, ?)", id, j, kind, string(text)); err != nil {
 				return err
 			}
-			if send, ok := step.(engine.Send); ok {
-				blob, err := putBlob(tx, send.Data)
+			if data, sends := sentBy(step); sends {
+				blob, err := putBlob(tx, data)
 				if err != nil {
 					return err
 				}
@@ -151,14 +185,38 @@ func (r *Recording) begin(tx *sql.Tx) (err error) {
 						return err
 					}
 				}
-				if _, err := tx.Exec("INSERT INTO send (connection_id, step, at, start, blob_id, template_id) VALUES (?, ?, ?, ?, ?, ?)", id, j, now, start, blob, template); err != nil {
+				if _, err := tx.Exec("INSERT INTO send (connection_id, step, at, start, blob_id, template_id, stream) VALUES (?, ?, ?, ?, ?, ?, nullif(?, 0))", id, j, now, start, blob, template, streams[j]); err != nil {
 					return err
 				}
-				start += len(send.Data)
+				start += len(data)
 			}
 		}
 	}
 	return nil
+}
+
+func protocolOf(c engine.Connection) string {
+	if c.Protocol == "" {
+		return engine.ProtocolHTTP1
+	}
+	return c.Protocol
+}
+
+// sentBy returns what is kept of a step that sends: its bytes, or the listing of its
+// request.
+func sentBy(step engine.Step) (data []byte, sends bool) {
+	switch step := step.(type) {
+	case engine.Send:
+		return step.Data, true
+	case engine.Submit:
+		return engine.List(step.Fields, step.Trailers, step.Body), true
+	case engine.Frames:
+		for _, f := range step.Frames {
+			data = f.Append(data)
+		}
+		return data, true
+	}
+	return nil, false
 }
 
 // Opened implements [engine.Observer].
@@ -184,6 +242,14 @@ func (r *Recording) Received(connection int, data []byte, at time.Time) {
 		_, err := tx.Exec("INSERT INTO journal (connection_id, outgoing, start, size, data, started_at, ended_at) VALUES (?, 0, ?, ?, ?, ?, ?)",
 			r.connections[connection], start, len(data), data, r.clock.at(at), r.clock.at(at))
 		return err
+	})
+}
+
+// ReceivedPart implements [engine.StreamObserver].
+func (r *Recording) ReceivedPart(connection int, part engine.StreamPart) {
+	p := newPart(part)
+	r.observe(func(tx *sql.Tx) error {
+		return p.insert(tx, r.connections[connection], false, int64(len(p.data)), r.clock)
 	})
 }
 
@@ -351,10 +417,12 @@ func (r *Recording) Finish(result *engine.Result, runErr error) error {
 // abandon records a sequence that sent nothing.
 func (r *Recording) abandon(tx *sql.Tx, runErr error) error {
 	var dial *engine.DialError
+	var limit *engine.StreamLimitError
 	errors.As(runErr, &dial)
+	errors.As(runErr, &limit)
 	for i, c := range r.plan.Connections {
 		outcome, reason := engine.OutcomeSkipped, ""
-		if dial != nil && dial.Connection == c.ID {
+		if dial != nil && dial.Connection == c.ID || limit != nil && limit.Connection == c.ID {
 			outcome, reason = engine.OutcomeFailed, runErr.Error()
 		}
 		id := r.connections[i]
@@ -394,6 +462,9 @@ func (s *Store) Refuse(plan Plan, reason string) (int64, error) {
 
 // saveUnsent records the requests of a connection that sent nothing.
 func (r *Recording) saveUnsent(tx *sql.Tx, connection any, plan engine.Connection, reason string) error {
+	if plan.Protocol == engine.ProtocolHTTP2 {
+		return r.saveUnsentStreams(tx, connection, plan, reason)
+	}
 	var data []byte
 	for _, step := range plan.Steps {
 		if send, ok := step.(engine.Send); ok {
@@ -411,16 +482,20 @@ func (r *Recording) saveUnsent(tx *sql.Tx, connection any, plan engine.Connectio
 		if err != nil {
 			return err
 		}
-		blob, err := putBlob(tx, req.Raw)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec("INSERT INTO request (exchange_id, connection_id, size, blob_id, complete) VALUES (?, ?, ?, ?, ?)",
-			exchange, connection, len(req.Raw), blob, req.Complete); err != nil {
+		if err := saveUnsentRequest(tx, exchange, connection, req.Raw, req.Complete); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func saveUnsentRequest(tx *sql.Tx, exchange int64, connection any, data []byte, complete bool) error {
+	blob, err := putBlob(tx, data)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO request (exchange_id, connection_id, size, blob_id, complete) VALUES (?, ?, ?, ?, ?)", exchange, connection, len(data), blob, complete)
+	return err
 }
 
 // A write is an [engine.Write] in the column send.writes. Its offset is in the
@@ -444,7 +519,12 @@ func (r *Recording) saveConnection(tx *sql.Tx, id int64, c *engine.ConnectionRes
 			r.clock.at(step.Start), r.clock.at(step.End), step.Outcome, step.Responses, text(step.Err), id, i); err != nil {
 			return err
 		}
-		if _, ok := r.plan.Connections[r.position(id)].Steps[i].(engine.Send); !ok {
+		planned := r.plan.Connections[r.position(id)].Steps[i]
+		if err := saveFinding(tx, id, i, planned, &step); err != nil {
+			return err
+		}
+		data, sends := sentBy(planned)
+		if !sends {
 			continue
 		}
 		start, writes := sent, []write{}
@@ -452,7 +532,11 @@ func (r *Recording) saveConnection(tx *sql.Tx, id int64, c *engine.ConnectionRes
 			sent += w.Len
 			writes = append(writes, write{w.Offset, w.Len, r.clock.at(w.Start).(int64), r.clock.at(w.End).(int64)})
 		}
-		if err := saveWrites(tx, id, i, start, sent-start, writes); err != nil {
+		written := sent - start
+		if _, ok := planned.(engine.Submit); ok && len(writes) > 0 {
+			written = len(data) - step.Unsent
+		}
+		if err := saveWrites(tx, id, i, start, written, writes); err != nil {
 			return err
 		}
 	}
@@ -463,7 +547,32 @@ func (r *Recording) saveConnection(tx *sql.Tx, id int64, c *engine.ConnectionRes
 			ending = string(step.Outcome)
 		}
 	}
-	return r.saveReading(tx, id, c.Reading, string(c.Outcome), ending, text(c.Err), r.clock.at(c.EndedAt))
+	reason := text(c.Err)
+	if reason == "" && c.GoAway != nil {
+		reason = c.GoAway.Error()
+	}
+	return r.saveReading(tx, id, c.Reading, string(c.Outcome), ending, reason, r.clock.at(c.EndedAt))
+}
+
+func saveFinding(tx *sql.Tx, connection int64, position int, planned engine.Step, step *engine.StepResult) error {
+	found := StepFinding{Released: step.Released, Packets: step.Packets}
+	switch planned.(type) {
+	case engine.Submit:
+		found.Unsent = step.Unsent
+	case engine.Release:
+		for _, w := range step.Writes {
+			found.Bytes += w.Len
+		}
+	}
+	if found == (StepFinding{}) {
+		return nil
+	}
+	list, err := json.Marshal(found)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE step SET result = ? WHERE connection_id = ? AND position = ?", string(list), connection, position)
+	return err
 }
 
 func (r *Recording) position(id int64) int { return slices.Index(r.connections, id) }
@@ -542,6 +651,8 @@ type tail struct{ request, response int64 }
 func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Exchange, ending string, cut tail) (int64, error) {
 	if e.Response != nil && e.Response.Complete {
 		ending = string(engine.OutcomeComplete)
+	} else if e.Reset != "" {
+		ending = string(engine.OutcomeReset)
 	} else if ending == string(engine.OutcomeComplete) {
 		ending = OutcomeUnread
 	}
@@ -549,7 +660,18 @@ func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Excha
 	if err != nil {
 		return 0, err
 	}
-	if q := e.Request; q != nil {
+	if q := e.Request; q != nil && q.Framing == engine.FramingStream {
+		listing := q.Listing()
+		size := int64(len(listing)) + cut.request
+		blob, err := putCut(tx, listing, size)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec("INSERT INTO request (exchange_id, connection_id, listing_id, size, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			id, connection, blob, size, r.clock.at(q.Start), r.clock.at(q.End), q.Complete); err != nil {
+			return 0, err
+		}
+	} else if q != nil {
 		if _, err := tx.Exec(`INSERT INTO request (exchange_id, connection_id, start, size, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (exchange_id) DO UPDATE SET start = excluded.start, size = excluded.size, started_at = excluded.started_at,
 			ended_at = excluded.ended_at, complete = excluded.complete`,
@@ -573,11 +695,20 @@ func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Excha
 			}
 		}
 		if _, err := tx.Exec("INSERT INTO response (exchange_id, connection_id, interim, start, head, blob_id, method, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			id, connection, p != e.Response, p.Offset, p.Raw[:p.Body.Offset], body, methodOf(e.Request), r.clock.at(p.Start), r.clock.at(p.End), p.Complete); err != nil {
+			id, connection, p != e.Response, p.Offset, headOf(p), body, methodOf(e.Request), r.clock.at(p.Start), r.clock.at(p.End), p.Complete); err != nil {
 			return 0, err
 		}
 	}
 	return id, nil
+}
+
+// headOf returns the bytes of a response before its body, or the listing of them.
+func headOf(p *engine.Response) []byte {
+	if p.Framing == engine.FramingStream {
+		fields, trailers := p.Fields()
+		return engine.List(fields, trailers, nil)
+	}
+	return p.Raw[:p.Body.Offset]
 }
 
 func methodOf(req *engine.Request) string {
@@ -593,7 +724,7 @@ func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engi
 	var requestSize, responseSize int64
 	var wait any
 	if q := e.Request; q != nil {
-		requestSize = int64(len(q.Raw)) + cut.request
+		requestSize = int64(sizeOf(q)) + cut.request
 		if !q.Start.IsZero() {
 			at = r.clock.at(q.Start)
 		}
@@ -623,10 +754,22 @@ func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engi
 	if r.plan.Base != 0 {
 		base = r.plan.Base
 	}
+	protocol := engine.ProtocolHTTP1
+	if e.Request != nil && e.Request.Framing == engine.FramingStream || e.Stream != 0 {
+		protocol = engine.ProtocolHTTP2
+	}
 	return insert(tx, `INSERT INTO exchange (sequence_id, connection_id, base_id, actor, at, scheme, host, port, assumed, unsent, outcome,
-		request_size, response_size, wait, method, path, status, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		request_size, response_size, wait, method, path, status, type, protocol, stream, reset) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sequence, connection, base, r.plan.Actor, at, r.plan.Scheme, r.plan.Host, r.plan.Port, e.Assumed, unsent, outcome,
-		requestSize, responseSize, wait, d.method, d.path, d.status, d.contentType)
+		requestSize, responseSize, wait, d.method, d.path, d.status, d.contentType, protocol, e.Stream, e.Reset)
+}
+
+// sizeOf is that of a request, or of its listing.
+func sizeOf(q *engine.Request) int {
+	if q.Framing == engine.FramingStream {
+		return len(q.Listing())
+	}
+	return len(q.Raw)
 }
 
 // derived is the columns that a better parser may change.

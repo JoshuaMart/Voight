@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/jsonpath"
 	"github.com/JoshuaMart/voight/internal/store"
 )
@@ -471,10 +470,10 @@ func (v *reader) browserForm(stored *store.Request, response bool, from, length 
 		f.Problem = fmt.Sprintf("only the first %d of %d bytes were kept", kept, stored.Size)
 	}
 	if response {
-		parsed, _ := engine.ParseResponse(stored.Bytes, "")
+		parsed := parseResponse(stored.Bytes, stored.Listing, "")
 		f.BodyUnchanged = !parsed.Complete && len(parsed.Body.Bytes) == 0
 	} else {
-		parsed, _ := engine.ParseRequest(stored.Bytes)
+		parsed := parseRequest(stored.Bytes, stored.Listing)
 		f.BodyUnchanged = !parsed.Complete && len(parsed.Body.Bytes) == 0
 	}
 	return f
@@ -579,8 +578,8 @@ type Raw struct {
 	Data []byte
 	// Cut is true when the end was not kept.
 	Cut bool
-	// Note says why the bytes are not the exact ones, which only happens to an
-	// agent.
+	// Note says why the bytes are not the exact ones: secrets are masked for an
+	// agent, and HTTP/2 has no text form.
 	Note string
 }
 
@@ -600,9 +599,15 @@ func (s *Service) Raw(ctx context.Context, actor, id, side string, number int) (
 	}
 	defer release()
 	defer show(v, &raw, &err)
-	if _, err := v.store.Exchange(ctx, exchange); err != nil {
+	known, err := v.store.Exchange(ctx, exchange)
+	if err != nil {
 		return raw, wrap(err, id)
 	}
+	defer func() {
+		if known.Streams() && len(raw.Data) > 0 {
+			raw.Note = strings.TrimSuffix(noteListing+"; "+raw.Note, "; ")
+		}
+	}()
 	absent := func(what string) (Raw, error) {
 		return Raw{}, &Error{Kind: KindNotFound, Message: fmt.Sprintf("%s has no %s in this project", id, what)}
 	}
@@ -621,11 +626,9 @@ func (s *Service) Raw(ctx context.Context, actor, id, side string, number int) (
 		if err != nil {
 			return fail(err)
 		}
-		parsed, _ := engine.ParseRequest(stored.Bytes)
-		if len(parsed.Raw) < len(stored.Bytes) {
-			parsed.Raw = stored.Bytes // whatever the parser thinks of its end
-		}
-		return one(newRequest(parsed, stored))
+		m := newRequest(parseRequest(stored.Bytes, stored.Listing), stored)
+		m.record = stored.Bytes // whatever the parser thinks of its end
+		return one(m)
 	case sideMessages:
 		found := false
 		err := v.store.Messages(ctx, exchange, number, func(m store.Message) bool {
@@ -683,9 +686,7 @@ func (s *Service) Raw(ctx context.Context, actor, id, side string, number int) (
 			return absent("response")
 		}
 		m := newResponse(stored)
-		if len(m.Raw) < len(stored.Head)+len(stored.Body) {
-			m.Raw = stored.Raw()
-		}
+		m.record = stored.Raw()
 		return one(m)
 	}
 	return Raw{}, errSide

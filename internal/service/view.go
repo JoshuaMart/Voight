@@ -62,6 +62,11 @@ type Exchange struct {
 	Open    bool   `json:"open,omitzero"`
 	// Assumed is true when nothing proves that the response answers the request.
 	Assumed bool `json:"assumed,omitzero"`
+	// Protocol is "h2" for HTTP/2, and absent for HTTP/1.1. Stream is then the number
+	// of the stream, and Reset why a side ended it before its end.
+	Protocol string `json:"protocol,omitzero" mask:"-"`
+	Stream   uint32 `json:"stream,omitzero"`
+	Reset    string `json:"reset,omitzero" mask:"-"`
 	// NotSent is why nothing left.
 	NotSent      string `json:"not_sent,omitzero"`
 	RequestSize  int64  `json:"request_size"`
@@ -78,7 +83,10 @@ func newExchange(e store.Exchange) Exchange {
 		ID: exchangeID(e.ID), Actor: e.Actor, At: e.At, Scheme: e.Scheme, Host: e.Host, Port: e.Port,
 		Method: e.Method, Path: e.Path, Status: e.Status, Type: e.Type, Outcome: e.Outcome, Assumed: e.Assumed, NotSent: e.Unsent,
 		RequestSize: e.RequestSize, ResponseSize: e.ResponseSize, Tags: e.Tags,
-		Open: e.Outcome == "" && e.Unsent == "", Rules: e.Rules,
+		Open: e.Outcome == "" && e.Unsent == "", Rules: e.Rules, Stream: e.Stream, Reset: e.Reset,
+	}
+	if e.Streams() {
+		v.Protocol = e.Protocol
 	}
 	if e.Sequence != 0 {
 		v.Sequence = sequenceID(e.Sequence)
@@ -112,13 +120,35 @@ func newNotices(all []engine.Notice) []Notice {
 // maxDecoded bounds a decompressed body.
 const maxDecoded = 32 << 20
 
-// A message is a recorded request or response, parsed.
+// A message is a recorded request or response, parsed. One of HTTP/2 is recorded as
+// a listing, and its offsets are in it.
 type message struct {
 	engine.Message
-	kept  int64 // bytes recorded
-	size  int64 // bytes on the wire, more than kept when the end was cut
-	start time.Time
-	end   time.Time
+	record []byte // as recorded
+	kept   int64  // bytes recorded
+	size   int64  // bytes on the wire, more than kept when the end was cut
+	start  time.Time
+	end    time.Time
+}
+
+// listed tells whether the message is of HTTP/2.
+func (m *message) listed() bool { return m.Framing == engine.FramingStream }
+
+// parseRequest reads a request in the form of its protocol.
+func parseRequest(data []byte, listed bool) *engine.Request {
+	if listed {
+		return engine.ParseListedRequest(data, true)
+	}
+	r, _ := engine.ParseRequest(data)
+	return r
+}
+
+func parseResponse(data []byte, listed bool, method string) *engine.Response {
+	if listed {
+		return engine.ParseListedResponse(data, method, true)
+	}
+	r, _ := engine.ParseResponse(data, method)
+	return r
 }
 
 // content returns the body as a reader sees it: without chunks nor compression.
@@ -140,7 +170,7 @@ func (m *message) content() (body []byte, encoding, problem string) {
 	return body, encoding, strings.Join(problems, "; ")
 }
 
-func (m *message) head() []byte { return m.Raw[:len(m.Raw)-len(m.Body.Bytes)] }
+func (m *message) head() []byte { return m.record[:len(m.record)-len(m.Body.Bytes)] }
 
 // request reads the request that resp answers, if any, and judges it on what was
 // sent after it.
@@ -149,7 +179,10 @@ func (p *project) request(ctx context.Context, exchange int64, resp *message) (*
 	if err != nil {
 		return nil, err
 	}
-	parsed, _ := engine.ParseRequest(stored.Bytes)
+	parsed := parseRequest(stored.Bytes, stored.Listing)
+	if stored.Listing {
+		return newRequest(parsed, stored), nil // the stream says where it ends
+	}
 	if resp == nil || resp.Framing != engine.FramingTunnel {
 		next, size, err := p.store.Next(ctx, exchange)
 		if err != nil {
@@ -161,7 +194,10 @@ func (p *project) request(ctx context.Context, exchange int64, resp *message) (*
 }
 
 func newRequest(parsed *engine.Request, stored *store.Request) *message {
-	m := &message{Message: parsed.Message, kept: int64(len(stored.Bytes)), size: stored.Size, start: stored.Start, end: stored.End}
+	m := &message{Message: parsed.Message, record: stored.Bytes, kept: int64(len(stored.Bytes)), size: stored.Size, start: stored.Start, end: stored.End}
+	if !stored.Listing {
+		m.record = parsed.Raw
+	}
 	m.finish(stored.Complete)
 	return m
 }
@@ -169,7 +205,7 @@ func newRequest(parsed *engine.Request, stored *store.Request) *message {
 // finish corrects what the parser concluded from bytes that were not all kept.
 func (m *message) finish(complete bool) {
 	m.Complete = complete
-	if m.size > m.kept {
+	if m.size > m.kept || !complete && m.listed() {
 		m.Notices = slices.DeleteFunc(m.Notices, func(n engine.Notice) bool {
 			return n.Kind == engine.NoticeIncomplete || n.Kind == engine.NoticeLengthMismatch
 		})
@@ -177,8 +213,11 @@ func (m *message) finish(complete bool) {
 }
 
 func newResponse(r *store.Response) *message {
-	parsed, _ := engine.ParseResponse(r.Raw(), r.Method)
-	m := &message{Message: parsed.Message, start: r.Start, end: r.End}
+	parsed := parseResponse(r.Raw(), r.Listing, r.Method)
+	m := &message{Message: parsed.Message, record: parsed.Raw, start: r.Start, end: r.End}
+	if r.Listing {
+		m.record = r.Raw()
+	}
 	m.kept, m.size = int64(len(r.Head)+len(r.Body)), int64(len(r.Head))+r.BodySize
 	m.finish(r.Complete)
 	return m
@@ -314,13 +353,14 @@ type Sequence struct {
 
 // A Connection is a connection with what became of its steps.
 type Connection struct {
-	ID      string     `json:"id"`
-	Remote  string     `json:"remote,omitzero"`
-	TLS     *store.TLS `json:"tls,omitzero"`
-	Outcome string     `json:"outcome,omitzero" mask:"-"`
-	Error   string     `json:"error,omitzero"`
-	OpenMS  float64    `json:"open_ms,omitzero"` // to open it, TLS included
-	Steps   []Step     `json:"steps"`
+	ID       string     `json:"id"`
+	Protocol string     `json:"protocol,omitzero" mask:"-"` // "h2", or absent for HTTP/1.1
+	Remote   string     `json:"remote,omitzero"`
+	TLS      *store.TLS `json:"tls,omitzero"`
+	Outcome  string     `json:"outcome,omitzero" mask:"-"`
+	Error    string     `json:"error,omitzero"`
+	OpenMS   float64    `json:"open_ms,omitzero"` // to open it, TLS included
+	Steps    []Step     `json:"steps"`
 	// Exchanges are the identifiers of those of the connection.
 	Exchanges []string `json:"exchanges,omitempty" mask:"-"`
 	// Unparsed is how many bytes were sent in which no request was read, such as
@@ -343,9 +383,13 @@ type Step struct {
 	StartMS *float64 `json:"start_ms,omitzero"`
 	EndMS   *float64 `json:"end_ms,omitzero"`
 	Got     int      `json:"got,omitzero"`     // responses read
-	Size    int64    `json:"size,omitzero"`    // bytes to send
+	Size    int64    `json:"size,omitzero"`    // bytes to send, of the listing for a request in HTTP/2
 	Written *int64   `json:"written,omitzero"` // bytes sent, absent when unknown
 	Writes  int      `json:"writes,omitzero"`
+	// Those of HTTP/2: the stream opened, and what the step found. More than one
+	// packet for the ends that a release sends is no single-packet attack.
+	Stream uint32 `json:"stream,omitzero"`
+	store.StepFinding
 }
 
 const (
@@ -408,16 +452,19 @@ func (p *reader) sequence(ctx context.Context, id int64) (*Sequence, error) {
 
 func newConnection(c store.Connection, s *store.Sequence) Connection {
 	v := Connection{ID: c.Name, Remote: c.Remote, TLS: c.TLS, Outcome: c.Outcome, Error: c.Error, Steps: []Step{}, Unparsed: c.Unparsed}
+	if c.Protocol == engine.ProtocolHTTP2 {
+		v.Protocol = c.Protocol
+	}
 	if !c.Ready.IsZero() {
 		v.OpenMS = toMillis(c.Ready.Sub(c.Dialed))
 	}
 	for _, t := range c.Steps {
-		step := Step{Kind: t.Kind, StepDetail: t.Detail, Outcome: t.Outcome, Error: t.Error, Got: t.Responses, Size: t.Size, Writes: t.Writes}
+		step := Step{Kind: t.Kind, StepDetail: t.Detail, Outcome: t.Outcome, Error: t.Error, Got: t.Responses, Size: t.Size, Writes: t.Writes, Stream: t.Stream, StepFinding: t.Found}
 		if !t.Start.IsZero() {
 			start, end := toMillis(t.Start.Sub(s.At)), toMillis(t.End.Sub(s.At))
 			step.StartMS, step.EndMS = &start, &end
 		}
-		if t.Kind == "send" && t.Written >= 0 {
+		if t.Size > 0 && t.Written >= 0 {
 			step.Written = &t.Written
 		}
 		v.Steps = append(v.Steps, step)
@@ -543,7 +590,7 @@ const minReflected = 4
 //
 // For an agent, a secret is its label, in the request as in the page.
 func (v *reader) sentValues(m *message) []string {
-	req, _ := engine.ParseRequest(v.head(m))
+	req := parseRequest(v.head(m), m.listed())
 
 	var values []string
 	add := func(value string) {
@@ -558,11 +605,15 @@ func (v *reader) sentValues(m *message) []string {
 			add(unescape(value))
 		}
 	}
-	line, _, _ := bytes.Cut(req.Raw, []byte("\n"))
-	if parts := strings.Fields(string(line)); len(parts) > 1 {
-		if _, query, found := strings.Cut(parts[1], "?"); found {
-			form(query)
+	path := req.Target.String()
+	if line, _, _ := bytes.Cut(req.Raw, []byte("\n")); !m.listed() {
+		path = ""
+		if parts := strings.Fields(string(line)); len(parts) > 1 {
+			path = parts[1]
 		}
+	}
+	if _, query, found := strings.Cut(path, "?"); found {
+		form(query)
 	}
 	for _, h := range req.Lookup("Cookie") {
 		for cookie := range strings.SplitSeq(h.Value.String(), ";") {

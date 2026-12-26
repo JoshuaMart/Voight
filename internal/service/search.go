@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/scope"
 	"github.com/JoshuaMart/voight/internal/store"
 )
@@ -29,6 +28,8 @@ type SearchRequest struct {
 	Max    *int64   `json:"max_size,omitzero"`
 	Actor  string   `json:"actor,omitzero"`
 	Tag    string   `json:"tag,omitzero"`
+	// Protocol is "h2" or "http/1.1", the one spoken with the target.
+	Protocol string `json:"protocol,omitzero"`
 	// NotSent keeps the sends that did not leave when true, the others when false.
 	NotSent  *bool  `json:"not_sent,omitzero"`
 	Sequence string `json:"sequence,omitzero"`
@@ -65,7 +66,7 @@ type SearchResult struct {
 }
 
 func (r *SearchRequest) filter() (store.Filter, error) {
-	f := store.Filter{Path: r.Path, Method: r.Method, Type: r.Type, Actor: r.Actor, Tag: r.Tag, Unsent: r.NotSent}
+	f := store.Filter{Path: r.Path, Method: r.Method, Type: r.Type, Actor: r.Actor, Tag: r.Tag, Protocol: r.Protocol, Unsent: r.NotSent}
 	if r.Host != "" {
 		hosts, err := scope.New([]string{r.Host}, nil)
 		if err != nil {
@@ -104,6 +105,8 @@ func (r *SearchRequest) filter() (store.Filter, error) {
 		f.Before = id
 	}
 	switch {
+	case !knownProtocol(r.Protocol):
+		return f, errProtocol
 	case r.In != "" && r.In != sideRequest && r.In != sideResponse:
 		return f, invalid(`"in" is "request" or "response"`)
 	case r.In != "" && r.Text == "":
@@ -280,8 +283,7 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 			return false, err
 		}
 		if err == nil {
-			parsed, _ := engine.ParseRequest(stored.Bytes)
-			req := newRequest(parsed, stored)
+			req := newRequest(parseRequest(stored.Bytes, stored.Listing), stored)
 			content, _, problem := req.content()
 			if t.contains(req.head(), !req.Complete && len(req.Body.Bytes) == 0) || t.contains(content, problem != "" || !req.Complete) {
 				return true, nil
@@ -332,7 +334,7 @@ func (t *textSearch) body(r *store.Response) bool {
 	if r.Blob == 0 {
 		return false
 	}
-	head, _ := engine.ParseResponse(r.Head, r.Method)
+	head := parseResponse(r.Head, r.Listing, r.Method)
 	key := bodyKey{blob: r.Blob, framing: string(head.Framing), complete: r.Complete}
 	for _, h := range head.Lookup("Content-Encoding") {
 		key.encoding += h.Value.String() + ","

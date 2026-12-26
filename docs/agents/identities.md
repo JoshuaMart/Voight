@@ -58,6 +58,7 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 | --- | --- |
 | Anyone but the owner reads through the mask | A new kind of actor is masked until someone decides otherwise |
 | Mask a content before anything is cut or split from it | Half a secret matches nothing. This goes for an excerpt, a range, the fields of a query |
+| In HTTP/2, learn from the fields and not from the listing (`secrets.head`) | A `cookie` may come in several fields, and a value may hold the line of another header |
 | Each operation defers `show`, right after `useFor` | It masks every other string of the answer or of the error, so a new field is safe by default |
 | `mask:"-"` marks a field that has words of Voight only | A cookie named after a status would otherwise hide the status |
 | The host is not masked | The agent cannot work without it |

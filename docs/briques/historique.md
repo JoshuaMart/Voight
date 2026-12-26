@@ -8,7 +8,7 @@ Pour les agents : [Store](../agents/store.md).
 
 | Élément | Détail |
 | --- | --- |
-| Octets | Ce qui est parti et ce qui est revenu, exactement comme sur le réseau |
+| Octets | Ce qui est parti et ce qui est revenu, exactement comme sur le réseau. En HTTP/2, les champs et le corps |
 | Messages WebSocket | Chacun avec son sens et son heure |
 | Vue lisible | Méthode, URL, en-têtes, corps décompressé. Recalculable à tout moment |
 | Auteur | Toi, un agent nommé, ou le proxy |
@@ -22,13 +22,15 @@ Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent
 
 Un envoi est enregistré avant de partir. Si Voight est coupé en pleine séquence, l'historique garde ce qui est parti, ce qui est revenu, et signale ce qui est peut-être parti.
 
+Un échange HTTP/2 est marqué comme tel. Cette version n'a pas de forme texte : Voight montre ses champs, un par ligne, sous une première ligne `HTTP/2`.
+
 Si le navigateur part avant la fin d'une réponse, l'échange est marqué « given up by the browser », même quand le serveur répond ensuite : cette réponse n'a servi à personne.
 
 Si le disque est plein, rien de nouveau ne part, sauf le trafic du [navigateur](proxy.md#garde-fous). Les résultats d'une séquence déjà partie restent en mémoire, l'historique le dit, et ils sont écrits dès qu'il y a de la place. Tu ne peux pas changer de projet avant. Si tu arrêtes Voight sans faire de place, il dit ce qui est perdu.
 
 ## Rechercher
 
-Par hôte, chemin, méthode, statut, type, taille, auteur, identité, étiquette, ou texte présent dans la requête, la réponse, un message WebSocket, ou ce que la cible a envoyé en trop. L'agent et l'UI utilisent la même recherche. Le texte est cherché dans les corps décompressés, sans tenir compte des majuscules, sauf si tu le demandes.
+Par hôte, chemin, méthode, statut, version HTTP, type, taille, auteur, identité, étiquette, ou texte présent dans la requête, la réponse, un message WebSocket, ou ce que la cible a envoyé en trop. L'agent et l'UI utilisent la même recherche. Le texte est cherché dans les corps décompressés, sans tenir compte des majuscules, sauf si tu le demandes.
 
 ## Projets
 

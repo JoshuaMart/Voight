@@ -35,26 +35,46 @@ func givenIn(recorded []byte, edits []edit.Edit) given {
 // fill puts the values of secrets in place of their names, such as
 // {{e412.cookie}}, in the sends of a sequence about to run. templates are the
 // bytes that were given. Anything else between braces goes as it is.
-func (p *reader) fill(ctx context.Context, sequence *engine.Sequence, from given) (templates map[[2]int][]byte, err error) {
+func (p *reader) fill(ctx context.Context, sequence *engine.Sequence, how plan) (templates map[[2]int][]byte, err error) {
 	connections := slices.Clone(sequence.Connections)
 	for i, c := range connections {
 		steps := slices.Clone(c.Steps)
 		for j, step := range steps {
+			keep := func(template []byte) {
+				if templates == nil {
+					templates = map[[2]int][]byte{}
+				}
+				templates[[2]int{i, j}] = template
+			}
+			switch step := step.(type) {
+			case engine.Submit:
+				filled, changed, err := p.fillRequest(ctx, sequence.Target.Host, step, how)
+				if err != nil {
+					return nil, err
+				}
+				if changed {
+					keep(engine.List(step.Fields, step.Trailers, step.Body))
+					steps[j] = filled
+				}
+				continue
+			case engine.Frames:
+				if steps[j], err = p.fillFrames(ctx, sequence.Target.Host, step, how); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			send, ok := step.(engine.Send)
 			if !ok {
 				continue
 			}
-			data, moved, err := p.fillText(ctx, sequence.Target.Host, send.Data, from)
+			data, moved, err := p.fillText(ctx, sequence.Target.Host, send.Data, how.given)
 			if err != nil {
 				return nil, err
 			}
 			if moved == nil {
 				continue
 			}
-			if templates == nil {
-				templates = map[[2]int][]byte{}
-			}
-			templates[[2]int{i, j}] = send.Data
+			keep(send.Data)
 			split := slices.Clone(send.Split)
 			for k, at := range split {
 				if split[k], err = moved.offset(at); err != nil {
@@ -157,8 +177,7 @@ func (p *reader) secret(ctx context.Context, host, owner, kind, name string) ([]
 			return nil, err
 		}
 		if err == nil {
-			parsed, _ := engine.ParseRequest(stored.Bytes)
-			for _, h := range parsed.Lookup(kind) {
+			for _, h := range parseRequest(stored.Bytes, stored.Listing).Lookup(kind) {
 				headers = append(headers, h.Value.String())
 			}
 		}

@@ -59,7 +59,12 @@ func (f *Field) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 
 // ParseField reads a header written "Name: value".
 func ParseField(line string) (Field, error) {
+	start := ""
+	if strings.HasPrefix(line, ":") { // a pseudo-header of HTTP/2
+		start, line = ":", line[1:]
+	}
 	name, value, found := strings.Cut(line, ":")
+	line, name = start+line, start+name
 	if !found {
 		return Field{}, fmt.Errorf("%q is not a header such as \"Name: value\"; send raw bytes for a malformed one", line)
 	}
