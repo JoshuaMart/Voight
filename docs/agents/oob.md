@@ -38,7 +38,7 @@ Each open project reads its hooks in the background (`gather`): every 5 seconds 
 | One last reading comes after the end of a hook | |
 | 1000 interactions and 10 MB for each hook, then they are counted only | Anybody can call one |
 
-One owner secret for each server and project, made here. It is sent even when the server does not ask for it. A hash of the address tells the servers apart: hooks of another server than the one set are kept, not read, and the answer counts them.
+One owner secret for each server and project, made here. It is sent even when the server does not ask for it. A hash of the address tells the servers apart: hooks of another server than the one set are kept, not read, and the answer counts them. They are read again within seconds once it is back.
 
 The `metadata` of a hook has a hash that is the same for a project, and no name: the server may be shared.
 

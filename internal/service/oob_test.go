@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,6 +284,35 @@ func TestCallbacksAfterARestart(t *testing.T) {
 	}
 	if got := mustOOB(t, s, OOBRequest{}); len(got.Interactions) != 3 || got.Hooks[0].Lost != 0 {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// The owner may set another server for a while: the hooks of the first one are read
+// again as soon as it is back, without anybody asking.
+func TestAnotherHookdForAWhile(t *testing.T) {
+	first, second := hookdtest.NewFake(t, true), hookdtest.NewFake(t, true)
+	var set atomic.Pointer[hookd.Config]
+	set.Store(&first.Config)
+	s, err := New(Options{Dir: t.TempDir(), Hookd: func() (hookd.Config, error) { return *set.Load(), nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open("test", MayCreate); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Stop() })
+	name, _, _ := strings.Cut(mustOOB(t, s, OOBRequest{Create: 1}).Hooks[0].Host, ".")
+	set.Store(&second.Config)
+	if got := mustOOB(t, s, OOBRequest{}); got.Elsewhere != 1 {
+		t.Errorf("got %+v", got)
+	}
+	time.Sleep(readSoon + time.Second) // a reading in the background finds nothing to read
+	first.Fire(name, "dns", "192.0.2.7", map[string]string{"qname": "x", "qtype": "A"})
+	set.Store(&first.Config)
+	for start := time.Now(); first.Kept(name) > 0; time.Sleep(50 * time.Millisecond) {
+		if time.Since(start) > 4*readSoon {
+			t.Fatal("nobody reads the hooks of the first server")
+		}
 	}
 }
 

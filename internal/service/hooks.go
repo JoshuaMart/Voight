@@ -213,8 +213,8 @@ func (p *project) gather() {
 }
 
 // readHooks stores what the hooks still alive received, then tells the server to erase
-// it. It returns how many hooks are left to read on the server in force, and when the
-// last one was made.
+// it. It returns how many hooks are left to read, and when the last one was made: both
+// say when to look again.
 func (p *project) readHooks(ctx context.Context) (alive int, newest time.Time, err error) {
 	g := &p.gatherer
 	select {
@@ -235,7 +235,9 @@ func (p *project) readHooks(ctx context.Context) (alive int, newest time.Time, e
 	}
 	secret := secrets[client.Server()]
 	if secret == "" {
-		return 0, newest, nil // they are all on another server
+		// They are all on another server, which the owner may set again. To look costs
+		// nothing: no server is asked.
+		return len(secrets), time.Now(), nil
 	}
 	defer func() {
 		if ctx.Err() == nil {
