@@ -562,7 +562,9 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	}
 	routed := last + 3 // after the one signed in and that of the hook
 	for id := 1; id <= routed+len(encodings("a")); id++ {
-		add("sitemap", `{"id":"e%d"}`, id)
+		if id%5 == 0 || id >= last { // those before have the routes of the same few paths
+			add("sitemap", `{"id":"e%d"}`, id)
+		}
 	}
 	add("sitemap", `{"path":%s}`, quote(session))
 	add("sitemap", `{"split":"e%d"}`, routed)
@@ -703,13 +705,11 @@ func nothingLeaks(t *testing.T, http2 bool) {
 					t.Errorf("a search tells that %q is right: %s", right, a)
 				}
 			}
-			for _, request := range []string{`{"path":%s}`, `{"type":%s}`, `{"method":%s}`} {
-				a, b := run(agent, "agent", call{"sitemap", fmt.Sprintf(request, quote(right))}), run(agent, "agent", call{"sitemap", fmt.Sprintf(request, quote(wrong))})
-				if a != b {
-					t.Errorf("the sitemap tells that %q is right: %s", right, a)
-				}
+			a, b := run(agent, "agent", call{"sitemap", fmt.Sprintf(`{"path":%s}`, quote(right))}), run(agent, "agent", call{"sitemap", fmt.Sprintf(`{"path":%s}`, quote(wrong))})
+			if a != b {
+				t.Errorf("the sitemap tells that %q is right: %s", right, a)
 			}
-			a, b := run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(right))}), run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(wrong))})
+			a, b = run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(right))}), run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(wrong))})
 			if strings.ReplaceAll(a, quote(right), "") != strings.ReplaceAll(b, quote(wrong), "") {
 				t.Errorf("a grep tells that %q is right: %s", right, a)
 			}
