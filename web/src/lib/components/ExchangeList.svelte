@@ -149,6 +149,7 @@
 				<ContextMenu.Item onSelect={() => repeat(e.id)}>Open in Repeater<ContextMenu.Shortcut>r</ContextMenu.Shortcut></ContextMenu.Item>
 				{#each accountsOf(history.identities, e.host) as name (name)}<ContextMenu.Item onSelect={() => repeat(e.id, name)}>Replay as {name}</ContextMenu.Item>{/each}
 				<ContextMenu.Item onSelect={() => repeat(e.id, 'anonymous')}>Replay as anonymous</ContextMenu.Item>
+				<ContextMenu.Item onSelect={() => goto('/settings?account=' + e.id)}>Save its account</ContextMenu.Item>
 				{#if e.base || e.callbacks || e.sequence}<ContextMenu.Separator />{/if}
 				{#if e.sequence}<ContextMenu.Item onSelect={() => goto('/sequences/' + e.sequence)}>View its sequence {e.sequence}</ContextMenu.Item>{/if}
 				{#if e.base}<ContextMenu.Item onSelect={() => show(e.base!)}>Go to the original {e.base}</ContextMenu.Item>{/if}

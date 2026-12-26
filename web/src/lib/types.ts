@@ -198,6 +198,36 @@ export interface Replay {
 export interface Identity {
 	name: string;
 	hosts: string[] | null;
+	/** Only their names: no answer has the values. */
+	cookies?: string[];
+	headers?: string[];
+	tokens?: string[];
+	from?: string[];
+	warnings?: string[];
+}
+
+/** One change that the proxy makes in what goes through it. */
+export interface Rule {
+	id?: string;
+	on: string;
+	part: string;
+	action: string;
+	name?: string;
+	find?: string;
+	regexp?: boolean;
+	with?: string;
+	if?: Partial<Record<Condition, string>>;
+}
+
+export type Condition = 'host' | 'method' | 'path' | 'status' | 'type';
+
+/** One value that a setting took. */
+export interface Change {
+	id: number;
+	name: string;
+	value: unknown;
+	actor: string;
+	at: string;
 }
 
 export interface Configuration {
@@ -205,6 +235,30 @@ export interface Configuration {
 	project: string;
 	allowed: string[] | null;
 	excluded: string[] | null;
+	rate: number;
+	never_decrypt: string[] | null;
+	rules: Rule[] | null;
+	kept_connections?: number;
+	changes?: Change[];
+	changes_left?: number;
+}
+
+export interface ProxyStatus {
+	/** Absent when it does not run. */
+	address?: string;
+	connections: number;
+	ignored: { host: string; connections: number; excluded?: boolean }[];
+	problems: { kind: string; host: string; count: number; last: string; detail?: string }[];
+	not_shown?: number;
+	recording?: { failing?: string; missed?: number };
+}
+
+export interface Certificate {
+	name: string;
+	sha256: string;
+	key_hash: string;
+	pem: string;
+	proxy?: string;
 }
 
 /** What an agent asked of Voight. */

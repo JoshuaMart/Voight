@@ -7,6 +7,7 @@
 	import Hand from '@lucide/svelte/icons/hand';
 	import Repeat from '@lucide/svelte/icons/repeat-2';
 	import Timeline from '@lucide/svelte/icons/chart-gantt';
+	import Settings from '@lucide/svelte/icons/settings-2';
 	import Search from '@lucide/svelte/icons/search';
 	import { onMount, untrack } from 'svelte';
 	import Palette from '#lib/components/Palette.svelte';
@@ -101,6 +102,8 @@
 				{const here = $derived(page.url.pathname === '/agent')}
 				<a href="/agent" class={[entry, 'text-muted-foreground', here && 'bg-muted hover:bg-muted']} aria-current={here ? 'page' : undefined}><Diamond class="size-4" />Connect an agent</a>
 			{/each}
+			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Project</h2>
+			<a href="/settings" class={[entry, page.url.pathname === '/settings' && 'bg-muted hover:bg-muted']} aria-current={page.url.pathname === '/settings' ? 'page' : undefined}><Settings class="size-4" />Settings</a>
 			{#if history.trouble === 'silent'}<p class="text-fail mt-auto px-2.5">Voight does not answer. Start it with “voight serve”.</p>{/if}
 		</aside>
 		<main class="bg-card my-2 mr-2 min-h-0 overflow-hidden rounded-[10px] border">{@render children()}</main>

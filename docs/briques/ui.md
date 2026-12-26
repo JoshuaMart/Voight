@@ -18,13 +18,11 @@ Pour les agents : [Web interface](../agents/web.md).
 | Séquences | Pour chacune, ses étapes et ses réponses sur une même frise. Celles d'une course se comparent d'un coup d'œil |
 | Sitemap | Les routes et leur couverture |
 | Agents | Ce que fait chaque agent en ce moment, et tout ce qu'il a demandé |
-| Réglages | Scope, débit, identités, règles, certificat, Hookd |
+| Réglages | Scope, débit, comptes, règles et certificat du proxy, état de Hookd, derniers changements |
 
 ## L'historique
 
-Une ligne par échange, avec son auteur. Un rejeu dit ce qu'il a changé, par exemple `path → 1040`. Une séquence est repliée en une ligne.
-
-Un clic ouvre l'échange sous la liste. « Pretty » indente le JSON sans toucher aux valeurs, « Raw » montre les octets reçus.
+Un rejeu dit ce qu'il a changé, par exemple `path → 1040`. Une séquence est repliée en une ligne. Un clic ouvre l'échange : « Pretty » indente le JSON sans toucher aux valeurs, « Raw » montre les octets reçus.
 
 | Touche | Effet |
 | --- | --- |
@@ -42,13 +40,21 @@ Les onglets restent quand tu recharges la page, pas quand tu la fermes.
 
 ## Les requêtes retenues {#les-requetes-retenues}
 
-« Hold requests », dans « Held », arrête les requêtes du navigateur avant leur départ, selon leur méthode, leur hôte ou leur chemin. Tu envoies chacune modifiée ou telle quelle. Passé le délai, ou si tu fermes ou recharges la page, elle part telle quelle.
+« Hold requests » arrête les requêtes du navigateur selon leur méthode, leur hôte ou leur chemin. Tu envoies chacune modifiée ou telle quelle. Passé le délai, ou si tu fermes ou recharges la page, elle part telle quelle.
 
 Pour changer une réponse, ajoute une [règle](proxy.md#modifier-le-trafic).
 
 ## Le suivi d'un agent
 
-La barre de gauche a une entrée par agent. Sa page montre l'appel en cours, puis tous les autres, avec la raison des échecs et les callbacks à leur heure.
+Chaque agent a sa page : l'appel en cours, puis les autres, avec la raison des échecs et les callbacks à leur heure.
+
+## Les réglages {#les-reglages}
+
+Un champ est enregistré avec Entrée ou quand tu le quittes. Échap rend sa valeur.
+
+Dans l'historique, « Save its account » crée une [identité](identites.md) à partir d'un échange : tu coches ce qui prouve la connexion.
+
+Une règle modifiée prend un nouveau numéro et passe après les autres. L'adresse et la clé de Hookd se donnent [dans un terminal](oob.md#donner-ton-serveur).
 
 ## Principes
 

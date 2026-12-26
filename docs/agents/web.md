@@ -14,6 +14,10 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - The list of sequences leaves out those of one request and one read on one connection: every plain send is one (`Store.Played`). The page of a sequence takes any of them.
 - All the bars of a sequence share one axis, from its start. With several connections, the answers come first and together, since a race is read by comparing them (`src/lib/sequence.ts`). The bar of a request goes to its last byte, so one held until a release is long.
 - The steps and the answers of a running sequence are recorded at its end, and shown then.
+- The settings page asks `configure` and `proxy` again every 3 seconds: a host out of the scope changes nothing in the project, so no event tells it. It asks `oob` only once, since that reads the Hookd server.
+- `configure` replaces a whole list. A field therefore says when its value changed since it was entered, and the page drops an answer that left before its own last change (`src/lib/settings.svelte.ts`).
+- To change a rule is to remove it and add another in one call, all or none.
+- `takable` in `src/lib/settings.ts` only guesses which parts of an exchange sign it in, to tick them. The daemon takes the values, and the page never holds them.
 - Target content is attacker-controlled. It is only ever a text node: no `{@html}`, and no attribute that loads something. The content policy is a second barrier. To render a page later, use an `iframe` with an empty `sandbox` attribute and a policy that blocks the network, since its images would be fetched outside the scope.
 - Never `JSON.parse` a body to show it: large numbers, duplicate names, and the order would change. `src/lib/content.ts` indents the tokens.
 - `compare` works on answers. What a replay changed in its request is computed in the page from the bytes of both, in `src/lib/change.ts`. It names a secret that changed without its value.

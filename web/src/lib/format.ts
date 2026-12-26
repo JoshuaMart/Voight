@@ -9,6 +9,9 @@ export function time(at: string) {
 
 export const date = (at: string) => new Date(at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium' });
 
+/** The time of today, or the day. */
+export const when = (at: string) => (new Date(at).toDateString() === new Date().toDateString() ? time(at) : new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' }));
+
 /** How long ago, or how long. */
 export function span(ms: number) {
 	const s = Math.max(0, Math.floor(ms / 1000));

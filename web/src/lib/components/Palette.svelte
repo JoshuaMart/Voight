@@ -104,6 +104,9 @@
 				{#each agents as a (a.name)}<Command.Item value={'agent ' + a.name} onSelect={() => run(() => goto('/agent/' + a.name))}>Show what {a.name} does</Command.Item>{/each}
 			</Command.Group>
 		{/if}
+		{#if has('settings')}
+			<Command.Group heading="Project"><Command.Item value="settings" onSelect={() => run(() => goto('/settings'))}>Settings</Command.Item></Command.Group>
+		{/if}
 		{#if others.length > 0}
 			<Command.Group heading="Projects">
 				{#each others as p (p.name)}<Command.Item value={'project ' + p.name} onSelect={() => change(p.name)}>Open the project {p.name}</Command.Item>{/each}

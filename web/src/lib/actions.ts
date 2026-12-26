@@ -24,3 +24,10 @@ export function keyed(event: KeyboardEvent, actions: Record<string, () => void>)
 		action();
 	}
 }
+
+/** Closes a form with Escape. To attach to it. */
+export const escapes = (close: () => void) => (form: HTMLElement) => {
+	const key = (event: KeyboardEvent) => event.key === 'Escape' && close();
+	form.addEventListener('keydown', key);
+	return () => form.removeEventListener('keydown', key);
+};
