@@ -244,7 +244,7 @@ func (s *Service) Sequence(ctx context.Context, actor string, r SequenceRequest)
 			if err != nil {
 				return nil, invalid("connection %q, step %d: %s", c.ID, i, err)
 			}
-			if connection.Steps = append(connection.Steps, built...); len(connection.Steps) > maxSteps {
+			if connection.Steps = append(connection.Steps, built...); len(built) > 1 && len(connection.Steps) > maxSteps {
 				return nil, invalid("connection %q has more than %d steps", c.ID, maxSteps)
 			}
 		}

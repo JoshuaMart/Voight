@@ -135,7 +135,7 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		if request, err = r.Raw.Data(); err != nil {
 			return nil, invalid("raw: %s", err)
 		}
-	} else if request, answer.Lost, how.given, how.fit, err = v.edited(ctx, id, target.Host, r); err != nil {
+	} else if request, answer.Lost, how.given, how.fit, err = v.edited(ctx, id, r); err != nil {
 		return nil, err
 	} else if protocol != base.Protocol {
 		var lost []edit.Loss
@@ -184,7 +184,7 @@ func readOnce(send engine.Step, responses int, timeoutMS int64) (time.Duration, 
 // edited returns the request of an exchange after the edits, and which names of
 // secrets are theirs. fit tells that the length of its body has still to follow
 // their values.
-func (v *reader) edited(ctx context.Context, id int64, host string, r ReplayRequest) (request []byte, lost []edit.Loss, from given, fit bool, err error) {
+func (v *reader) edited(ctx context.Context, id int64, r ReplayRequest) (request []byte, lost []edit.Loss, from given, fit bool, err error) {
 	stored, err := v.store.Request(ctx, id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -209,16 +209,13 @@ func (v *reader) edited(ctx context.Context, id int64, host string, r ReplayRequ
 	framed := slices.ContainsFunc(r.Edits, func(e edit.Edit) bool {
 		return e.Part == "header" && (strings.EqualFold(e.Name, "Content-Length") || strings.EqualFold(e.Name, "Transfer-Encoding"))
 	})
-	if !r.Literal && !framed && !stored.Listing {
-		request, err = v.fit(ctx, host, request, from)
-	}
-	return request, lost, from, stored.Listing && !framed, err
+	return request, lost, from, !framed, nil
 }
 
 // again sends the request of an exchange a second time and returns the identifier
 // of the new one.
 func (s *Service) again(ctx, caller context.Context, v *reader, actor string, base store.Exchange) (string, error) {
-	request, _, _, _, err := v.edited(ctx, base.ID, base.Host, ReplayRequest{ID: exchangeID(base.ID)})
+	request, _, _, _, err := v.edited(ctx, base.ID, ReplayRequest{ID: exchangeID(base.ID)})
 	if err != nil {
 		return "", err
 	}

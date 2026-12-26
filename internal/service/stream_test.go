@@ -179,6 +179,18 @@ func TestReplayInHTTP2(t *testing.T) {
 	if err != nil || l.last() != "HTTP/2\n:method: GET\n:scheme: http\n:authority: b\n:path: /c\n\n" || fmt.Sprint(r.Lost) != "[{Connection HTTP/2 forbids this header: it is left out}]" {
 		t.Errorf("got\n%s\n%+v, %v", l.last(), r, err)
 	}
+	// A length counts the value of a secret, whatever the version that it leaves in.
+	mustSend(t, s, rawRequest(old.Target, "POST /d HTTP/1.1\r\nHost: b\r\nCookie: s=0123456789\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\na=1"))
+	last = search(t, s, SearchRequest{Path: "/d"})
+	named := []edit.Edit{{Op: "set", Part: "form", Name: "a", Value: []byte(`"{{` + last + `.cookie.s}}"`)}}
+	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: last, Protocol: "h2", Target: &l.Target, Edits: named}); err != nil || !strings.HasSuffix(l.last(), "content-length: 12\n\na=0123456789") {
+		t.Errorf("got\n%s\n%v", l.last(), err)
+	}
+	last, _, _ = strings.Cut(search(t, s, SearchRequest{Path: "/d"}), " ")
+	named = []edit.Edit{{Op: "set", Part: "form", Name: "a", Value: []byte(`"{{` + last + `.cookie.s}}x"`)}}
+	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: last, Protocol: "http/1.1", Target: &old.Target, Edits: named}); err != nil || !strings.HasSuffix(old.bytes(), "content-length: 13\r\n\r\na=0123456789x") {
+		t.Errorf("got\n%s\n%v", old.bytes(), err)
+	}
 	if r.Comparison == nil || !r.Comparison.SameBody || len(r.Comparison.Headers) != 1 { // content-length
 		t.Errorf("got %+v", r.Comparison)
 	}
