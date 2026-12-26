@@ -1,11 +1,11 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 
-const daemon = vi.hoisted(() => ({ changed: (_: string) => {}, configured: [] as ((c: unknown) => void)[] }));
+const daemon = vi.hoisted(() => ({ changed: (_: string) => {}, configured: [] as ((c: unknown) => void)[], listens: [] as ((p: unknown) => void)[] }));
 vi.mock('./api.js', () => ({
 	CallError: class extends Error {},
 	isRefused: () => false,
 	watch: (changed: (project: string) => void) => ((daemon.changed = changed), new Promise(() => {})),
-	call: (name: string) => new Promise((answer) => name === 'configure' && daemon.configured.push(answer))
+	call: (name: string) => new Promise((answer) => (name === 'configure' && daemon.configured.push(answer), name === 'proxy' && daemon.listens.push(answer)))
 }));
 
 const turn = async () => {
@@ -16,6 +16,7 @@ const turn = async () => {
 async function opened() {
 	vi.resetModules();
 	daemon.configured = [];
+	daemon.listens = [];
 	const { project } = await import('./project.svelte.js');
 	project.follow(new AbortController().signal);
 	await turn();
@@ -76,4 +77,14 @@ test('the scope and the accounts are those of the project that is open', async (
 	await turn();
 	expect([project.scope, project.identities]).toEqual(['two.test, b.test', []]);
 	expect(daemon.configured.length).toBe(0);
+});
+
+test('the address of the proxy is asked once for a stream', async () => {
+	const project = await opened();
+	daemon.changed('one');
+	daemon.changed('two');
+	expect(daemon.listens.length).toBe(1);
+	daemon.listens[0]({ address: '127.0.0.1:8080' });
+	await turn();
+	expect(project.proxy).toBe('127.0.0.1:8080');
 });

@@ -63,7 +63,7 @@
 
 	const row = 'grid grid-cols-[190px_minmax(0,1fr)] items-start';
 	const label = 'text-muted-foreground leading-8';
-	const field = 'focus-visible:border-ring border-input placeholder:text-muted-foreground h-8 w-full min-w-0 rounded-lg border px-2.5 font-mono text-xs outline-none placeholder:font-sans placeholder:text-sm';
+	const field = 'focus-visible:border-ring border-input placeholder:text-muted-foreground h-8 w-full min-w-0 border px-2.5 font-mono text-xs outline-none placeholder:font-sans placeholder:text-sm';
 </script>
 
 <form class="space-y-2 border-b border-border/60 py-3" onsubmit={submit} {@attach escapes(() => close())}>

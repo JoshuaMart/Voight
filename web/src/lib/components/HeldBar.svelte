@@ -27,7 +27,7 @@
 
 <svelte:window onkeydown={key} />
 
-<div class="relative flex h-[52px] shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
+<div class="relative flex h-14 shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
 	<RequestLine {tab}>
 		{#snippet target()}<span class="text-muted-foreground flex max-w-[240px] items-center border-l px-2.5 font-mono text-xs"><span class="truncate" title={tab.target}>{tab.target}</span></span>{/snippet}
 	</RequestLine>

@@ -8,4 +8,4 @@
 	const tones = { '': 'text-foreground/80', dim: 'text-muted-foreground', wait: 'font-medium text-wait', fail: 'font-medium text-fail' };
 </script>
 
-<span class={tones[s.tone]} title={s.why}>{s.text}{#if s.why && s.tone !== 'fail'}<span class="text-wait" aria-label={s.why}>&thinsp;*</span>{/if}</span>
+<span class={['whitespace-nowrap', tones[s.tone]]} title={s.why}>{s.text}{#if s.why && s.tone !== 'fail'}<span class="text-wait" aria-label={s.why}>&thinsp;*</span>{/if}</span>

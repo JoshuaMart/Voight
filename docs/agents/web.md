@@ -32,6 +32,9 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - A text area turns every line end into LF. `lineEnds` shows the unusual ones as `␊` and `␍`, and `fromLineEnds` reads them back. A request that would not come back the same cannot be typed: it stays in the structured view.
 - The tabs are in `sessionStorage`, one entry per project. They hold cookies, which the token kept beside them gives too.
 - A component of a tab keeps its tab in a constant: a field tells that it changed when it leaves the page, and the open tab is then another.
+- The top of `src/app.css` says what each colour means. `--radius` is 0, so the `rounded-*` classes of shadcn-svelte do nothing. An open row has the class `chosen` in place of its hover class, which would win over it.
+- The logo has three drawings: `Logo.svelte`, `docs/assets/logo.svg` with a ground for a light page, and `static/favicon.svg`, simpler, for 16 pixels.
+- The address of the proxy is asked once for each `events` stream: it only changes with the daemon, which ends the stream.
 - The rows of the history have one fixed height, so that only those in view exist.
 - Effects do nothing in a test, whose code is made for a server. `// @vitest-environment effects` runs them, without a page: see `src/lib/split.svelte.test.ts`.
 - `src/lib/components/ui` is code of shadcn-svelte, copied and ours to change. Add one with `pnpm dlx shadcn-svelte add NAME` in `web/`, then remove what is not used.

@@ -114,8 +114,8 @@
 				{#if s.rows.length > mostRows}<p class="text-muted-foreground py-1">{s.rows.length - mostRows} more: they are in Raw.</p>{/if}
 				{#if adding === s.name}
 					<form class="grid grid-cols-[minmax(110px,26%)_minmax(0,1fr)_auto] items-center gap-1.5 py-1" onsubmit={(e) => { e.preventDefault(); add(s.part); }}>
-						<input bind:value={name} {@attach (input) => input.focus()} placeholder={s.part === 'json' ? 'user.role' : 'Name'} aria-label="Name to add" spellcheck="false" autocomplete="off" class="bg-muted h-7 min-w-0 rounded-md px-1.5 font-mono text-xs outline-none" />
-						<input bind:value placeholder="Value" aria-label="Value to add" spellcheck="false" autocomplete="off" class="bg-muted h-7 min-w-0 rounded-md px-1.5 font-mono text-xs outline-none" />
+						<input bind:value={name} {@attach (input) => input.focus()} placeholder={s.part === 'json' ? 'user.role' : 'Name'} aria-label="Name to add" spellcheck="false" autocomplete="off" class="bg-muted h-7 min-w-0 px-1.5 font-mono text-xs outline-none" />
+						<input bind:value placeholder="Value" aria-label="Value to add" spellcheck="false" autocomplete="off" class="bg-muted h-7 min-w-0 px-1.5 font-mono text-xs outline-none" />
 						<Button type="submit" variant="outline" size="sm">Add</Button>
 					</form>
 				{/if}

@@ -34,7 +34,7 @@
 </script>
 
 <Tabs.Root value={current} onValueChange={(value) => (tab = value)} class="bg-card h-full min-h-0 gap-0">
-	<div class="flex h-11 shrink-0 items-center gap-1 border-b pr-2 pl-4">
+	<div class="bg-background flex h-11 shrink-0 items-center gap-1 border-b pr-2 pl-4">
 		<span class="mr-3 flex items-center gap-2 font-semibold">{#if e}<ActorMark actor={e.actor} />{/if}{id}</span>
 		<Tabs.List variant="line" class="h-11! gap-4 p-0">
 			{#each tabs as t (t.key)}

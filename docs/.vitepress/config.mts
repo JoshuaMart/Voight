@@ -38,11 +38,15 @@ function agentsSidebar(): DefaultTheme.SidebarItem[] {
   ]
 }
 
+// The site and the interface have the same drawings.
+const drawing = (file: string) => 'data:image/svg+xml,' + encodeURIComponent(readFileSync(join(root, file), 'utf8'))
+
 export default defineConfig({
   lang: 'fr-FR',
   title: 'Voight',
   description: 'Proxy HTTP offensif, pensé pour être piloté par un LLM',
   cleanUrls: true,
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: drawing('../web/static/favicon.svg') }]],
   rewrites: { 'README.md': 'index.md', 'agents/README.md': 'agents/index.md' },
   srcExclude: ['node_modules/**'],
   vite: { server: { watch: { ignored: ['**/.vitepress/dist/**'] } } },
@@ -67,6 +71,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
+    logo: drawing('assets/logo.svg'),
     outline: { level: [2, 3], label: 'Sur cette page' },
     docFooter: { prev: 'Page précédente', next: 'Page suivante' },
     darkModeSwitchLabel: 'Apparence',

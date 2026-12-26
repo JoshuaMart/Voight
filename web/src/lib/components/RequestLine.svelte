@@ -23,7 +23,7 @@
 </script>
 
 <!-- The first line of a request, and its target, which gets the look of a field. -->
-<div class="focus-within:border-ring border-input flex h-8 min-w-0 flex-1 overflow-hidden rounded-lg border">
+<div class="focus-within:border-ring border-input flex h-8 min-w-0 flex-1 overflow-hidden border">
 	<input class={[box, 'w-[76px] font-medium']} value={tab.draft?.method ?? ''} onchange={(e) => settle(e.currentTarget, tab.setMethod(e.currentTarget.value), () => tab.draft?.method ?? '')} aria-label="Method" spellcheck="false" autocomplete="off" />
 	{@render target(box)}
 	<input class={[box, 'flex-1 border-l']} value={tab.draft?.path ?? ''} onchange={(e) => settle(e.currentTarget, tab.setPath(e.currentTarget.value), () => tab.draft?.path ?? '')} aria-label="Path" spellcheck="false" autocomplete="off" />

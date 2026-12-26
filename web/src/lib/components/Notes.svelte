@@ -33,7 +33,7 @@
 </form>
 <form class="mt-3 flex max-w-[78ch] flex-wrap items-center gap-2" onsubmit={async (e) => { e.preventDefault(); if (tag.trim() && (await note({ tag: [tag.trim()] }))) tag = ''; }}>
 	{#each reading.exchange.tags ?? [] as t (t)}
-		<span class="bg-accent flex h-7 items-center rounded px-2 text-xs">{t}<button type="button" class="text-muted-foreground hover:text-foreground ml-1.5" aria-label="Remove the tag {t}" onclick={() => note({ untag: [t] })}>×</button></span>
+		<span class="bg-muted flex h-7 items-center px-2 text-xs">{t}<button type="button" class="text-muted-foreground hover:text-foreground ml-1.5" aria-label="Remove the tag {t}" onclick={() => note({ untag: [t] })}>×</button></span>
 	{/each}
 	<Input bind:value={tag} placeholder="Add a tag" aria-label="Tag" class="h-7 w-32" />
 </form>

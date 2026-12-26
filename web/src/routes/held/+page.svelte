@@ -33,7 +33,7 @@
 		goto('/repeater');
 	}
 
-	const field = 'focus-visible:border-ring border-input h-8 min-w-0 rounded-lg border px-2.5 font-mono text-xs outline-none';
+	const field = 'focus-visible:border-ring border-input h-8 min-w-0 border px-2.5 font-mono text-xs outline-none';
 </script>
 
 {#snippet condition(name: 'method' | 'host' | 'path', label: string, any: string, width: string)}
@@ -41,7 +41,7 @@
 {/snippet}
 
 <div class="flex h-full flex-col">
-	<header class="flex h-[52px] shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
+	<header class="flex h-14 shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
 		<h1 class="mr-2 text-sm font-semibold">Held</h1>
 		{@render condition('method', 'Method to hold', 'Any method', 'w-28')}
 		{@render condition('host', 'Host to hold, such as *.lab.test', 'Any host', 'w-56')}
@@ -58,7 +58,7 @@
 		<div class="flex h-11 shrink-0 items-center gap-1 border-b pr-3 pl-4">
 			<div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]" role="tablist" aria-label="Requests held">
 				{#each held.waiting as w (w.request.id)}
-					<button role="tab" aria-selected={w === shown} class={['text-muted-foreground hover:text-foreground flex h-8 shrink-0 items-center gap-2 rounded-lg px-3', w === shown && 'bg-muted text-foreground']} onclick={() => (held.current = w.request.id)} title="{w.request.method} {w.request.path}">
+					<button role="tab" aria-selected={w === shown} class={['text-muted-foreground hover:text-foreground flex h-8 shrink-0 items-center gap-2 px-3', w === shown && 'bg-muted text-foreground shadow-[inset_0_-2px_0_var(--primary)]']} onclick={() => (held.current = w.request.id)} title="{w.request.method} {w.request.path}">
 						<span class="max-w-44 truncate">{w.request.path.split('?')[0].split('/').slice(-2).join('/') || w.request.path}</span><span class="text-wait tabular-nums">{left(w)} s</span>
 					</button>
 				{/each}

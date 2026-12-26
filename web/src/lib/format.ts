@@ -30,6 +30,9 @@ export const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' :
 
 export const millis = (ms: number) => (ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`);
 
+/** Reports whether a method only reads, as the standard has it. */
+export const reads = (method: string) => ['GET', 'HEAD', 'OPTIONS'].includes(method);
+
 export function actor(name: string) {
 	if (name === 'owner') return 'you';
 	if (name === 'proxy') return 'browser';
@@ -55,7 +58,7 @@ const ends: Record<string, string> = { unread: 'not read to its end', 'client-cl
 export function status(e: Exchange): Status {
 	if (e.not_sent) return { text: 'not sent', tone: 'fail', why: e.not_sent };
 	const why = e.reset ? 'stream reset: ' + e.reset : e.outcome && e.outcome !== 'complete' ? (ends[e.outcome] ?? 'ended by: ' + e.outcome) : undefined;
-	if (e.status) return { text: String(e.status), tone: e.status >= 400 ? 'wait' : '', why };
+	if (e.status) return { text: String(e.status), tone: e.status >= 400 ? 'wait' : e.status >= 300 ? 'dim' : '', why };
 	if (e.open) return { text: 'open', tone: 'dim' };
 	return { text: 'no answer', tone: 'wait', why };
 }

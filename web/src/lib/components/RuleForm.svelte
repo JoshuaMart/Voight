@@ -30,7 +30,7 @@
 		if (!refused) close();
 	}
 
-	const field = 'focus-visible:border-ring border-input placeholder:text-muted-foreground h-8 w-full min-w-0 rounded-lg border px-2.5 font-mono text-xs outline-none placeholder:font-sans placeholder:text-sm';
+	const field = 'focus-visible:border-ring border-input placeholder:text-muted-foreground h-8 w-full min-w-0 border px-2.5 font-mono text-xs outline-none placeholder:font-sans placeholder:text-sm';
 	const about: [Condition, string][] = [['host', 'Any host'], ['method', 'Any method'], ['path', 'Any path'], ['status', 'Any status'], ['type', 'Any content type']];
 </script>
 

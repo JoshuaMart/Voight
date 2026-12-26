@@ -24,7 +24,7 @@ describe('JSON', () => {
 		);
 	});
 	it('sets the names back, and not a value that looks like one', () => {
-		expect(jsonPieces('{"a":"a"}')).toEqual([{ text: '{\n  ' }, { text: '"a"', kind: 'dim' }, { text: ': "a"\n}' }]);
+		expect(jsonPieces('{"a":"a"}')).toEqual([{ text: '{\n  ' }, { text: '"a"', kind: 'dim' }, { text: ': ' }, { text: '"a"', kind: 'value' }, { text: '\n}' }]);
 	});
 	it('leaves what is not a document', () => {
 		for (const other of ['{"a":', '<p>', '12', '']) expect(jsonPieces(other)).toBeUndefined();

@@ -41,7 +41,7 @@
 </script>
 
 <div class="bg-card flex h-full min-h-0 flex-col">
-	<div class="flex h-11 shrink-0 items-center gap-1 border-b pr-2 pl-4 whitespace-nowrap">
+	<div class="bg-background flex h-11 shrink-0 items-center gap-1 border-b pr-2 pl-4 whitespace-nowrap">
 		{#if r}
 			<span class="mr-3 truncate font-mono text-xs" title={r.path}><span class="text-muted-foreground">{r.method}</span>&ensp;{r.path}</span>
 			{#if r.corrected}<span class="text-muted-foreground mr-2">corrected</span>{/if}
