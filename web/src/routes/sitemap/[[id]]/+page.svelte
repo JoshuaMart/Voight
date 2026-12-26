@@ -3,6 +3,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import Choices from '#lib/components/Choices.svelte';
 	import RouteList from '#lib/components/RouteList.svelte';
 	import RoutePanel from '#lib/components/RoutePanel.svelte';
 	import * as InputGroup from '#lib/components/ui/input-group/index.js';
@@ -32,11 +33,11 @@
 
 	const c = $derived(sitemap.coverage);
 	const questions = $derived([
-		{ left: '', name: 'All', count: c?.routes },
-		{ left: 'route', name: 'Never replayed', count: c?.not_replayed },
-		{ left: 'parameter', name: 'Parameters not tried', count: c?.not_tried },
-		{ left: 'identity', name: 'Identity not used', count: c?.not_called },
-		...(c?.probed || sitemap.asked.left === 'probed' ? [{ left: 'probed', name: 'Nothing there', count: c?.probed }] : [])
+		{ value: '', name: 'All', count: c?.routes },
+		{ value: 'route', name: 'Never replayed', count: c?.not_replayed },
+		{ value: 'parameter', name: 'Parameters not tried', count: c?.not_tried },
+		{ value: 'identity', name: 'Identity not used', count: c?.not_called },
+		...(c?.probed || sitemap.asked.left === 'probed' ? [{ value: 'probed', name: 'Nothing there', count: c?.probed }] : [])
 	]);
 
 	$effect(() => {
@@ -75,15 +76,9 @@
 <svelte:window onkeydown={key} />
 
 <div class="flex h-full flex-col">
-	<header class="flex h-[52px] shrink-0 items-center gap-1 min-[1400px]:gap-2 border-b pr-3 pl-4 whitespace-nowrap">
+	<header class="flex h-14 shrink-0 items-center gap-1 min-[1400px]:gap-2 border-b pr-3 pl-4 whitespace-nowrap">
 		<h1 class="mr-2 text-sm font-semibold">Sitemap</h1>
-		{#each questions as q (q.left)}
-			<button
-				class={['text-muted-foreground hover:text-foreground flex h-8 items-center gap-1.5 rounded-lg px-1.5 min-[1400px]:px-2.5', sitemap.asked.left === q.left && 'bg-muted text-foreground']}
-				aria-pressed={sitemap.asked.left === q.left}
-				onclick={() => sitemap.set({ left: q.left })}>{q.name}{#if q.count !== undefined}<span class="text-muted-foreground">{q.count}</span>{/if}</button
-			>
-		{/each}
+		<Choices all={questions} value={sitemap.asked.left} pick={(left) => sitemap.set({ left })} label="What is left" />
 		<span class="ml-auto"></span>
 		{#if history.hosts.length > 1 || sitemap.asked.host}
 			<Select.Root type="single" value={sitemap.asked.host} onValueChange={(host) => sitemap.set({ host })}>

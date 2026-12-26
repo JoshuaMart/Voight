@@ -3,7 +3,7 @@
 
 	let { pieces }: { pieces: Piece[] } = $props();
 
-	const looks = { dim: 'text-muted-foreground', strong: 'font-medium', mark: 'rounded-sm bg-mark' };
+	const looks = { dim: 'text-muted-foreground', strong: 'font-medium', value: 'text-value', mark: 'bg-mark text-value' };
 </script>
 
 <!-- A target wrote this: it is only ever text. -->

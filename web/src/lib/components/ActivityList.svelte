@@ -41,14 +41,14 @@
 {/snippet}
 
 <div class="flex h-full min-h-0 flex-col">
-	<div class={[columns, 'text-muted-foreground h-8 shrink-0 items-center border-b text-xs']}><span>Time</span><span>Call</span><span>What it asked</span><span>Result</span></div>
+	<div class={[columns, 'text-muted-foreground bg-background h-8 shrink-0 items-center border-b text-xs']}><span>Time</span><span>Call</span><span>What it asked</span><span>Result</span></div>
 	<div bind:this={list} bind:clientHeight={room} onscroll={scrolled} class="min-h-0 flex-1 overflow-y-auto" role="list" aria-label="Calls">
 		{#if activity.loaded && activity.lines.length === 0}<p class="text-muted-foreground px-4 py-3">Nothing of this kind.</p>{/if}
 		{#each activity.lines as l (l.key)}
 			{const can = $derived(exchangeOf(l) !== '')}
 			<!-- The arrows of the page go from line to line, and the identifiers are buttons. -->
 			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-			<div role="listitem" data-line={l.key} aria-current={chosen === l.key ? 'true' : undefined} class={[columns, 'items-start border-b border-border/60 py-1.5 leading-5', can && 'hover:bg-muted/50 cursor-default', chosen === l.key && 'bg-muted hover:bg-muted']} onclick={() => open(l)}>
+			<div role="listitem" data-line={l.key} aria-current={chosen === l.key ? 'true' : undefined} class={[columns, 'items-start border-b border-border/60 py-1.5 leading-5', can && 'cursor-default', chosen === l.key ? 'chosen' : can && 'hover:bg-muted/50']} onclick={() => open(l)}>
 				<span class="text-muted-foreground" title={date(l.at)}>{time(l.at)}</span>
 				{#if l.callback}
 					{const i = $derived(l.callback)}

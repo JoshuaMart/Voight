@@ -5,7 +5,7 @@ import type { Bytes } from './types.js';
 
 export interface Piece {
 	text: string;
-	kind?: 'dim' | 'strong' | 'mark';
+	kind?: 'dim' | 'strong' | 'value' | 'mark';
 }
 
 const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -104,7 +104,7 @@ export function jsonPieces(text: string): Piece[] | undefined {
 				add(': ');
 				break;
 			default:
-				add(token, next === ':' ? 'dim' : undefined);
+				add(token, next === ':' ? 'dim' : token[0] === '"' ? 'value' : undefined);
 		}
 	});
 	return out;

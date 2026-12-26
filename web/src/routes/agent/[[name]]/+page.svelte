@@ -6,6 +6,7 @@
 	import { activity, exchangeOf, type Line } from '#lib/activity.svelte.js';
 	import ActivityList from '#lib/components/ActivityList.svelte';
 	import ActorMark from '#lib/components/ActorMark.svelte';
+	import Choices from '#lib/components/Choices.svelte';
 	import ExchangePanel from '#lib/components/ExchangePanel.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Resizable from '#lib/components/ui/resizable/index.js';
@@ -16,13 +17,13 @@
 	import { Split } from '#lib/split.svelte.js';
 
 	const kinds = [
-		['', 'All'],
-		['send', 'Sends'],
-		['note', 'Notes'],
-		['callback', 'Callbacks'],
-		['failed', 'Failures'],
-		['configure', 'Settings'],
-		['read', 'Reads']
+		{ value: '', name: 'All' },
+		{ value: 'send', name: 'Sends' },
+		{ value: 'note', name: 'Notes' },
+		{ value: 'callback', name: 'Callbacks' },
+		{ value: 'failed', name: 'Failures' },
+		{ value: 'configure', name: 'Settings' },
+		{ value: 'read', name: 'Reads' }
 	];
 
 	const name = $derived(page.params.name ?? '');
@@ -78,13 +79,13 @@
 <svelte:window onkeydown={key} />
 
 <div class="flex h-full flex-col">
-	<header class="flex h-[52px] shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
+	<header class="flex h-14 shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
 		{#if !name}
 			<h1 class="text-sm font-semibold">Agents</h1>
 		{:else}
 			<h1 class="mr-2 flex items-center gap-2 text-sm font-semibold"><ActorMark actor={'agent:' + name} />{name}</h1>
 			{#if agent}
-				{#if agent.in_clear}<span class="mr-2 rounded-md border px-1.5 py-0.5 text-xs" title="It reads cookies and tokens. To hide them: voight agents mask {name}">secrets in clear</span>{/if}
+				{#if agent.in_clear}<span class="mr-2 border px-1.5 py-0.5 text-xs" title="It reads cookies and tokens. To hide them: voight agents mask {name}">secrets in clear</span>{/if}
 				<p class="min-w-0 truncate" aria-live="polite">
 					{#if agent.running?.length}
 						{const c = $derived(agent.running[0])}
@@ -93,9 +94,7 @@
 					{:else}<span class="text-muted-foreground">last call {span(now - Date.parse(agent.last))} ago</span>{/if}
 				</p>
 				<span class="ml-auto"></span>
-				{#each kinds as [kind, label] (kind)}
-					<button class={['text-muted-foreground hover:text-foreground h-8 rounded-lg px-2.5', activity.kind === kind && 'bg-muted text-foreground']} aria-pressed={activity.kind === kind} onclick={() => (close(), activity.open(name, kind))}>{label}</button>
-				{/each}
+				<Choices all={kinds} value={activity.kind} pick={(kind) => (close(), activity.open(name, kind))} label="Kind of call" />
 			{/if}
 		{/if}
 	</header>

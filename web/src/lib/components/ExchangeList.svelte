@@ -6,7 +6,7 @@
 	import Changed from './Changed.svelte';
 	import StatusText from './StatusText.svelte';
 	import { accountsOf } from '#lib/draft.js';
-	import { actor, date, size, time, url } from '#lib/format.js';
+	import { actor, date, reads, size, time, url } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
 	import { project } from '#lib/project.svelte.js';
 	import { countsOf } from '#lib/sequence.js';
@@ -63,13 +63,13 @@
 	};
 
 	const columns =
-		'grid grid-cols-[48px_96px_44px_minmax(0,1fr)_200px_124px_70px_62px_64px] min-[1400px]:grid-cols-[52px_104px_48px_minmax(0,1fr)_minmax(0,24%)_144px_78px_68px_68px] gap-x-2 items-center px-4';
+		'grid grid-cols-[48px_92px_52px_minmax(0,1fr)_152px_100px_70px_62px_64px] min-[1400px]:grid-cols-[52px_104px_56px_minmax(0,1fr)_minmax(0,24%)_144px_78px_68px_68px] gap-x-2 items-center px-4';
 </script>
 
 {#snippet line(e: Exchange, inside: boolean)}
 	<span class={['text-muted-foreground', inside && 'pl-3']}>{e.id}</span>
 	<span class="flex items-center gap-2 truncate"><ActorMark actor={e.actor} />{actor(e.actor)}</span>
-	<span class="text-muted-foreground truncate font-mono text-xs">{e.method}</span>
+	<span class={['truncate font-mono text-xs', reads(e.method) && 'text-muted-foreground']}>{e.method}</span>
 	<span class="truncate font-mono text-xs" title={url(e)}>
 		{#if history.hosts.length > 1}<span class="text-muted-foreground">{e.host}</span>{/if}{e.path}
 	</span>
@@ -78,7 +78,7 @@
 	</span>
 	<span class="flex items-center gap-2 overflow-hidden">
 		{#if e.callbacks}<span class="text-back font-medium">{Object.keys(e.callbacks).join(' + ').toUpperCase()}</span>{/if}
-		{#each e.tags ?? [] as tag (tag)}<span class="bg-accent truncate rounded px-1.5 py-px text-xs">{tag}</span>{/each}
+		{#each e.tags ?? [] as tag (tag)}<span class="bg-input truncate px-1.5 py-px text-xs">{tag}</span>{/each}
 		{#if e.rules}<span class="text-muted-foreground" title={e.rules.join('\n')}>rule</span>{/if}
 	</span>
 	<StatusText exchange={e} />
@@ -87,8 +87,8 @@
 {/snippet}
 
 <div class="flex h-full min-h-0 flex-col">
-	<div class={[columns, 'text-muted-foreground h-8 shrink-0 border-b text-xs']}>
-		<span>Id</span><span>Author</span><span></span><span>Path</span><span>Replay of</span><span>Signals</span><span>Status</span><span class="text-right">Size</span><span class="text-right">Time</span>
+	<div class={[columns, 'text-muted-foreground bg-background h-8 shrink-0 border-b text-xs']}>
+		<span>Id</span><span>Author</span><span>Method</span><span>Path</span><span>Replay of</span><span>Signals</span><span>Status</span><span class="text-right">Size</span><span class="text-right">Time</span>
 	</div>
 	{#if history.error && history.rows.length > 0}<p class="text-fail shrink-0 border-b px-4 py-2">{history.error}</p>{/if}
 	<ContextMenu.Root>
@@ -111,7 +111,7 @@
 									aria-level={row.inside ? 2 : 1}
 									data-id={row.key}
 									tabindex="-1"
-									class={[columns, 'hover:bg-muted/50 h-8 w-full border-b border-border/60 text-left outline-none', chosen && 'bg-muted hover:bg-muted']}
+									class={[columns, 'h-8 w-full border-b border-border/60 text-left outline-none', chosen ? 'chosen' : 'hover:bg-muted/50']}
 									onclick={() => (chosen ? show('') : show(row.key))}
 									oncontextmenu={() => (pointed = row.exchange)}
 								>
@@ -132,9 +132,9 @@
 								>
 									<span class="text-muted-foreground">{row.key}</span>
 									<span class="flex items-center gap-2 truncate"><ActorMark actor={e.actor} />{actor(e.actor)}</span>
-									<span class="text-muted-foreground truncate font-mono text-xs">{e.method}</span>
+									<span class={['truncate font-mono text-xs', reads(e.method) && 'text-muted-foreground']}>{e.method}</span>
 									<span class="truncate font-mono text-xs">{#if history.hosts.length > 1}<span class="text-muted-foreground">{e.host}</span>{/if}{e.path}</span>
-									<span class="text-muted-foreground flex items-center gap-1 truncate"><ChevronRight class={['size-3.5 transition-transform', row.open && 'rotate-90']} />{row.exchanges.length} requests in one sequence</span>
+									<span class="text-muted-foreground flex min-w-0 items-center gap-1"><ChevronRight class={['size-3.5 shrink-0 transition-transform', row.open && 'rotate-90']} /><span class="truncate">{row.exchanges.length} requests in one sequence</span></span>
 									<span></span>
 									<span class="text-muted-foreground col-span-2 truncate">{statuses(row.exchanges)}</span>
 									<span class="text-muted-foreground text-right">{time(e.at)}</span>

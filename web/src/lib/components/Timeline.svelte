@@ -46,7 +46,7 @@
 	{#if sequence.error}<p class="text-wait shrink-0 border-b px-4 py-2 wrap-anywhere">{bare(sequence.error)}</p>{/if}
 	<div class="min-h-0 flex-1 overflow-y-auto pb-3 [scrollbar-gutter:stable]">
 		{#each sections as { connection: c, rows }, n (n)}
-			<div class={[columns, 'text-muted-foreground bg-card sticky top-0 z-10 h-9 border-b text-xs whitespace-nowrap']}>
+			<div class={[columns, 'text-muted-foreground bg-background sticky top-0 z-10 h-9 border-b text-xs whitespace-nowrap']}>
 				<span>{c ? 'Start' : 'Exchange'}</span>
 				{#if c}<span class="truncate"><b class="text-foreground font-medium">{c.id || 'connection'}</b>, {c.protocol === 'h2' ? 'HTTP/2' : 'HTTP/1.1'}{c.remote ? ', ' + c.remote : ''}{c.outcome && c.outcome !== 'complete' ? (c.outcome === 'skipped' ? ', not used' : ', ended by: ' + c.outcome) : ''}</span>
 				{:else}<span>Connection and request</span>{/if}
@@ -63,13 +63,13 @@
 				{:else}
 					{const e = $derived(row.exchange)}
 					{const x = $derived(row.span)}
-					<button data-row class={[columns, 'hover:bg-muted/50 min-h-8 w-full border-b border-border/60 py-1.5 text-left leading-5 outline-none', chosen === e.id && 'bg-muted hover:bg-muted']} aria-pressed={chosen === e.id} title={about(row)} onclick={() => open(e.id)}>
+					<button data-row class={[columns, 'min-h-8 w-full border-b border-border/60 py-1.5 text-left leading-5 outline-none', chosen === e.id ? 'chosen' : 'hover:bg-muted/50']} aria-pressed={chosen === e.id} title={about(row)} onclick={() => open(e.id)}>
 						<span class="text-muted-foreground">{e.id}</span>
 						<span class="flex min-w-0 items-center gap-2.5">{#if row.on}<span class="text-muted-foreground max-w-24 shrink-0 truncate">{row.on}</span>{/if}<span class="truncate font-mono text-xs">{e.method} {e.path}</span><StatusText exchange={e} />{#if e.assumed}<span class="text-wait" title="Nothing proves that this answer is for this request">assumed</span>{/if}</span>
 						<span class="relative h-2.5">
 							{#if x.sending_ms !== undefined}<i class="bg-foreground/35 absolute inset-y-0" style={place(x.sending_ms, x.sent_ms ?? x.sending_ms)}></i>{/if}
 							{#if x.sent_ms !== undefined && x.answering_ms !== undefined && x.answering_ms > x.sent_ms}<i class="bg-foreground/35 absolute top-1/2 h-px" style={place(x.sent_ms, x.answering_ms)}></i>{/if}
-							{#if x.answering_ms !== undefined}<i class="bg-foreground absolute inset-y-0" style={place(x.answering_ms, x.answered_ms ?? length)}></i>{/if}
+							{#if x.answering_ms !== undefined}<i class="bg-primary absolute inset-y-0" style={place(x.answering_ms, x.answered_ms ?? length)}></i>{/if}
 						</span>
 					</button>
 				{/if}

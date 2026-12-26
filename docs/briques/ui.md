@@ -20,6 +20,10 @@ Pour les agents : [Web interface](../agents/web.md).
 | Agents | Ce que fait chaque agent en ce moment, et tout ce qu'il a demandé |
 | Réglages | Scope, débit, comptes, règles et certificat du proxy, état de Hookd, derniers changements |
 
+## La barre latérale
+
+Le projet, les écrans, et ce que fait chaque agent. En bas, l'adresse du proxy, en rouge si l'enregistrement s'arrête ou si Voight ne répond plus. Elle se replie en icônes, et le logo la rouvre.
+
 ## L'historique
 
 Un rejeu dit ce qu'il a changé, par exemple `path → 1040`. Une séquence est repliée en une ligne. Un clic ouvre l'échange : « Pretty » indente le JSON sans toucher aux valeurs, « Raw » montre les octets reçus.
@@ -60,8 +64,16 @@ Une règle modifiée prend un nouveau numéro et passe après les autres. L'adre
 
 - Elle utilise la même API que l'agent. Une seule fonction n'est qu'à toi : retenir les requêtes du navigateur.
 - Les écrans de données prennent toute la largeur, sans cartes ni encarts.
-- La couleur signale un état, rien d'autre.
+- Des gris, des angles droits, et peu de couleurs : chacune a un sens.
 - Une maquette est validée avant le code.
+
+| Couleur | Sens |
+| --- | --- |
+| Vert d'eau | Où tu es, ce qui se lance, un agent au travail, le proxy qui écoute |
+| Sable | Un texte dans un JSON, et ce qu'un rejeu a changé |
+| Ambre | Refusé par la cible, retenu, ou à regarder |
+| Rouge | Pas parti, ou en panne |
+| Violet | Un callback |
 
 ## Garde-fous
 

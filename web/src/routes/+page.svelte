@@ -1,7 +1,7 @@
 <script lang="ts">
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
-	import ActorMark from '#lib/components/ActorMark.svelte';
+	import Choices from '#lib/components/Choices.svelte';
 	import ExchangeList from '#lib/components/ExchangeList.svelte';
 	import ExchangePanel from '#lib/components/ExchangePanel.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -20,7 +20,7 @@
 	let field = $state<HTMLInputElement | null>(null);
 	const split = new Split(() => !!history.selected);
 
-	const authors = $derived(['', 'owner', 'proxy', ...history.agents]);
+	const authors = $derived([{ value: '', name: 'All' }, ...['owner', 'proxy', ...history.agents].map((name) => ({ value: name, name: actor(name), actor: name }))]);
 	const statuses = [
 		['', 'All statuses'],
 		['2xx', '2xx'],
@@ -60,19 +60,13 @@
 <svelte:window onkeydown={key} />
 
 <div class="flex h-full flex-col">
-	<header class="flex h-[52px] shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
+	<header class="flex h-14 shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
 		<h1 class="mr-2 text-sm font-semibold">History</h1>
-		{#each authors as name (name)}
-			<button
-				class={['text-muted-foreground hover:text-foreground flex h-8 items-center gap-1.5 rounded-lg px-2.5', history.filter.actor === name && 'bg-muted text-foreground']}
-				aria-pressed={history.filter.actor === name}
-				onclick={() => history.set({ actor: name })}>{#if name}<ActorMark actor={name} />{actor(name)}{:else}All{/if}</button
-			>
-		{/each}
+		<Choices all={authors} value={history.filter.actor} pick={(actor) => history.set({ actor })} label="Author" />
 		{#if history.recording?.failing}<span class="text-fail truncate" title={history.recording.failing}>Recording stopped: {history.recording.failing}</span>{/if}
 		{#if history.unwritten.length > 0}<span class="text-wait truncate">{history.unwritten.join(', ')} not written yet</span>{/if}
 		{#if history.filter.route}
-			<span class="bg-muted flex h-8 items-center gap-1 rounded-lg pl-2.5"><a href="/sitemap/{history.filter.route}" class="hover:underline">Route of {history.filter.route}</a><Button variant="ghost" size="icon-sm" class="text-muted-foreground" onclick={() => history.set({ route: '' })} aria-label="Show all the routes"><X /></Button></span>
+			<span class="bg-muted flex h-8 items-center gap-1 pl-2.5"><a href="/sitemap/{history.filter.route}" class="hover:underline">Route of {history.filter.route}</a><Button variant="ghost" size="icon-sm" class="text-muted-foreground" onclick={() => history.set({ route: '' })} aria-label="Show all the routes"><X /></Button></span>
 		{/if}
 		<span class="ml-auto"></span>
 		{#if project.identities.length > 0 || history.filter.as}

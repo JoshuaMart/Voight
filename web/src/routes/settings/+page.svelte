@@ -112,7 +112,7 @@
 {/snippet}
 
 <div class="flex h-full flex-col">
-	<header class="flex h-[52px] shrink-0 items-center gap-3 border-b px-4"><h1 class="text-sm font-semibold">Settings</h1><span class="text-muted-foreground">of the project {c?.project ?? ''}</span></header>
+	<header class="flex h-14 shrink-0 items-center gap-3 border-b px-4"><h1 class="text-sm font-semibold">Settings</h1><span class="text-muted-foreground">of the project {c?.project ?? ''}</span></header>
 	{#if settings.error && !c}<p class="text-muted-foreground px-4 py-3">{settings.error}</p>{/if}
 	{#if c}
 		{#key c.project}

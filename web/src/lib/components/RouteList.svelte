@@ -1,6 +1,6 @@
 <script lang="ts">
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
-	import { origin } from '#lib/format.js';
+	import { origin, reads } from '#lib/format.js';
 	import { countsOf } from '#lib/sequence.js';
 	import { sitemap } from '#lib/sitemap.svelte.js';
 	import { nameOf, split, statusesOf } from '#lib/sitemap.js';
@@ -23,12 +23,12 @@
 	const several = $derived(new Set(sitemap.routes.map(origin)).size > 1);
 	const c = $derived(sitemap.coverage);
 	const columns =
-		'grid grid-cols-[48px_minmax(0,30%)_minmax(0,1fr)_52px_minmax(0,1fr)] min-[1400px]:grid-cols-[52px_minmax(0,31%)_minmax(0,1.1fr)_56px_minmax(0,1.1fr)] gap-x-4 items-center px-4';
+		'grid grid-cols-[52px_minmax(0,30%)_minmax(0,1fr)_52px_minmax(0,1fr)] min-[1400px]:grid-cols-[56px_minmax(0,31%)_minmax(0,1.1fr)_56px_minmax(0,1.1fr)] gap-x-4 items-center px-4';
 </script>
 
 {#snippet line(r: Route)}
 	{const p = $derived(split(r))}
-	<span class="text-muted-foreground truncate font-mono text-xs">{r.method}</span>
+	<span class={['truncate font-mono text-xs', reads(r.method) && 'text-muted-foreground']}>{r.method}</span>
 	<span class="truncate font-mono text-xs" title={origin(r) + r.path}>{r.path}</span>
 	<span class="truncate">
 		{#each r.called as who (who.as)}<span class="mr-3" title={countsOf(who.statuses)}>{who.as} <span class="text-muted-foreground">{statusesOf(who.statuses).join(' ')}</span></span>{/each}
@@ -43,8 +43,8 @@
 {/snippet}
 
 <div class="flex h-full min-h-0 flex-col">
-	<div class={[columns, 'text-muted-foreground h-8 shrink-0 border-b text-xs']}>
-		<span></span><span>Route</span><span>Called by</span><span class="text-right">Replays</span><span class="truncate">Parameters{#if c}, {c.not_tried} of {c.parameters} not tried{/if}</span>
+	<div class={[columns, 'text-muted-foreground bg-background h-8 shrink-0 border-b text-xs']}>
+		<span>Method</span><span>Route</span><span>Called by</span><span class="text-right">Replays</span><span class="truncate">Parameters{#if c}, {c.not_tried} of {c.parameters} not tried{/if}</span>
 	</div>
 	<ContextMenu.Root>
 		<ContextMenu.Trigger class="min-h-0 flex-1">
@@ -63,7 +63,7 @@
 						data-at={i}
 						aria-selected={i === chosen}
 						tabindex="-1"
-						class={[columns, 'hover:bg-muted/50 h-8 w-full border-b border-border/60 text-left outline-none', i === chosen && 'bg-muted hover:bg-muted']}
+						class={[columns, 'h-8 w-full border-b border-border/60 text-left outline-none', i === chosen ? 'chosen' : 'hover:bg-muted/50']}
 						onclick={() => show(i === chosen ? '' : r.example)}
 						oncontextmenu={() => (pointed = r)}
 					>

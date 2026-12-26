@@ -34,7 +34,7 @@
 
 <svelte:window onkeydown={key} />
 
-<div class="flex h-[52px] shrink-0 items-center gap-2 border-b pr-3 pl-4">
+<div class="flex h-14 shrink-0 items-center gap-2 border-b pr-3 pl-4">
 	<RequestLine {tab}>
 		{#snippet target(box)}<input class={[box, 'text-muted-foreground w-[210px] border-l']} value={tab.target} onchange={(e) => tab.setTarget(e.currentTarget.value)} aria-label="Target" title="Where it is sent. The Host header does not follow" spellcheck="false" autocomplete="off" />{/snippet}
 	</RequestLine>

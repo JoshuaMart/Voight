@@ -14,7 +14,7 @@ vi.mock('./api.js', () => ({
 	isRefused: () => false,
 	watch: (changed: (project: string) => void) => ((daemon.changed = changed), new Promise(() => {})),
 	call: (name: string, request: never, signal?: AbortSignal) => {
-		if (name === 'configure') return Promise.resolve({});
+		if (name === 'configure' || name === 'proxy') return Promise.resolve({});
 		return new Promise((answer, refuse) => {
 			daemon.waiting.push({ name, request, answer, refuse });
 			signal?.addEventListener('abort', () => refuse(new Error('aborted')));

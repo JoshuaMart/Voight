@@ -12,32 +12,35 @@
 @custom-variant data-horizontal (&[data-orientation='horizontal']);
 @custom-variant data-vertical (&[data-orientation='vertical']);
 
-/* Colour means a state, and nothing else: wait is held, open or refused by the target,
-   fail did not leave, back is what called back, and mark is what changed. */
+/* The greys carry the page, so that what is in colour is what to look at. Primary is where
+   you are, what to press, and an agent at work; value is a text of the target, and mark
+   behind it is what changed. The rest are states: wait is held, open or refused by the
+   target, fail did not leave, and back is what called back. */
 :root {
-	--radius: 7px;
-	--background: #121212;
-	--foreground: #ededed;
-	--card: #191919;
-	--card-foreground: #ededed;
-	--popover: #212121;
-	--popover-foreground: #ededed;
-	--primary: #ededed;
-	--primary-foreground: #131313;
-	--secondary: #2b2b2b;
-	--secondary-foreground: #ededed;
-	--muted: #2b2b2b;
-	--muted-foreground: #9a9a9a;
-	--accent: #323232;
-	--accent-foreground: #ededed;
-	--destructive: #ef6f64;
-	--border: #2a2a2a;
-	--input: #3b3b3b;
-	--ring: #7d7d7d;
-	--wait: #e2a942;
-	--fail: #ef6f64;
-	--back: #63bce6;
-	--mark: #49401d;
+	--radius: 0px;
+	--background: #100f0e;
+	--foreground: #eae9e7;
+	--card: #161514;
+	--card-foreground: #eae9e7;
+	--popover: #1f1e1c;
+	--popover-foreground: #eae9e7;
+	--primary: #6bbcb1;
+	--primary-foreground: #0b1917;
+	--secondary: #252423;
+	--secondary-foreground: #eae9e7;
+	--muted: #252423;
+	--muted-foreground: #999896;
+	--accent: #302f2d;
+	--accent-foreground: #eae9e7;
+	--destructive: #e47c72;
+	--border: #272624;
+	--input: #393836;
+	--ring: #6bbcb1;
+	--wait: #e2ac5e;
+	--fail: #e47c72;
+	--back: #b5a4d7;
+	--value: #dac9a6;
+	--mark: #45391e;
 	color-scheme: dark;
 }
 
@@ -71,14 +74,21 @@
 	--color-wait: var(--wait);
 	--color-fail: var(--fail);
 	--color-back: var(--back);
+	--color-value: var(--value);
 	--color-mark: var(--mark);
+}
+
+/* The row that is open, in a list. */
+@utility chosen {
+	background-color: var(--muted);
+	box-shadow: inset 2px 0 0 var(--primary);
 }
 
 @layer base {
 	* {
 		@apply border-border outline-ring/50;
 		scrollbar-width: thin;
-		scrollbar-color: #3b3b3b transparent;
+		scrollbar-color: var(--input) transparent;
 	}
 	html,
 	body {
