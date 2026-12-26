@@ -17,6 +17,7 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `internal/edit` | Edits and conversions of a request | `engine`, `jsonpath` |
 | `internal/compare` | What differs between two bodies | `jsonpath`, `golang.org/x/net/html` |
 | `internal/mask` | The index of the secrets, and the masking of a text | Standard library |
+| `internal/hookd` | A client of the Hookd server. `hookdtest` has one in memory for the tests, and runs the real one | Standard library |
 | `internal/service` | Every operation, one method each | All of the above |
 | `internal/text` | The answers as text, for the CLI and the agent | `service` |
 | `internal/api`, `internal/mcp`, `cmd/voight` | Transport only: decode, call the service, encode | `service`, `text` |
