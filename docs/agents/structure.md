@@ -35,6 +35,7 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `engine` returns results and writes nothing: no log, no file, no database | The caller decides what to record |
 | `service` is the only place that records and checks the scope. The proxy gets both as interfaces that `service` implements | A new transport cannot forget either |
 | An operation exists in `service` before it has a tool, a command, or a screen | The agent and the owner get the same behaviour |
+| A transport makes each operation through `service.Follow`. A new request type needs `Asks` | Otherwise the owner does not see [what the agent asked](store.md#calls) |
 | The daemon has one project open at a time. Changing project closes it and its connections | An identifier such as `e412` then means one thing for every client |
 | The daemon owns the project file; the CLI and MCP over stdio talk to the daemon | Two writers on one SQLite file, and two rate limiters on one host, would both be wrong |
 

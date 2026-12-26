@@ -2,11 +2,14 @@
 	import '../app.css';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import Diamond from '@lucide/svelte/icons/diamond';
 	import List from '@lucide/svelte/icons/list';
 	import Repeat from '@lucide/svelte/icons/repeat-2';
 	import Search from '@lucide/svelte/icons/search';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import Palette from '#lib/components/Palette.svelte';
+	import { activity } from '#lib/activity.svelte.js';
+	import { actor, span } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
 	import { repeater } from '#lib/repeater.svelte.js';
 	import type { LayoutProps } from './$types';
@@ -14,12 +17,29 @@
 	let { children }: LayoutProps = $props();
 
 	let searching = $state(false);
+	let now = $state(Date.now());
 
 	onMount(() => {
 		const over = new AbortController();
 		history.follow(over.signal);
-		return () => over.abort();
+		const tick = setInterval(() => (now = Date.now()), 1000);
+		return () => (over.abort(), clearInterval(tick));
 	});
+
+	$effect(() => {
+		if (history.project) untrack(() => activity.reset());
+	});
+
+	$effect(() => {
+		if (history.version) untrack(() => activity.refresh());
+	});
+
+	// Those whose calls are here, and those who sent something before calls were kept.
+	const agents = $derived([...new Set([...activity.agents.map((a) => a.name), ...history.agents.map(actor)])].sort());
+	const doing = (name: string) => {
+		const agent = activity.agents.find((a) => a.name === name);
+		return agent?.running?.[0]?.name ?? (agent ? span(now - Date.parse(agent.last)) : '');
+	};
 
 	$effect(() => {
 		if (history.project) repeater.load(history.project);
@@ -65,6 +85,15 @@
 			{#each screens as s (s.path)}
 				{const here = $derived(page.url.pathname === s.path)}
 				<a href={s.path} class={[entry, here && 'bg-muted hover:bg-muted']} aria-current={here ? 'page' : undefined}><s.icon class="size-4" />{s.name}{#if s.path === '/repeater' && repeater.tabs.length > 0}<span class="text-muted-foreground ml-auto">{repeater.tabs.length}</span>{/if}</a>
+			{/each}
+			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Agents</h2>
+			{#each agents as name (name)}
+				{const path = $derived('/agent/' + name)}
+				{const here = $derived(page.url.pathname === path)}
+				<a href={path} class={[entry, here && 'bg-muted hover:bg-muted']} aria-current={here ? 'page' : undefined}><Diamond class="size-4 shrink-0" /><span class="truncate">{name}</span><span class="text-muted-foreground ml-auto shrink-0">{doing(name)}</span></a>
+			{:else}
+				{const here = $derived(page.url.pathname === '/agent')}
+				<a href="/agent" class={[entry, 'text-muted-foreground', here && 'bg-muted hover:bg-muted']} aria-current={here ? 'page' : undefined}><Diamond class="size-4" />Connect an agent</a>
 			{/each}
 			{#if history.trouble === 'silent'}<p class="text-fail mt-auto px-2.5">Voight does not answer. Start it with “voight serve”.</p>{/if}
 		</aside>

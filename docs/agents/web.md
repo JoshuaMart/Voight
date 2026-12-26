@@ -8,6 +8,8 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - It calls the same routes as the CLI. `events` is the only one made for it.
 - `events` is a stream of server-sent events that says only "this project changed", at most four times a second. The page then makes its own calls again. An event with content would need the mask and the filters a second time.
 - `fetch` reads the stream, since `EventSource` cannot send the token.
+- `activity` is asked again at each event, by the layout for the state of the agents, and by the page of an agent for its calls. A callback stands at its own time, so the two lists are merged in `src/lib/activity.svelte.ts`. Several calls may run at once.
+- The rows of an agent wrap, since a note or a refusal is read whole. The view keeps to a page of calls, and reads on when scrolled.
 - Target content is attacker-controlled. It is only ever a text node: no `{@html}`, and no attribute that loads something. The content policy is a second barrier. To render a page later, use an `iframe` with an empty `sandbox` attribute and a policy that blocks the network, since its images would be fetched outside the scope.
 - Never `JSON.parse` a body to show it: large numbers, duplicate names, and the order would change. `src/lib/content.ts` indents the tokens.
 - `compare` works on answers. What a replay changed in its request is computed in the page from the bytes of both, in `src/lib/change.ts`. It names a secret that changed without its value.

@@ -3,10 +3,12 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,7 +31,12 @@ func newServerOf(t *testing.T) (http.Handler, *service.Service) {
 	}
 	t.Cleanup(func() { s.Stop() })
 	site := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "the page") })
-	return New(s, 8484, func(token string) (string, bool) { return "owner", token == "secret" }, site), s
+	return New(s, 8484, func(token string) (string, bool) {
+		if token == "agent-token" {
+			return service.AgentPrefix + "bob", true
+		}
+		return service.Owner, token == "secret"
+	}, site), s
 }
 
 func post(h http.Handler, change func(*http.Request), path, body string) *httptest.ResponseRecorder {
@@ -131,6 +138,32 @@ func TestEvents(t *testing.T) {
 	}
 	if w := post(h, nil, "events", "{}"); w.Code != 503 {
 		t.Errorf("got %d", w.Code)
+	}
+}
+
+// The journal has the calls of the agents, those that could not be read included.
+func TestCallsAreFollowed(t *testing.T) {
+	h := newServer(t)
+	as := func(r *http.Request) { r.Header.Set("Authorization", "Bearer agent-token") }
+	post(h, as, "search", `{"txt":"a"}`)
+	post(h, as, "raw", `{"id":"e1"}`)
+	post(h, as, "raw", `{"idd":"e1"}`)
+	post(h, as, "read", `{"id":"e1"}`)
+	post(h, nil, "search", `{}`)
+	w := post(h, nil, "activity", `{}`)
+	var got service.Activity
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range got.Calls {
+		names = append(names, c.Name+" "+c.About)
+		if c.Error == "" || c.Ended.IsZero() {
+			t.Errorf("got %+v", c)
+		}
+	}
+	if want := []string{"read e1", "raw ", "raw e1", "search "}; !slices.Equal(names, want) || !strings.Contains(got.Calls[3].Error, "txt") {
+		t.Errorf("got %+v", got.Calls)
 	}
 }
 

@@ -27,7 +27,7 @@ The CLI mirrors the tools with the same names and prints the same text, with `--
 
 `read` also takes a sequence (`s7`) and gives its steps. Other parts of an exchange are read as bytes: its interim responses, the leftover that came after it, and what the browser had when a rule changed a message. A WebSocket gives its messages, numbered. A search covers them all. The answer to a send is read back from the store, so it is what a later `read` gives.
 
-`voight proxy` has no tool: it is the state of the proxy, and the certificate that the owner installs.
+`voight proxy` and `voight activity` have no tool: the first is for the owner's browser, and the second shows the owner what the agents [asked](store.md#calls).
 
 ## Answers
 

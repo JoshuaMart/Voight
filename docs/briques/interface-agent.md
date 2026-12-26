@@ -51,6 +51,8 @@ extrait : {"error":"forbidden","code":"not_owner"}
 
 L'agent peut faire tout ce que tu peux faire, y compris changer le scope. Chaque agent a son jeton, qui sert seulement à savoir qui a envoyé quoi. Un changement de réglage est noté dans l'historique, avec son auteur.
 
+`voight activity claude` montre ce que l'agent fait et tout ce qu'il a demandé, lectures et échecs compris. L'[interface](ui.md#le-suivi-d-un-agent) le montre en direct.
+
 ## Garde-fous
 
 | Règle | Raison |

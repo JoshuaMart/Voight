@@ -36,7 +36,11 @@ func (s *Store) recover() (Recovered, error) {
 		}
 		done.Browser++
 	}
-	return done, nil
+	// When they ended is not known.
+	return done, s.update(func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE call SET ended_at = at, error = ? WHERE ended_at IS NULL", interruptedCall)
+		return err
+	})
 }
 
 func (s *Store) interrupted(query string) ([]*Recording, error) {

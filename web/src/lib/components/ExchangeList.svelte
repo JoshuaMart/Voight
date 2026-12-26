@@ -102,6 +102,7 @@
 								{const chosen = $derived(row.key === history.selected)}
 								<button
 									role="treeitem"
+									data-row
 									aria-selected={chosen}
 									aria-level={row.inside ? 2 : 1}
 									data-id={row.key}
@@ -116,6 +117,7 @@
 								{const e = $derived(row.exchanges[0])}
 								<button
 									role="treeitem"
+									data-row
 									aria-selected="false"
 									aria-expanded={row.open}
 									aria-level={1}

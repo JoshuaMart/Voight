@@ -2,6 +2,7 @@
 	import * as Command from '#lib/components/ui/command/index.js';
 	import ActorMark from './ActorMark.svelte';
 	import StatusText from './StatusText.svelte';
+	import { activity } from '#lib/activity.svelte.js';
 	import { call } from '#lib/api.js';
 	import { goto } from '$app/navigation';
 	import { history } from '#lib/history.svelte.js';
@@ -46,6 +47,7 @@
 		{ name: 'Show what was not sent', set: { status: 'not-sent' } },
 		{ name: 'Show all', set: { actor: '', host: '', status: '', text: '' } }
 	];
+	const agents = $derived(activity.agents.filter((a) => has('show what ' + a.name + ' does')));
 	const others = $derived(projects.filter((p) => !p.open && has('open the project ' + p.name)));
 
 	function run(action: () => void) {
@@ -86,6 +88,11 @@
 		{#if filters.some((f) => has(f.name))}
 			<Command.Group heading="History">
 				{#each filters.filter((f) => has(f.name)) as f (f.name)}<Command.Item value={f.name} onSelect={() => run(() => (history.set(f.set), goto('/')))}>{f.name}</Command.Item>{/each}
+			</Command.Group>
+		{/if}
+		{#if agents.length > 0}
+			<Command.Group heading="Agents">
+				{#each agents as a (a.name)}<Command.Item value={'agent ' + a.name} onSelect={() => run(() => goto('/agent/' + a.name))}>Show what {a.name} does</Command.Item>{/each}
 			</Command.Group>
 		{/if}
 		{#if others.length > 0}

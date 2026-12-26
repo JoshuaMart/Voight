@@ -368,7 +368,7 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	}
 	sequence = filled
 	plan := store.Plan{
-		Base: how.base, Templates: templates, Hooks: f.hooks,
+		Base: how.base, Call: callOf(ctx), Templates: templates, Hooks: f.hooks,
 		Actor: actor, Scheme: sequence.Target.Scheme, Host: host, Port: sequence.Target.Port,
 		Connections: sequence.Connections,
 	}

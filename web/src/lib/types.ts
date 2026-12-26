@@ -104,6 +104,7 @@ export interface Hook {
 export interface Interaction {
 	id: string;
 	hook: string;
+	exchange?: string;
 	place?: string;
 	type: string;
 	at: string;
@@ -203,4 +204,39 @@ export interface Configuration {
 	project: string;
 	allowed: string[] | null;
 	excluded: string[] | null;
+}
+
+/** What an agent asked of Voight. */
+export interface Call {
+	id: string;
+	actor: string;
+	at: string;
+	/** Absent while it runs. */
+	ended_at?: string;
+	name: string;
+	/** The identifier that it names first, and the rest in one line. */
+	about?: string;
+	asked?: string;
+	found?: string;
+	error?: string;
+	/** The first ones that it made. */
+	exchanges?: Exchange[];
+	made?: number;
+	/** How many have each status, when there are several. */
+	statuses?: Record<string, number>;
+}
+
+export interface Agent {
+	name: string;
+	calls: number;
+	last: string;
+	running?: Call[];
+}
+
+export interface Activity {
+	agents: Agent[];
+	calls: Call[];
+	callbacks?: Interaction[];
+	callbacks_left?: number;
+	before?: string;
 }

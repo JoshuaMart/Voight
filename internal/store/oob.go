@@ -296,7 +296,10 @@ type Interaction struct {
 // An InteractionFilter selects interactions. Its zero fields select all.
 type InteractionFilter struct {
 	ID, Hook, Exchange, Sequence int64
-	Before, After                int64 // bounds of the identifier, left out
+	Before, After                int64  // bounds of the identifier, left out
+	Actor                        string // who made the hook
+	// Since and Until bound its time. Until is left out.
+	Since, Until time.Time
 }
 
 func (f *InteractionFilter) where() (string, []any) {
@@ -311,6 +314,15 @@ func (f *InteractionFilter) where() (string, []any) {
 		if c.value != 0 {
 			conditions, args = append(conditions, c.condition), append(args, c.value)
 		}
+	}
+	if f.Actor != "" {
+		conditions, args = append(conditions, "h.actor = ?"), append(args, f.Actor)
+	}
+	if !f.Since.IsZero() {
+		conditions, args = append(conditions, "i.at >= ?"), append(args, f.Since.UnixNano())
+	}
+	if !f.Until.IsZero() {
+		conditions, args = append(conditions, "i.at < ?"), append(args, f.Until.UnixNano())
 	}
 	return strings.Join(conditions, " AND "), args
 }

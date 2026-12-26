@@ -86,6 +86,11 @@ func TestAgents(t *testing.T) {
 	d.voight(2, "", "replay", "e1", "--set", "query:id")
 	out, _ = d.voight(0, "", "replay", "e1", "--set", "query:n=3", "--dry-run")
 	contains(t, out, "not sent", "GET /reflect?n=3&", "session=[secret:cookie.session]")
+	out, _ = d.voight(0, "", "activity", "bob", "--limit", "3")
+	contains(t, out, "bob  6 calls", "now: activity  agent bob; limit 3", "draft e1  set query n = 3", "compare e1  with e2  2 differences", "more: add --before c")
+	out, _ = d.voight(0, "", "activity", "--kind", "send")
+	contains(t, out, "bob  replay e1  set query n = 2; add query m = {{e1.cookie.session}}; remove query type  made e2: 200")
+	d.voight(1, "", "activity", "--kind", "nope")
 	d.voight(2, "", "replay", "e1", "--as", "anonymous", "--dry-run")
 	d.voight(2, "", "replay", "e1", "--edit", "{")
 	d.voight(2, "", "compare", "e1")
@@ -540,6 +545,10 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	add("configure", `{}`)
 	add("configure", `{"history":true}`)
 	add("configure", `{"allowed":["*"],"add_rules":[{"on":"request","part":"header","action":"add","name":"Cookie","with":%s,"find":"a"}]}`, quote("a="+session))
+	add("activity", `{"limit":500}`)
+	for _, kind := range []string{"read", "send", "configure", "failed", "callback"} {
+		add("activity", `{"kind":%q,"agent":"bob","limit":10}`, kind)
+	}
 	add("proxy", `{}`)
 	add("proxy/certificate", `{}`)
 	add("projects", `{}`)
@@ -604,7 +613,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 			}
 		}
 	}
-	for _, route := range []string{"search", "read", "raw", "compare", "replay", "draft", "send", "sequence", "configure", "oob"} {
+	for _, route := range []string{"search", "read", "raw", "compare", "replay", "draft", "send", "sequence", "configure", "oob", "activity"} {
 		if hidden[route] == 0 {
 			t.Errorf("the owner saw no secret in %s: the test proves nothing there", route)
 		}

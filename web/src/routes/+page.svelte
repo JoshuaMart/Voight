@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import type { Pane } from 'paneforge';
 	import ActorMark from '#lib/components/ActorMark.svelte';
@@ -8,9 +7,9 @@
 	import * as InputGroup from '#lib/components/ui/input-group/index.js';
 	import * as Resizable from '#lib/components/ui/resizable/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
+	import { keyed, repeat } from '#lib/actions.js';
 	import { actor } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
-	import { repeater } from '#lib/repeater.svelte.js';
 
 	let tab = $state('content');
 	let wide = $state(false);
@@ -49,40 +48,19 @@
 		}
 	}
 
-	/** Opens an exchange in the repeater, and sends it at once if it is as an account. */
-	async function repeat(id: string, as = '') {
-		const tab = await repeater.openID(id, as);
-		await goto('/repeater');
-		if (as) tab.send();
-	}
-
 	function resize() {
 		wide = !wide;
 		if (wide) list?.collapse();
 		else list?.expand();
 	}
 
-	function key(event: KeyboardEvent) {
-		const target = event.target as HTMLElement;
-		if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role=dialog], [role=menu]')) return;
-		if (/^(INPUT|TEXTAREA)$/.test(target.tagName)) {
-			if (event.key === 'Escape') target.blur();
-			return;
-		}
-		if (target.closest('[role=tablist], [role=listbox][data-slot], [role=separator]')) return;
-		if (event.key === ' ' && target.closest('button:not([role=treeitem])')) return;
-		const actions: Record<string, () => void> = {
+	const key = (event: KeyboardEvent) =>
+		keyed(event, {
 			ArrowDown: () => history.step(1),
 			ArrowUp: () => history.step(-1),
 			'/': () => field?.focus(),
 			...(history.selected ? { Escape: () => show(''), ' ': resize, r: () => repeat(history.selected) } : {})
-		};
-		const action = actions[event.key];
-		if (action) {
-			event.preventDefault();
-			action();
-		}
-	}
+		});
 </script>
 
 <svelte:window onkeydown={key} />

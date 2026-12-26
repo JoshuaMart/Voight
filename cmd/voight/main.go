@@ -62,6 +62,7 @@ const usage = `Voight sends exact bytes, and remembers everything.
   voight oob [ID]                 read the callbacks that {{oob}} received, or wait for one
   voight hookd                    set the Hookd server that receives them, or check it
   voight agents                   list, create or remove the agents, and tell how to connect one
+  voight activity [AGENT]         show what the agents do and did, reads and failures included
   voight mcp --agent NAME         give the tools to an agent, over its input and output
   voight rebuild                  compute again what the history derives from the bytes
 
@@ -164,7 +165,7 @@ func usageError(format string, args ...any) error { return errUsage{fmt.Errorf(f
 func (c *cli) run(ctx context.Context, args []string) int {
 	commands := map[string]func(context.Context, *flag.FlagSet, []string) error{
 		"serve": c.serve, "ui": c.ui, "send": c.send, "sequence": c.sequence, "search": c.search, "read": c.read,
-		"replay": c.replay, "compare": c.compare, "agents": c.agents, "mcp": c.mcp, "hookd": c.hookd, "oob": c.oob,
+		"replay": c.replay, "compare": c.compare, "agents": c.agents, "mcp": c.mcp, "hookd": c.hookd, "oob": c.oob, "activity": c.activity,
 		"note": c.note, "configure": c.configure, "proxy": c.proxy, "projects": c.projects, "rebuild": c.rebuild,
 	}
 	if len(args) == 0 || slices.Contains([]string{"help", "-h", "-help", "--help"}, args[0]) {

@@ -296,6 +296,10 @@ var blanked = []struct{ table, key, column, cut string }{
 	{"interaction", "id", "data", "0"},
 	{"identity", "id", "hosts", "0"},
 	{"credential", "id", "name", "0"},
+	{"call", "id", "about", "0"},
+	{"call", "id", "asked", "0"},
+	{"call", "id", "found", "0"},
+	{"call", "id", "error", "0"},
 }
 
 func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {

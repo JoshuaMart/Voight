@@ -40,24 +40,25 @@ type Actors func(token string) (actor string, known bool)
 // public, and hold nothing of a project.
 func New(s *service.Service, port int, actors Actors, site http.Handler) http.Handler {
 	routes := http.NewServeMux()
-	routes.Handle("POST /api/send", handle(s.Send, text.Send))
-	routes.Handle("POST /api/sequence", handle(s.Sequence, text.Sequence))
-	routes.Handle("POST /api/replay", handle(s.Replay, text.Replay))
-	routes.Handle("POST /api/draft", handle(s.Draft, text.Draft))
-	routes.Handle("POST /api/compare", handle(s.Compare, text.Comparison))
-	routes.Handle("POST /api/search", handle(s.Search, text.Search))
-	routes.Handle("POST /api/read", handle(s.Read, text.Reading))
+	routes.Handle("POST /api/send", handle(s, s.Send, text.Send))
+	routes.Handle("POST /api/sequence", handle(s, s.Sequence, text.Sequence))
+	routes.Handle("POST /api/replay", handle(s, s.Replay, text.Replay))
+	routes.Handle("POST /api/draft", handle(s, s.Draft, text.Draft))
+	routes.Handle("POST /api/compare", handle(s, s.Compare, text.Comparison))
+	routes.Handle("POST /api/search", handle(s, s.Search, text.Search))
+	routes.Handle("POST /api/read", handle(s, s.Read, text.Reading))
 	routes.Handle("POST /api/raw", raw(s))
-	routes.Handle("POST /api/oob", handle(s.OOB, text.OOB))
-	routes.Handle("POST /api/note", handle(s.Note, func(e *service.Exchange) string { return text.Exchange(e) + "\n" }))
-	routes.Handle("POST /api/configure", handle(s.Configure, text.Configuration))
-	routes.Handle("POST /api/proxy", handle(s.ProxyStatus, text.ProxyStatus))
-	routes.Handle("POST /api/proxy/certificate", handle(s.Certificate, text.Certificate))
-	routes.Handle("POST /api/projects", handle(func(context.Context, string, struct{}) ([]service.Project, error) { return s.Projects() }, text.Projects))
-	routes.Handle("POST /api/projects/open", handle(open(s), text.Project))
-	routes.Handle("POST /api/projects/export", handle(export(s), text.Export))
-	routes.Handle("POST /api/projects/export-har", handle(s.ExportHAR, text.HAR))
-	routes.Handle("POST /api/rebuild", handle(rebuild(s), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
+	routes.Handle("POST /api/oob", handle(s, s.OOB, text.OOB))
+	routes.Handle("POST /api/note", handle(s, s.Note, func(e *service.Exchange) string { return text.Exchange(e) + "\n" }))
+	routes.Handle("POST /api/activity", handle(s, s.Activity, text.Activity))
+	routes.Handle("POST /api/configure", handle(s, s.Configure, text.Configuration))
+	routes.Handle("POST /api/proxy", handle(s, s.ProxyStatus, text.ProxyStatus))
+	routes.Handle("POST /api/proxy/certificate", handle(s, s.Certificate, text.Certificate))
+	routes.Handle("POST /api/projects", handle(s, func(context.Context, string, struct{}) ([]service.Project, error) { return s.Projects() }, text.Projects))
+	routes.Handle("POST /api/projects/open", handle(s, open(s), text.Project))
+	routes.Handle("POST /api/projects/export", handle(s, export(s), text.Export))
+	routes.Handle("POST /api/projects/export-har", handle(s, s.ExportHAR, text.HAR))
+	routes.Handle("POST /api/rebuild", handle(s, rebuild(s), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
 	routes.Handle("POST /api/events", events(s))
 	routes.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, &service.Error{Kind: service.KindNotFound, Message: "no such call: " + r.Method + " " + r.URL.Path})
@@ -104,13 +105,18 @@ func authenticate(next http.Handler, actors Actors) http.Handler {
 
 type call[Request, Answer any] func(ctx context.Context, actor string, r Request) (Answer, error)
 
-func handle[Request, Answer any](do call[Request, Answer], text func(Answer) string) http.Handler {
+// handle serves an operation. The name that its call has in the journal is that of the
+// route.
+func handle[Request, Answer any](s *service.Service, do call[Request, Answer], text func(Answer) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request Request
-		if !decode(w, r, &request) {
+		actor, name := r.Context().Value(actorKey{}).(string), strings.TrimPrefix(r.URL.Path, "/api/")
+		if err := decode(r, &request); err != nil {
+			s.Misread(r.Context(), actor, name, err)
+			writeError(w, r, err)
 			return
 		}
-		answer, err := do(r.Context(), r.Context().Value(actorKey{}).(string), request)
+		answer, err := service.Follow(r.Context(), s, actor, name, request, func(ctx context.Context) (Answer, error) { return do(ctx, actor, request) })
 		if err != nil {
 			writeError(w, r, err)
 			return
@@ -121,18 +127,17 @@ func handle[Request, Answer any](do call[Request, Answer], text func(Answer) str
 
 // decode reads the call. The JSON is strict: a field with a typo, or text that
 // is not valid UTF-8 and would be altered, is an error and not a surprise.
-func decode(w http.ResponseWriter, r *http.Request, into any) bool {
+func decode(r *http.Request, into any) error {
 	err := json.UnmarshalRead(r.Body, into, json.RejectUnknownMembers(true))
 	if err == nil {
-		return true
+		return nil
 	}
 	message := "the call is not valid: " + strings.TrimPrefix(err.Error(), "json: ")
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		message = fmt.Sprintf("the call is larger than %d bytes", tooLarge.Limit)
 	}
-	writeError(w, r, &service.Error{Kind: service.KindInvalid, Message: message})
-	return false
+	return &service.Error{Kind: service.KindInvalid, Message: message}
 }
 
 func write(w http.ResponseWriter, r *http.Request, status int, answer any, text func() string) {
@@ -177,13 +182,23 @@ type RawRequest struct {
 	Message int `json:"message,omitzero"`
 }
 
+// Asks implements [service.Asker].
+func (r RawRequest) Asks() (about, what string) {
+	return service.ReadRequest{ID: r.ID, Side: r.Side, Message: r.Message}.Asks()
+}
+
 func raw(s *service.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request RawRequest
-		if !decode(w, r, &request) {
+		actor := r.Context().Value(actorKey{}).(string)
+		if err := decode(r, &request); err != nil {
+			s.Misread(r.Context(), actor, "raw", err)
+			writeError(w, r, err)
 			return
 		}
-		raw, err := s.Raw(r.Context(), r.Context().Value(actorKey{}).(string), request.ID, request.Side, request.Message)
+		raw, err := service.Follow(r.Context(), s, actor, "raw", request, func(ctx context.Context) (service.Raw, error) {
+			return s.Raw(ctx, actor, request.ID, request.Side, request.Message)
+		})
 		if err != nil {
 			writeError(w, r, err)
 			return
@@ -204,7 +219,8 @@ func raw(s *service.Service) http.Handler {
 func events(s *service.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct{}
-		if !decode(w, r, &request) {
+		if err := decode(r, &request); err != nil {
+			writeError(w, r, err)
 			return
 		}
 		started, out := false, http.NewResponseController(w)
@@ -247,6 +263,9 @@ func open(s *service.Service) call[OpenRequest, *service.Project] {
 type ExportRequest struct {
 	Path string `json:"path"`
 }
+
+// Asks implements [service.Asker].
+func (r ExportRequest) Asks() (about, what string) { return service.HARRequest{File: r.Path}.Asks() }
 
 func export(s *service.Service) call[ExportRequest, *service.Export] {
 	return func(ctx context.Context, actor string, r ExportRequest) (*service.Export, error) {
