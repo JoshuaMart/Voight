@@ -29,12 +29,14 @@ An offensive HTTP proxy built for an LLM first: raw request engine, live proxy, 
 | Win the race of the gift card lab | See [bench/giftcard](bench/giftcard/README.md) |
 | Solve the parcels lab, on a real Hookd too | See [bench/parcels](bench/parcels/README.md) |
 | Let Claude Code attack the invoices lab | See [bench/invoices](bench/invoices/README.md). It spends the quota of its account |
+| Turn on the Git hook | `pnpm run hooks` once. It puts the lines of code of each brick in `README.md` at each commit. `pnpm run loc` does it by hand |
 | Read the docs | `pnpm run docs:install` once, then `pnpm run docs:dev` |
 | Check the docs | `pnpm run docs:build` (fails on a link to a missing page, not on a missing anchor) |
 
 ## Writing documentation
 
 - `docs/*.md` and `docs/briques/`: French, for the owner, one page per brick, 200 to 500 words. What it does, why, what can be set, what it refuses. No package, type, or table name.
+- `docs/utiliser.md` is the one page with commands, each with its common use. A test fails when one is missing. The options stay in `--help`.
 - `docs/agents/`: English, at most about 1000 words a page. Only what the code does not show at a glance: contracts, ordering, pitfalls, the reason behind a surprising choice. Point to a file or a function; never copy a list the code holds.
 - A table or a Mermaid diagram before prose. Sentence-case headings, no em or en dashes, no decorative bold, no filler, no history.
 - A fact lives on one page; the others link to it. Status lives in `docs/roadmap.md` only.

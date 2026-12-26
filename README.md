@@ -1,4 +1,8 @@
-![Voight](docs/assets/banner.png)
+<p align="center">
+  <img src="docs/assets/logo.svg" width="96" alt="">
+</p>
+
+<h1 align="center">Voight</h1>
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-111111?style=for-the-badge&logo=unlicense&logoColor=FFF" alt="MIT License"></a>
@@ -8,9 +12,15 @@
 </p>
 
 <p align="center">
+  <strong>An offensive HTTP proxy, built for an LLM first.</strong><br>
+  Your agent finds, replays and compares requests. You see everything it does.
+</p>
+
+<p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#connect-an-agent">Connect an agent</a> ·
   <a href="#go-further">Go further</a> ·
+  <a href="#lines-of-code">Lines of code</a> ·
   <a href="docs/README.md">Documentation</a>
 </p>
 
@@ -79,7 +89,7 @@ The agent uses cookies and tokens without seeing them. To let it read them, to d
 
 | To | See |
 | --- | --- |
-| List the commands | `voight help`, then `voight COMMAND --help` |
+| List the commands | `voight help`, then `voight COMMAND --help`, or the [user guide](docs/utiliser.md), in French |
 | Limit the hosts or the rate | `voight configure --help`. By default there is no limit |
 | Send from your own Go program | The [`engine`](engine/doc.go) package, which works alone |
 | Know what is built and what comes next | [Roadmap](docs/roadmap.md), in French |
@@ -89,6 +99,27 @@ The agent uses cookies and tokens without seeing them. To let it read them, to d
 Voight keeps its projects and its tokens in `~/.voight`, or in the folder that `VOIGHT_HOME` names. Do not share it.
 
 Use Voight only on systems that you are allowed to test.
+
+## Lines of code
+
+Without tests, comments, blank lines and copied components. A Git hook updates this table at each commit, once `pnpm run hooks` has turned it on.
+
+<!-- loc:start -->
+| Brick | Lines |
+| --- | ---: |
+| [Raw engine](docs/briques/moteur.md) | 4,819 |
+| [Scope and rate](docs/briques/scope.md) | 132 |
+| [Sitemap](docs/briques/sitemap.md) | 2,108 |
+| [Callbacks](docs/briques/oob.md) | 1,990 |
+| [Agent interface](docs/briques/interface-agent.md) | 1,271 |
+| [Identities and masking](docs/briques/identites.md) | 3,234 |
+| [Live proxy](docs/briques/proxy.md) | 4,234 |
+| [Repeater](docs/briques/repeater.md) | 3,984 |
+| [History](docs/briques/historique.md) | 5,614 |
+| [Web interface](docs/briques/ui.md) | 4,597 |
+| Shared: daemon, API, command line | 3,133 |
+| Total | 35,116 |
+<!-- loc:end -->
 
 ## License
 

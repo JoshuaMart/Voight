@@ -9,11 +9,12 @@ Voight est un proxy HTTP offensif pensé d'abord pour être piloté par un LLM. 
 
 ## À lire dans l'ordre
 
-1. [Vision](vision.md) : à quoi sert Voight, et ce qu'il ne fait pas.
-2. [Architecture](architecture.md) : les morceaux et le trajet d'une requête.
-3. [Décisions](decisions.md) : ce qui est acté, et pourquoi.
-4. [À trancher](a-trancher.md) : les questions encore ouvertes, s'il y en a.
-5. [Roadmap](roadmap.md) : l'ordre de construction, et où on en est.
+1. [Utiliser Voight](utiliser.md) : installer, faire un premier test, et la liste des commandes.
+2. [Vision](vision.md) : à quoi sert Voight, et ce qu'il ne fait pas.
+3. [Architecture](architecture.md) : les morceaux et le trajet d'une requête.
+4. [Décisions](decisions.md) : ce qui est acté, et pourquoi.
+5. [À trancher](a-trancher.md) : les questions encore ouvertes, s'il y en a.
+6. [Roadmap](roadmap.md) : l'ordre de construction, et où on en est.
 
 ## Les briques
 

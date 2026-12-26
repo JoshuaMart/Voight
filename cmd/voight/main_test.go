@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -503,5 +504,25 @@ func TestInterface(t *testing.T) {
 	address, _, err := daemon.Home(home).Find("")
 	if want := `"http://` + address + `/#token=` + strings.TrimSpace(string(token)) + `"`; err != nil || !strings.Contains(strings.ReplaceAll(string(page), `\/`, "/"), want) {
 		t.Errorf("got %s, %v", page, err)
+	}
+}
+
+// The page for the owner has every command, and none that is gone.
+func TestCommandsAreInTheGuide(t *testing.T) {
+	guide, err := os.ReadFile("../../docs/utiliser.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(text, pattern string) []string {
+		var all []string
+		for _, found := range regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1) {
+			all = append(all, found[1])
+		}
+		slices.Sort(all)
+		return slices.Compact(all)
+	}
+	real := names(usage, `(?m)^  voight ([a-z]+)`)
+	if got := names(string(guide), "(?m)^\\| `voight ([a-z]+)"); len(real) < 10 || !slices.Equal(got, real) {
+		t.Errorf("the guide has  %v\nthe program has %v", got, real)
 	}
 }

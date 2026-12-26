@@ -311,6 +311,7 @@ func reflecting(t *testing.T, given string, http2 bool) string {
 		w.WriteHeader(302)
 	})
 	site.HandleFunc("/reflect", func(w http.ResponseWriter, r *http.Request) {
+		w.Header()["Date"] = nil // two answers would differ by it when the second changes
 		q := r.URL.Query()
 		pad, _ := strconv.Atoi(q.Get("pad"))
 		_, session, _ := strings.Cut(strings.Join(r.Header["Cookie"], "; "), "session=")

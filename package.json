@@ -4,6 +4,8 @@
   "license": "MIT",
   "scripts": {
     "check": "pnpm run check:format && go vet ./... && go test -race ./... && pnpm run web:check && pnpm run docs:build",
+    "hooks": "git config core.hooksPath .githooks",
+    "loc": "node scripts/loc.mjs",
     "check:format": "test -z \"$(gofmt -l . | tee /dev/stderr)\"",
     "web:install": "pnpm --dir web install",
     "web:dev": "pnpm --dir web dev",

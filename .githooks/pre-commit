@@ -1,0 +1,6 @@
+#!/bin/sh
+# Puts the lines of code of each brick in README.md, in the commit itself. It never stops
+# a commit.
+command -v node >/dev/null || { echo "pre-commit: no node, the lines of code of README.md stay as they are" >&2; exit 0; }
+node scripts/loc.mjs --staged || echo "pre-commit: the lines of code of README.md stay as they are" >&2
+exit 0
