@@ -50,7 +50,7 @@ At the opening of a file, whatever has no end is completed from the journal, wit
 
 | Case | What the record says |
 | --- | --- |
-| A send in the journal | It left |
+| A send in the journal | It left. Its step is `complete` when all of its bytes are there. That of a request of HTTP/2 stays `interrupted`: nothing says how many bytes its frames had |
 | A send of a sequence that is not there | `written` is NULL: it may have left just before the crash. Its requests appear in the history, without a response |
 | HTTP/2 | The journal has the parts of each stream, by lane, and the listings are made from them. A body that waited for the window and is not there did not leave |
 | A message cut at 10 MB | Its size, and no hash: nothing tells what the end was. While it goes by, the size is noted every 4 MB |

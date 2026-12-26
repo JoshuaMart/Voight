@@ -58,6 +58,15 @@ func (p *project) readFor(ctx context.Context, actor string) (*reader, error) {
 	if p.clear(actor) {
 		return &reader{project: p}, nil
 	}
+	index, err := p.learned(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &reader{project: p, secrets: index}, nil
+}
+
+// learned returns the secrets of the project, those recorded a moment ago included.
+func (p *project) learned(ctx context.Context) (*mask.Index, error) {
 	s := &p.secrets
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -68,7 +77,16 @@ func (p *project) readFor(ctx context.Context, actor string) (*reader, error) {
 	if err := s.refresh(ctx, p.store); err != nil {
 		return nil, p.failure(ctx, fmt.Errorf("the secrets of the project cannot be read, so nothing is shown: %w", err))
 	}
-	return &reader{project: p, secrets: s.index}, nil
+	return s.index, nil
+}
+
+// learn brings the secrets up to date with what was recorded during the call.
+func (v *reader) learn(ctx context.Context) error {
+	if v.secrets == nil {
+		return nil
+	}
+	_, err := v.learned(ctx)
+	return err
 }
 
 func (p *project) clear(actor string) bool {
@@ -323,7 +341,7 @@ func show[Answer any](v *reader, answer *Answer, err *error) {
 	}
 	// The operation may have recorded new secrets. An answer is masked even for a
 	// caller that left.
-	if _, failed := v.readFor(context.Background(), ""); failed != nil {
+	if failed := v.learn(context.Background()); failed != nil {
 		var none Answer
 		*answer, *err = none, failed
 		return

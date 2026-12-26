@@ -7,6 +7,7 @@
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import ActorMark from './ActorMark.svelte';
 	import Beside from './Beside.svelte';
+	import RawToggle from './RawToggle.svelte';
 	import Response from './Response.svelte';
 	import Side from './Side.svelte';
 	import { Shown } from '#lib/exchange.svelte.js';
@@ -27,7 +28,7 @@
 	const reading = $derived(shown.reading);
 	const e = $derived(reading?.exchange);
 	// A plain send is a sequence too, which says nothing more.
-	const several = $derived(!!e?.sequence && page.route.id !== '/sequences/[[id]]' && history.exchanges.some((x) => x.sequence === e.sequence && x.id !== e.id));
+	const several = $derived(!!e?.sequence && page.route.id !== '/sequences/[[id]]' && history.all.some((x) => x.sequence === e.sequence && x.id !== e.id));
 	const tabs = $derived([{ key: 'content', name: 'Request and response', count: 0 }, ...shown.tabs]);
 	const current = $derived(tabs.some((t) => t.key === tab) ? tab : 'content');
 </script>
@@ -53,11 +54,9 @@
 		{#if current === 'content'}
 			<Tabs.Content value="content" class="grid min-h-0 flex-1 grid-cols-2">
 				<div class="overflow-auto px-4 py-3">
-					<div class="text-muted-foreground mb-2 flex gap-3.5">
-						<button class={['hover:text-foreground', !raw && 'text-foreground']} aria-pressed={!raw} onclick={() => (raw = false)}>Pretty</button>
-						<button class={['hover:text-foreground', raw && 'text-foreground']} aria-pressed={raw} onclick={() => (raw = true)}>Raw</button>
+					<RawToggle bind:raw>
 						{#if reading.secrets}<span class="ml-auto truncate" title="Names replaced by their values">{reading.secrets.join(', ')}</span>{/if}
-					</div>
+					</RawToggle>
 					{#each e.rules as rule, i (i)}<p class="text-muted-foreground mb-2">{rule}</p>{/each}
 					{#if reading.request}<Side id={e.id} side="request" read={shown.request} {raw} marks={shown.marks} />{:else}<p class="text-muted-foreground">No request was read here.</p>{/if}
 				</div>

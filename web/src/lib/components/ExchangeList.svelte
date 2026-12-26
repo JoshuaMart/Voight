@@ -8,6 +8,8 @@
 	import { accountsOf } from '#lib/draft.js';
 	import { actor, date, size, time, url } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
+	import { project } from '#lib/project.svelte.js';
+	import { countsOf } from '#lib/sequence.js';
 	import type { Exchange } from '#lib/types.js';
 
 	let { show, repeat }: { show: (id: string, tab?: string) => void; repeat: (id: string, as?: string) => void } = $props();
@@ -42,7 +44,7 @@
 		if (!list) return;
 		top = list.scrollTop;
 		anchor = history.rows[Math.floor(top / height)]?.key;
-		if (list.scrollHeight - top - room < 40 * height) history.more();
+		if (list.scrollHeight - top - room < 40 * height) history.older();
 	}
 
 	// The row chosen with the keyboard, or from elsewhere, comes into view.
@@ -55,9 +57,9 @@
 	});
 
 	const statuses = (all: Exchange[]) => {
-		const counts = new Map<string, number>();
-		for (const e of all) counts.set(String(e.status ?? 'no answer'), (counts.get(String(e.status ?? 'no answer')) ?? 0) + 1);
-		return [...counts].map(([s, n]) => `${n} \u00d7 ${s}`).join(', ');
+		const counts: Record<string, number> = {};
+		for (const { status = 0 } of all) counts[status] = (counts[status] ?? 0) + 1;
+		return countsOf(counts);
 	};
 
 	const columns =
@@ -148,7 +150,7 @@
 			<ContextMenu.Content class="w-60">
 				<ContextMenu.Item onSelect={() => show(e.id)}>Open {e.id}</ContextMenu.Item>
 				<ContextMenu.Item onSelect={() => repeat(e.id)}>Open in Repeater<ContextMenu.Shortcut>r</ContextMenu.Shortcut></ContextMenu.Item>
-				{#each accountsOf(history.identities, e.host) as name (name)}<ContextMenu.Item onSelect={() => repeat(e.id, name)}>Replay as {name}</ContextMenu.Item>{/each}
+				{#each accountsOf(project.identities, e.host) as name (name)}<ContextMenu.Item onSelect={() => repeat(e.id, name)}>Replay as {name}</ContextMenu.Item>{/each}
 				<ContextMenu.Item onSelect={() => repeat(e.id, 'anonymous')}>Replay as anonymous</ContextMenu.Item>
 				<ContextMenu.Item onSelect={() => goto('/settings?account=' + e.id)}>Save its account</ContextMenu.Item>
 				{#if !e.not_sent || e.base || e.callbacks || e.sequence}<ContextMenu.Separator />{/if}

@@ -3,6 +3,7 @@
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import Accounts from './Accounts.svelte';
 	import Beside from './Beside.svelte';
+	import RawToggle from './RawToggle.svelte';
 	import Response from './Response.svelte';
 	import Side from './Side.svelte';
 	import { Shown } from '#lib/exchange.svelte.js';
@@ -57,11 +58,9 @@
 			<p class="text-muted-foreground">{shown.error}</p>
 		{:else if reading}
 			{#if current === 'response' || current === 'request'}
-				<div class="text-muted-foreground mb-2 flex gap-3.5">
-					<button class={['hover:text-foreground', !raw && 'text-foreground']} aria-pressed={!raw} onclick={() => (raw = false)}>Pretty</button>
-					<button class={['hover:text-foreground', raw && 'text-foreground']} aria-pressed={raw} onclick={() => (raw = true)}>Raw</button>
+				<RawToggle bind:raw>
 					{#if said?.as}<span class="ml-auto truncate" title={[...(said.as.removed ?? []).map((n) => 'removed ' + n), ...(said.as.added ?? []).map((n) => 'added ' + n)].join('\n')}>sent as {said.as.name}</span>{/if}
-				</div>
+				</RawToggle>
 				{#if said?.as}
 					{#if said.as.doubt}<p class="text-wait mb-2">{said.as.doubt}</p>{/if}
 					{#if said.as.suspects}<p class="text-wait mb-2">Kept, and may identify the original account: {said.as.suspects.join(', ')}</p>{/if}

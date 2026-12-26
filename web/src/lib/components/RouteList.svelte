@@ -1,7 +1,9 @@
 <script lang="ts">
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
+	import { origin } from '#lib/format.js';
+	import { countsOf } from '#lib/sequence.js';
 	import { sitemap } from '#lib/sitemap.svelte.js';
-	import { nameOf, origin, split, statusesOf } from '#lib/sitemap.js';
+	import { nameOf, split, statusesOf } from '#lib/sitemap.js';
 	import type { Route } from '#lib/types.js';
 
 	let { chosen, show, repeat }: { chosen: number; show: (id: string) => void; repeat: (id: string) => void } = $props();
@@ -29,7 +31,7 @@
 	<span class="text-muted-foreground truncate font-mono text-xs">{r.method}</span>
 	<span class="truncate font-mono text-xs" title={origin(r) + r.path}>{r.path}</span>
 	<span class="truncate">
-		{#each r.called as who (who.as)}<span class="mr-3" title={Object.entries(who.statuses).map(([s, n]) => `${n} \u00d7 ${s === '0' ? 'no answer' : s}`).join(', ')}>{who.as} <span class="text-muted-foreground">{statusesOf(who.statuses).join(' ')}</span></span>{/each}
+		{#each r.called as who (who.as)}<span class="mr-3" title={countsOf(who.statuses)}>{who.as} <span class="text-muted-foreground">{statusesOf(who.statuses).join(' ')}</span></span>{/each}
 		{#if r.not_called}<span class="text-muted-foreground">never {r.not_called.join(', ')}</span>{/if}
 	</span>
 	<span class={['text-right', !r.replays && 'text-muted-foreground']}>{r.replays || (r.probed ? '' : 'none')}</span>

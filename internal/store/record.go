@@ -123,12 +123,26 @@ func describe(step engine.Step) (kind string, detail StepDetail) {
 	return "close", StepDetail{}
 }
 
+// A saver writes exchanges and the end of their connection. They have the same origin:
+// a sequence, or the browser.
+type saver struct {
+	clock               clock
+	sequence            int64 // 0 for the browser
+	base                int64 // the exchange that the sequence replays, or 0
+	actor, scheme, host string
+	port                int
+}
+
+// saver returns that of the exchanges of a plan, which has no sequence yet.
+func (p *Plan) saver() saver {
+	return saver{clock: clock{time.Now()}, base: p.Base, actor: p.Actor, scheme: p.Scheme, host: p.Host, port: p.Port}
+}
+
 // A Recording is a sequence being recorded. It observes the engine, so that a
 // crash loses nothing of what it reported.
 type Recording struct {
+	saver
 	store       *Store
-	clock       clock
-	id          int64
 	plan        Plan
 	connections []int64
 	failed      func(error)
@@ -150,7 +164,7 @@ func (s *Store) Begin(plan Plan, failed func(error)) (*Recording, error) {
 		return nil, err
 	}
 	r := &Recording{
-		store: s, clock: clock{time.Now()}, plan: plan, failed: failed,
+		saver: plan.saver(), store: s, plan: plan, failed: failed,
 		received: make([]int64, len(plan.Connections)),
 		wake:     make(chan struct{}, 1), stop: make(chan struct{}), over: make(chan struct{}),
 	}
@@ -162,18 +176,18 @@ func (s *Store) Begin(plan Plan, failed func(error)) (*Recording, error) {
 }
 
 // ID identifies the sequence.
-func (r *Recording) ID() int64 { return r.id }
+func (r *Recording) ID() int64 { return r.sequence }
 
 func (r *Recording) begin(tx *sql.Tx) (err error) {
 	p, now := r.plan, r.clock.at(r.clock.base)
-	r.id, err = insert(tx, "INSERT INTO sequence (actor, at, scheme, host, port, base_id, call_id, sent_as) VALUES (?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?)", p.Actor, now, p.Scheme, p.Host, p.Port, p.Base, p.Call, p.As)
+	r.sequence, err = insert(tx, "INSERT INTO sequence (actor, at, scheme, host, port, base_id, call_id, sent_as) VALUES (?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?)", p.Actor, now, p.Scheme, p.Host, p.Port, p.Base, p.Call, p.As)
 	if err != nil {
 		return err
 	}
 	r.connections = nil
 	for i, c := range p.Connections {
 		id, err := insert(tx, "INSERT INTO connection (sequence_id, position, name, actor, scheme, host, port, protocol) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-			r.id, i, c.ID, p.Actor, p.Scheme, p.Host, p.Port, protocolOf(c))
+			r.sequence, i, c.ID, p.Actor, p.Scheme, p.Host, p.Port, protocolOf(c))
 		if err != nil {
 			return err
 		}
@@ -208,7 +222,7 @@ func (r *Recording) begin(tx *sql.Tx) (err error) {
 	}
 	for i := range p.Hooks {
 		h := &p.Hooks[i]
-		if _, err := insertHook(tx, &h.Hook, r.id, r.connections[h.Connection], h.Step); err != nil {
+		if _, err := insertHook(tx, &h.Hook, r.sequence, r.connections[h.Connection], h.Step); err != nil {
 			return err
 		}
 	}
@@ -424,7 +438,7 @@ func (r *Recording) Finish(result *engine.Result, runErr error) error {
 				}
 			}
 		}
-		_, err := tx.Exec("UPDATE sequence SET ended_at = ?, outcome = ?, error = ? WHERE id = ?", now, outcome, reason, r.id)
+		_, err := tx.Exec("UPDATE sequence SET ended_at = ?, outcome = ?, error = ? WHERE id = ?", now, outcome, reason, r.sequence)
 		return err
 	}
 	err := r.store.update(r.finish)
@@ -465,25 +479,25 @@ func (r *Recording) abandon(tx *sql.Tx, runErr error) error {
 // Refuse records a sequence that Voight does not send, with the reason, and
 // returns its identifier.
 func (s *Store) Refuse(plan Plan, reason string) (int64, error) {
-	r := &Recording{store: s, clock: clock{time.Now()}, plan: plan}
+	v := plan.saver()
 	err := s.update(func(tx *sql.Tx) (err error) {
-		now := r.clock.at(r.clock.base)
-		r.id, err = insert(tx, "INSERT INTO sequence (actor, at, ended_at, scheme, host, port, outcome, error, base_id, call_id, sent_as) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?)",
+		now := v.clock.at(v.clock.base)
+		v.sequence, err = insert(tx, "INSERT INTO sequence (actor, at, ended_at, scheme, host, port, outcome, error, base_id, call_id, sent_as) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?)",
 			plan.Actor, now, now, plan.Scheme, plan.Host, plan.Port, OutcomeRefused, reason, plan.Base, plan.Call, plan.As)
 		for _, c := range plan.Connections {
 			if err == nil {
-				err = r.saveUnsent(tx, nil, c, reason)
+				err = v.saveUnsent(tx, nil, c, reason)
 			}
 		}
 		return err
 	})
-	return r.id, err
+	return v.sequence, err
 }
 
 // saveUnsent records the requests of a connection that sent nothing.
-func (r *Recording) saveUnsent(tx *sql.Tx, connection any, plan engine.Connection, reason string) error {
+func (v *saver) saveUnsent(tx *sql.Tx, connection any, plan engine.Connection, reason string) error {
 	if plan.Protocol == engine.ProtocolHTTP2 {
-		return r.saveUnsentStreams(tx, connection, plan, reason)
+		return v.saveUnsentStreams(tx, connection, plan, reason)
 	}
 	var data []byte
 	for _, step := range plan.Steps {
@@ -498,7 +512,7 @@ func (r *Recording) saveUnsent(tx *sql.Tx, connection any, plan engine.Connectio
 			req.Raw = append(req.Raw[:len(req.Raw):len(req.Raw)], rest...)
 			reason += fmt.Sprintf(" (the last %d bytes of this record are not read as requests)", len(rest))
 		}
-		exchange, err := r.saveExchange(tx, connection, 0, engine.Exchange{Request: req}, "", reason, tail{})
+		exchange, err := v.saveExchange(tx, connection, 0, engine.Exchange{Request: req}, "", reason, tail{})
 		if err != nil {
 			return err
 		}
@@ -610,28 +624,28 @@ func saveWrites(tx *sql.Tx, connection int64, step, start int, written any, writ
 
 // saveReading records the exchanges of a connection and its end, and forgets its
 // journal.
-func (r *Recording) saveReading(tx *sql.Tx, id int64, reading engine.Reading, outcome, ending, reason string, endedAt any) error {
+func (v *saver) saveReading(tx *sql.Tx, id int64, reading engine.Reading, outcome, ending, reason string, endedAt any) error {
 	var exchanges []int64
 	for _, e := range reading.Exchanges {
-		exchange, err := r.savePair(tx, id, 0, e, ending, tail{})
+		exchange, err := v.savePair(tx, id, 0, e, ending, tail{})
 		if err != nil {
 			return err
 		}
 		exchanges = append(exchanges, exchange)
 	}
-	return r.saveEnd(tx, id, exchanges, reading, 0, outcome, reason, endedAt)
+	return v.saveEnd(tx, id, exchanges, reading, 0, outcome, reason, endedAt)
 }
 
 // saveEnd records the end of a connection, whose exchanges are recorded. missing is how
 // many bytes of the leftover were not kept.
-func (r *Recording) saveEnd(tx *sql.Tx, id int64, exchanges []int64, reading engine.Reading, missing int64, outcome, reason string, endedAt any) error {
+func (v *saver) saveEnd(tx *sql.Tx, id int64, exchanges []int64, reading engine.Reading, missing int64, outcome, reason string, endedAt any) error {
 	var leftover, with any
 	if len(reading.Leftover) > 0 {
 		blob, err := putCut(tx, reading.Leftover, int64(len(reading.Leftover))+missing)
 		if err != nil {
 			return err
 		}
-		exchange, err := r.leftoverExchange(tx, id, exchanges, reading)
+		exchange, err := v.leftoverExchange(tx, id, exchanges, reading)
 		if err != nil {
 			return err
 		}
@@ -639,7 +653,7 @@ func (r *Recording) saveEnd(tx *sql.Tx, id int64, exchanges []int64, reading eng
 	}
 	if _, err := tx.Exec(`UPDATE connection SET outcome = ?, error = ?, ended_at = ?, unparsed = ?, leftover_id = ?, leftover_at = ?,
 		leftover_exchange_id = ? WHERE id = ?`,
-		outcome, reason, endedAt, len(reading.Unparsed), leftover, r.clock.at(reading.LeftoverAt), with, id); err != nil {
+		outcome, reason, endedAt, len(reading.Unparsed), leftover, v.clock.at(reading.LeftoverAt), with, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec("DELETE FROM journal WHERE connection_id = ?", id)
@@ -649,7 +663,7 @@ func (r *Recording) saveEnd(tx *sql.Tx, id int64, exchanges []int64, reading eng
 // leftoverExchange returns the exchange that a leftover is read and searched
 // with: the last one answered, else the last one. A target that speaks without
 // being asked anything gets one, without a request nor a response.
-func (r *Recording) leftoverExchange(tx *sql.Tx, id int64, exchanges []int64, reading engine.Reading) (int64, error) {
+func (v *saver) leftoverExchange(tx *sql.Tx, id int64, exchanges []int64, reading engine.Reading) (int64, error) {
 	for i := len(exchanges) - 1; i >= 0; i-- {
 		if reading.Exchanges[i].Response != nil {
 			return exchanges[i], nil
@@ -663,11 +677,11 @@ func (r *Recording) leftoverExchange(tx *sql.Tx, id int64, exchanges []int64, re
 	if err := tx.QueryRow("SELECT max(exchange_id) FROM response WHERE connection_id = ? AND interim = 0", id).Scan(&answered); err != nil || answered.Valid {
 		return answered.Int64, err
 	}
-	exchange, err := r.saveExchange(tx, id, 0, engine.Exchange{}, OutcomeUnread, "", tail{})
+	exchange, err := v.saveExchange(tx, id, 0, engine.Exchange{}, OutcomeUnread, "", tail{})
 	if err != nil || reading.LeftoverAt.IsZero() {
 		return exchange, err
 	}
-	_, err = tx.Exec("UPDATE exchange SET at = ? WHERE id = ?", r.clock.at(reading.LeftoverAt), exchange)
+	_, err = tx.Exec("UPDATE exchange SET at = ? WHERE id = ?", v.clock.at(reading.LeftoverAt), exchange)
 	return exchange, err
 }
 
@@ -676,7 +690,7 @@ func (r *Recording) leftoverExchange(tx *sql.Tx, id int64, exchanges []int64, re
 type tail struct{ request, response int64 }
 
 // savePair records an exchange, or completes the one known.
-func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Exchange, ending string, cut tail) (int64, error) {
+func (v *saver) savePair(tx *sql.Tx, connection, known int64, e engine.Exchange, ending string, cut tail) (int64, error) {
 	if e.Response != nil && e.Response.Complete {
 		ending = string(engine.OutcomeComplete)
 	} else if e.Reset != "" {
@@ -684,7 +698,7 @@ func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Excha
 	} else if ending == string(engine.OutcomeComplete) {
 		ending = OutcomeUnread
 	}
-	id, err := r.saveExchange(tx, connection, known, e, ending, "", cut)
+	id, err := v.saveExchange(tx, connection, known, e, ending, "", cut)
 	if err != nil {
 		return 0, err
 	}
@@ -696,7 +710,7 @@ func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Excha
 			return 0, err
 		}
 		if _, err := tx.Exec("INSERT INTO request (exchange_id, connection_id, listing_id, size, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			id, connection, blob, size, r.clock.at(q.Start), r.clock.at(q.End), q.Complete); err != nil {
+			id, connection, blob, size, v.clock.at(q.Start), v.clock.at(q.End), q.Complete); err != nil {
 			return 0, err
 		}
 		if err := linkHooks(tx, connection, id, listing); err != nil {
@@ -706,7 +720,7 @@ func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Excha
 		if _, err := tx.Exec(`INSERT INTO request (exchange_id, connection_id, start, size, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (exchange_id) DO UPDATE SET start = excluded.start, size = excluded.size, started_at = excluded.started_at,
 			ended_at = excluded.ended_at, complete = excluded.complete`,
-			id, connection, q.Offset, int64(len(q.Raw))+cut.request, r.clock.at(q.Start), r.clock.at(q.End), q.Complete); err != nil {
+			id, connection, q.Offset, int64(len(q.Raw))+cut.request, v.clock.at(q.Start), v.clock.at(q.End), q.Complete); err != nil {
 			return 0, err
 		}
 		if err := linkHooks(tx, connection, id, q.Raw); err != nil {
@@ -729,7 +743,7 @@ func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Excha
 			}
 		}
 		if _, err := tx.Exec("INSERT INTO response (exchange_id, connection_id, interim, start, head, blob_id, method, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			id, connection, p != e.Response, p.Offset, headOf(p), body, methodOf(e.Request), r.clock.at(p.Start), r.clock.at(p.End), p.Complete); err != nil {
+			id, connection, p != e.Response, p.Offset, headOf(p), body, methodOf(e.Request), v.clock.at(p.Start), v.clock.at(p.End), p.Complete); err != nil {
 			return 0, err
 		}
 	}
@@ -753,14 +767,14 @@ func methodOf(req *engine.Request) string {
 }
 
 // saveExchange records the line of an exchange, or completes the one known.
-func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engine.Exchange, outcome, unsent string, cut tail) (int64, error) {
-	at := r.clock.at(r.clock.base)
+func (v *saver) saveExchange(tx *sql.Tx, connection any, known int64, e engine.Exchange, outcome, unsent string, cut tail) (int64, error) {
+	at := v.clock.at(v.clock.base)
 	var requestSize, responseSize int64
 	var wait any
 	if q := e.Request; q != nil {
 		requestSize = int64(sizeOf(q)) + cut.request
 		if !q.Start.IsZero() {
-			at = r.clock.at(q.Start)
+			at = v.clock.at(q.Start)
 		}
 	}
 	if p := e.Response; p != nil {
@@ -768,7 +782,7 @@ func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engi
 		if e.Request != nil && !e.Request.End.IsZero() && !p.Start.IsZero() {
 			wait = max(0, int64(p.Start.Sub(e.Request.End)))
 		} else if e.Request == nil && !p.Start.IsZero() {
-			at = r.clock.at(p.Start)
+			at = v.clock.at(p.Start)
 		}
 	}
 	d := derive(e.Request, e.Response)
@@ -782,11 +796,11 @@ func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engi
 		return known, err
 	}
 	var sequence, base any // NULL for the browser
-	if r.id != 0 {
-		sequence = r.id
+	if v.sequence != 0 {
+		sequence = v.sequence
 	}
-	if r.plan.Base != 0 {
-		base = r.plan.Base
+	if v.base != 0 {
+		base = v.base
 	}
 	protocol := engine.ProtocolHTTP1
 	if e.Request != nil && e.Request.Framing == engine.FramingStream || e.Stream != 0 {
@@ -794,7 +808,7 @@ func (r *Recording) saveExchange(tx *sql.Tx, connection any, known int64, e engi
 	}
 	return insert(tx, `INSERT INTO exchange (sequence_id, connection_id, base_id, actor, at, scheme, host, port, assumed, unsent, outcome,
 		request_size, response_size, wait, method, path, status, type, protocol, stream, reset) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sequence, connection, base, r.plan.Actor, at, r.plan.Scheme, r.plan.Host, r.plan.Port, e.Assumed, unsent, outcome,
+		sequence, connection, base, v.actor, at, v.scheme, v.host, v.port, e.Assumed, unsent, outcome,
 		requestSize, responseSize, wait, d.method, d.path, d.status, d.contentType, protocol, e.Stream, e.Reset)
 }
 

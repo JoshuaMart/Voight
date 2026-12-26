@@ -18,7 +18,7 @@ vi.mock('./api.js', () => ({
 }));
 
 const { CallError } = await import('./api.js');
-const { history } = await import('./history.svelte.js');
+const { project } = await import('./project.svelte.js');
 const { everyone, repeater, Tab } = await import('./repeater.svelte.js');
 
 const turn = async () => {
@@ -46,7 +46,7 @@ const edit = (value: string): Edit => ({ op: 'set', part: 'query', name: 'id', v
 beforeEach(() => {
 	vi.useFakeTimers();
 	daemon.waiting.length = 0;
-	history.identities = [];
+	project.identities = [];
 });
 
 function fromExchange() {
@@ -110,7 +110,7 @@ test('the accounts left out of a send are said', async () => {
 	const tab = fromExchange();
 	tab.as = everyone;
 	for (const count of [9, 11]) {
-		history.identities = Array.from({ length: count }, (_, i) => ({ name: 'user' + i, hosts: ['lab.test'] })) as never;
+		project.identities = Array.from({ length: count }, (_, i) => ({ name: 'user' + i, hosts: ['lab.test'] })) as never;
 		const sent = tab.send();
 		const { request, answer } = await asked('replay');
 		expect(request.as?.length).toBe(10);
@@ -198,7 +198,7 @@ test('one send at a time, and one that is cancelled is still to send', async () 
 test('an account goes only where its secrets may', async () => {
 	const tab = fromExchange();
 	tab.as = everyone;
-	history.identities = [{ name: 'bob', hosts: ['lab.test'] }, { name: 'eve', hosts: ['other.test'] }] as never;
+	project.identities = [{ name: 'bob', hosts: ['lab.test'] }, { name: 'eve', hosts: ['other.test'] }] as never;
 	const sent = tab.send();
 	const { request, answer } = await asked('replay');
 	expect(request.as).toEqual(['bob', 'anonymous']);

@@ -14,7 +14,7 @@ vi.mock('./api.js', () => ({
 		})
 }));
 
-const { history } = await import('./history.svelte.js');
+const { project } = await import('./project.svelte.js');
 const { sitemap } = await import('./sitemap.svelte.js');
 
 const route = (i: number): Route => ({
@@ -87,7 +87,7 @@ test('another question does not wait for the answer to the one before', async ()
 
 test('a filter stays as long as the project does', async () => {
 	vi.stubGlobal('document', { hidden: false, addEventListener: () => {}, removeEventListener: () => {} });
-	history.follow(new AbortController().signal);
+	project.follow(new AbortController().signal);
 	await vi.advanceTimersByTimeAsync(0);
 	daemon.changed('first');
 	sitemap.set({ left: 'route' });
@@ -102,19 +102,4 @@ test('those set apart are asked for alone', () => {
 	sitemap.set({ left: 'probed' });
 	expect(daemon.waiting[0].request).toMatchObject({ probed: true });
 	expect(daemon.waiting[0].request.not_tried).toBeUndefined();
-});
-
-test('an exchange of another project does not stay enlarged', async () => {
-	vi.stubGlobal('document', { hidden: false, addEventListener: () => {}, removeEventListener: () => {} });
-	history.follow(new AbortController().signal);
-	await vi.advanceTimersByTimeAsync(0);
-	daemon.changed('one');
-	history.selected = 'e1';
-	history.wide = true;
-	daemon.changed('one');
-	expect(history.wide).toBe(true);
-	daemon.changed('two');
-	expect(history.selected).toBe('');
-	expect(history.wide).toBe(false);
-	vi.unstubAllGlobals();
 });

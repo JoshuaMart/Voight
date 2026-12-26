@@ -342,17 +342,42 @@ func identitySecret(identity *store.Identity, kind, name string) ([]byte, error)
 	return nil, fmt.Errorf("the identity %s has no such %s, there are %q", identity.Name, kind, names)
 }
 
-// exchangeSecret takes a value from an exchange, if allowed accepts its host.
-func (p *reader) exchangeSecret(ctx context.Context, id int64, kind, name string, allowed func(host string) error) ([]byte, error) {
-	owner := exchangeID(id)
+// sourceMessage returns the request or the final response of an exchange, to take a value from
+// it, or nil when it has none. The value would leave for another place: allowed accepts
+// the host of the exchange first.
+func (p *reader) sourceMessage(ctx context.Context, id int64, response bool, allowed func(host string) error) (*message, error) {
 	e, err := p.store.Exchange(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, fmt.Errorf("%s does not exist in this project", owner)
+		return nil, fmt.Errorf("%s does not exist in this project", exchangeID(id))
 	}
 	if err != nil {
 		return nil, err
 	}
 	if err := allowed(e.Host); err != nil {
+		return nil, err
+	}
+	if response {
+		responses, err := p.store.Responses(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return final(responses), nil
+	}
+	stored, err := p.store.Request(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return newRequest(parseRequest(stored.Bytes, stored.Listing), stored), nil
+}
+
+// exchangeSecret takes a value from an exchange, if allowed accepts its host.
+func (p *reader) exchangeSecret(ctx context.Context, id int64, kind, name string, allowed func(host string) error) ([]byte, error) {
+	owner := exchangeID(id)
+	m, err := p.sourceMessage(ctx, id, kind == mask.SetCookie, allowed)
+	if err != nil {
 		return nil, err
 	}
 	header := kind
@@ -363,26 +388,13 @@ func (p *reader) exchangeSecret(ctx context.Context, id int64, kind, name string
 		header = name
 	}
 	var headers []string
-	if kind == mask.SetCookie {
-		responses, err := p.store.Responses(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if resp := final(responses); resp != nil {
-			for _, h := range resp.Lookup(kind) {
-				pair, _, _ := strings.Cut(h.Value.String(), ";")
-				headers = append(headers, pair)
+	if m != nil {
+		for _, h := range m.Lookup(header) {
+			value := h.Value.String()
+			if kind == mask.SetCookie {
+				value, _, _ = strings.Cut(value, ";") // its attributes follow
 			}
-		}
-	} else {
-		stored, err := p.store.Request(ctx, id)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, err
-		}
-		if err == nil {
-			for _, h := range parseRequest(stored.Bytes, stored.Listing).Lookup(header) {
-				headers = append(headers, h.Value.String())
-			}
+			headers = append(headers, value)
 		}
 	}
 	cookies := kind == mask.Cookie || kind == mask.SetCookie

@@ -6,8 +6,8 @@
 	import RuleForm from '#lib/components/RuleForm.svelte';
 	import SettingField from '#lib/components/SettingField.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
-	import { actor, date, when } from '#lib/format.js';
-	import { history } from '#lib/history.svelte.js';
+	import { actor, date, plural, when } from '#lib/format.js';
+	import { project } from '#lib/project.svelte.js';
 	import { accountWords, changeWords, chrome, listOf, rateOf, ruleWords } from '#lib/settings.js';
 	import { settings } from '#lib/settings.svelte.js';
 	import type { Rule } from '#lib/types.js';
@@ -34,31 +34,31 @@
 		return () => clearInterval(tick);
 	});
 	$effect(() => {
-		if (history.version) untrack(() => settings.refresh());
+		if (project.version) untrack(() => settings.refresh());
 	});
 	$effect(() => {
 		if (c && exchange) untrack(() => accountsAt?.scrollIntoView({ block: 'start' }));
 	});
 
 	// What is open or typed is for one project: another one has rules with the same numbers.
-	let project = '';
+	let before = '';
 	$effect(() => {
 		const now = c?.project ?? '';
 		untrack(() => {
-			if (project && project !== now) {
+			if (before && before !== now) {
 				rule = leaving = '';
 				refused = undefined;
 				closeAccount();
 			}
-			project = now;
+			before = now;
 		});
 	});
 
 	const hosts = (list: string[] | null | undefined) => (list ?? []).join(', ');
-	const set = (name: string, project: string) => (text: string) => settings.change({ [name]: listOf(text) }, project);
-	const setRate = (project: string) => async (text: string) => {
+	const set = (name: string, of: string) => (text: string) => settings.change({ [name]: listOf(text) }, of);
+	const setRate = (of: string) => async (text: string) => {
 		const rate = rateOf(text);
-		return rate === undefined ? 'The rate is a number of requests per second, or nothing for no limit.' : settings.change({ rate }, project);
+		return rate === undefined ? 'The rate is a number of requests per second, or nothing for no limit.' : settings.change({ rate }, of);
 	};
 
 	async function change(where: string, request: Record<string, unknown>) {
@@ -77,8 +77,8 @@
 		if (page.url.search) goto('/settings', { replaceState: true });
 	}
 
-	const saveRule = (project: string, old?: Rule) => (r: Rule) => settings.change({ add_rules: [r], ...(old && { remove_rules: [old.id] }) }, project);
-	const saveAccount = (project: string) => (r: Record<string, unknown>) => settings.change({ identities: [r] }, project);
+	const saveRule = (of: string, old?: Rule) => (r: Rule) => settings.change({ add_rules: [r], ...(old && { remove_rules: [old.id] }) }, of);
+	const saveAccount = (of: string) => (r: Record<string, unknown>) => settings.change({ identities: [r] }, of);
 
 	function download() {
 		const link = document.createElement('a');
@@ -96,7 +96,6 @@
 	}
 
 	const problems: Record<string, string> = { hidden: 'never decrypted, as you asked', unreadable: 'went through unread', unreachable: 'could not be reached', 'certificate-refused': 'the browser refused the certificate', 'rule-failed': 'a rule failed' };
-	const times = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 	const row = 'grid min-h-10 grid-cols-[190px_minmax(0,1fr)] items-center border-b border-border/60 py-1 leading-5';
 </script>
 
@@ -123,7 +122,7 @@
 				<SettingField label="Allowed" value={hosts(c.allowed)} placeholder="Every host" save={set('allowed', c.project)} />
 				<SettingField label="Excluded" value={hosts(c.excluded)} placeholder="None" save={set('excluded', c.project)} />
 				<SettingField label="Rate for each host" value={c.rate ? String(c.rate) : ''} placeholder="No limit" save={setRate(c.project)} class="w-28" after="requests per second, except those of the browser" />
-				{#if c.kept_connections}<p class="text-wait border-b border-border/60 py-2 pl-[190px]">{times(c.kept_connections, 'connection')} of the browser opened before a change and still follow{c.kept_connections === 1 ? 's' : ''} the old settings. Restart the browser to apply it to all.</p>{/if}
+				{#if c.kept_connections}<p class="text-wait border-b border-border/60 py-2 pl-[190px]">{plural(c.kept_connections, 'connection')} of the browser opened before a change and still follow{c.kept_connections === 1 ? 's' : ''} the old settings. Restart the browser to apply it to all.</p>{/if}
 			</section>
 
 			<section bind:this={accountsAt}>
@@ -168,7 +167,7 @@
 				{@render title('Proxy')}
 				<div class={row}>
 					<span class="text-muted-foreground">Listens on</span>
-					{#if proxy?.address}<span><span class="font-mono text-xs">{proxy.address}</span><span class="text-muted-foreground">, {times(proxy.connections, 'connection')} of the browser</span></span>
+					{#if proxy?.address}<span><span class="font-mono text-xs">{proxy.address}</span><span class="text-muted-foreground">, {plural(proxy.connections, 'connection')} of the browser</span></span>
 					{:else if proxy}<span class="text-wait">It does not run: start Voight without “--proxy off”.</span>{/if}
 				</div>
 				{#if settings.certificate}
@@ -189,7 +188,7 @@
 					<div class={row}>
 						<span class="text-muted-foreground">{n === 0 ? 'Out of scope, not recorded' : ''}</span>
 						<div class="flex min-w-0 items-center gap-3">
-							<span class="mr-auto min-w-0 truncate"><span class="font-mono text-xs">{h.host}</span><span class="text-muted-foreground">, {times(h.connections, 'connection')}{h.excluded ? ', excluded' : ''}</span></span>
+							<span class="mr-auto min-w-0 truncate"><span class="font-mono text-xs">{h.host}</span><span class="text-muted-foreground">, {plural(h.connections, 'connection')}{h.excluded ? ', excluded' : ''}</span></span>
 							{#if !h.excluded}<Button variant="ghost" size="sm" class="text-muted-foreground" onclick={() => change('proxy', { allowed: [...(c.allowed ?? []), h.host] })}>Add to the scope</Button>{/if}
 						</div>
 					</div>
@@ -197,7 +196,7 @@
 				{#each proxy?.problems ?? [] as p, n (p.kind + ' ' + p.host)}
 					<div class={row}>
 						<span class="text-muted-foreground">{n === 0 ? 'Problems' : ''}</span>
-						<span class="wrap-anywhere" title={date(p.last)}><span class="font-mono text-xs">{p.host}</span> <span class={p.kind === 'hidden' ? 'text-muted-foreground' : 'text-wait'}>{problems[p.kind] ?? p.kind}</span><span class="text-muted-foreground">, {times(p.count, 'time')}{p.detail ? ', last: ' + p.detail : ''}</span></span>
+						<span class="wrap-anywhere" title={date(p.last)}><span class="font-mono text-xs">{p.host}</span> <span class={p.kind === 'hidden' ? 'text-muted-foreground' : 'text-wait'}>{problems[p.kind] ?? p.kind}</span><span class="text-muted-foreground">, {plural(p.count, 'time')}{p.detail ? ', last: ' + p.detail : ''}</span></span>
 					</div>
 				{/each}
 				{#if proxy?.not_shown}<p class="text-muted-foreground border-b border-border/60 py-2 pl-[190px]">{proxy.not_shown} more hosts or problems are not listed.</p>{/if}

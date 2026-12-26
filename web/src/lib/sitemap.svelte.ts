@@ -1,4 +1,5 @@
 import { call, CallError } from './api.js';
+import { project } from './project.svelte.js';
 import { joined } from './sitemap.js';
 import type { Route, Sitemap } from './types.js';
 
@@ -38,6 +39,10 @@ class Routes {
 	#changed = false; // the project did, while something was read
 	#wait: ReturnType<typeof setTimeout> | undefined;
 	#last = 0;
+
+	constructor() {
+		project.onOpen(() => this.reset());
+	}
 
 	/** Starts from nothing, for another project. */
 	reset() {

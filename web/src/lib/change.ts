@@ -2,6 +2,7 @@
 
 import { raw } from './api.js';
 import { decode, isJSON, jsonTokens } from './content.js';
+import { project } from './project.svelte.js';
 
 export interface Change {
 	/** Where it is: "path", "query id", "body url", "Cookie". */
@@ -171,5 +172,4 @@ export function changesOf(id: string, base: string): Promise<Change[]> {
 	return found;
 }
 
-/** Forgets all: another project has the same identifiers. */
-export const forget = () => known.clear();
+project.onOpen(() => known.clear()); // which has the same identifiers

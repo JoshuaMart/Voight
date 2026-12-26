@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -102,6 +103,33 @@ func readHello(conn *peeked) *tls.ClientHelloInfo {
 	}}).Handshake()
 	conn.first = append(l.heard, conn.first...)
 	return hello
+}
+
+// identify tells what a tunnel carries: TLS with the hello of the browser, or HTTP
+// without one. unread is why Voight cannot read it, if so. It fails when a side closes
+// before it says anything.
+func identify(browser, target *peeked) (hello *tls.ClientHelloInfo, unread string, err error) {
+	server, err := whoStarts(browser, target)
+	if err != nil {
+		return nil, "", err
+	}
+	if server && !(startsWithSettings(target.first) && startsHTTP2(browser)) {
+		return nil, "the server speaks first: this is not HTTP", nil
+	}
+	if browser.first[0] != 0x16 {
+		if looksLikeHTTP(browser.first) {
+			return nil, "", nil
+		}
+		return nil, "neither TLS nor HTTP", nil
+	}
+	hello = readHello(browser)
+	switch {
+	case hello == nil:
+		return nil, "neither TLS nor HTTP", nil
+	case len(hello.SupportedProtos) > 0 && len(spoken(hello.SupportedProtos)) == 0:
+		return nil, "it only speaks " + strings.Join(hello.SupportedProtos, ", "), nil
+	}
+	return hello, "", nil
 }
 
 // relay passes the bytes both ways without looking at them, until both sides

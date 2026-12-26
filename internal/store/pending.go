@@ -42,7 +42,7 @@ func (s *Store) keep(r *Recording, why error) {
 	r.write()
 	p := s.pending
 	p.mu.Lock()
-	p.all[r.id], p.why[r.id] = r, why
+	p.all[r.sequence], p.why[r.sequence] = r, why
 	p.mu.Unlock()
 	select {
 	case p.wake <- struct{}{}:

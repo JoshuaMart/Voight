@@ -264,17 +264,7 @@ func newStreamPlayer(own pace, conn *Conn, sequence *Sequence, i int, limit int6
 func (p *streamPlayer) transport() *Conn { return p.conn }
 
 func (p *streamPlayer) play() ConnectionResult {
-	steps := make([]StepResult, len(p.plan.Steps))
-	for i, step := range p.plan.Steps {
-		r := &steps[i]
-		r.Start = time.Now()
-		if p.ctx.Err() != nil {
-			r.Outcome = OutcomeSkipped
-		} else {
-			p.run(i, step, r)
-		}
-		r.End = time.Now()
-	}
+	steps := p.steps(p.plan.Steps, p.run)
 	p.close()
 	p.link.wait()
 	return p.result(steps)
@@ -299,7 +289,7 @@ func (p *streamPlayer) run(i int, step Step, r *StepResult) {
 	case Send:
 		p.raw(i, step, r)
 	case Read:
-		p.await(step, r)
+		p.read(step, r)
 	case Close:
 		p.close()
 		r.Outcome = OutcomeComplete
@@ -356,31 +346,9 @@ func (p *streamPlayer) sent(i int, packet *packet, r *StepResult) bool {
 
 // raw writes bytes as they are, cut where the step says.
 func (p *streamPlayer) raw(i int, step Send, r *StepResult) {
-	start := 0
-	for cut := 0; cut <= len(step.Split); cut++ {
-		if cut > 0 && step.Gap > 0 {
-			if outcome := p.wait(nil, step.Gap, true); p.ctx.Err() != nil {
-				r.Outcome = outcome
-				return
-			}
-		}
-		if p.refused(r) {
-			if cut > 0 {
-				r.Outcome = p.classify(r.Err)
-			}
-			return
-		}
-		end := len(step.Data)
-		if cut < len(step.Split) {
-			end = step.Split[cut]
-		}
-		piece := step.Data[start:end]
-		if !p.sent(i, p.link.post(true, func(*http2.Framer) []byte { return piece }), r) {
-			return
-		}
-		start = end
-	}
-	r.Outcome = OutcomeComplete
+	p.pieces(step, r, p.sendable, func(piece []byte) bool {
+		return p.sent(i, p.link.post(true, func(*http2.Framer) []byte { return piece }), r)
+	})
 }
 
 func (p *streamPlayer) submit(i int, step Submit, r *StepResult) {
@@ -564,38 +532,10 @@ func (p *streamPlayer) release(i int, step Release, r *StepResult) {
 	r.Outcome = OutcomeComplete
 }
 
-// await waits for responses. A stream that was reset will not have one.
-func (p *streamPlayer) await(step Read, r *StepResult) {
-	var expired <-chan time.Time
-	if step.Timeout > 0 {
-		timer := time.NewTimer(step.Timeout)
-		defer timer.Stop()
-		expired = timer.C
-	}
-	in := &p.inbox
-	for r.Outcome == "" {
-		in.mu.Lock()
-		settled := in.settled()
-		ended, changed, outcome, err := in.isOver, in.changed, in.outcome, in.err
-		in.mu.Unlock()
-		switch {
-		case settled >= step.Responses:
-			r.Outcome = OutcomeComplete
-		case ended && p.closed && outcome == OutcomeComplete:
-			r.Outcome, r.Err = OutcomeClosed, errClosedByStep
-		case ended:
-			r.Outcome, r.Err = outcome, err
-		default:
-			select {
-			case <-changed:
-			case <-expired:
-				r.Outcome = OutcomeTimeout
-			case <-p.ctx.Done():
-				r.Outcome = p.endOf()
-			}
-		}
-	}
-	r.Responses = in.take(step.Responses)
+// read waits for responses. A stream that was reset will not have one.
+func (p *streamPlayer) read(step Read, r *StepResult) {
+	p.await(step.Responses, step.Timeout, p.closed, p.inbox.arrived, r)
+	r.Responses = p.inbox.take(step.Responses)
 	if r.Outcome == OutcomeComplete && r.Responses < step.Responses {
 		r.Outcome = OutcomeReset
 		r.Err = fmt.Errorf("engine: %d streams were reset by the peer", step.Responses-r.Responses)
@@ -710,6 +650,12 @@ func (in *streamInbox) settled() int {
 		n += in.unread[strayWhole] + in.unread[strayLost]
 	}
 	return n
+}
+
+func (in *streamInbox) arrived() arrived {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return arrived{responses: in.settled(), ended: in.isOver, outcome: in.outcome, err: in.err, changed: in.changed}
 }
 
 // take removes the ends that a read gets, and returns how many are responses.

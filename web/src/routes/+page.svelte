@@ -1,7 +1,6 @@
 <script lang="ts">
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
-	import type { Pane } from 'paneforge';
 	import ActorMark from '#lib/components/ActorMark.svelte';
 	import ExchangeList from '#lib/components/ExchangeList.svelte';
 	import ExchangePanel from '#lib/components/ExchangePanel.svelte';
@@ -13,11 +12,13 @@
 	import { actor } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
 	import { sizes } from '#lib/panes.js';
+	import { project } from '#lib/project.svelte.js';
+	import { Split } from '#lib/split.svelte.js';
 
 	let tab = $state('content');
 	let text = $state('');
 	let field = $state<HTMLInputElement | null>(null);
-	let list = $state<Pane>();
+	const split = new Split(() => !!history.selected);
 
 	const authors = $derived(['', 'owner', 'proxy', ...history.agents]);
 	const statuses = [
@@ -44,25 +45,15 @@
 	function show(id: string, on = 'content') {
 		if (on !== 'content') tab = on;
 		if (id) history.select(id);
-		else {
-			history.selected = '';
-			history.wide = false;
-		}
+		else history.selected = '';
 	}
-
-	history.wide = false; // the page opens with its list
-	const resize = () => (history.wide = !history.wide);
-	$effect(() => {
-		if (history.wide) list?.collapse();
-		else list?.expand();
-	});
 
 	const key = (event: KeyboardEvent) =>
 		keyed(event, {
 			ArrowDown: () => history.step(1),
 			ArrowUp: () => history.step(-1),
 			'/': () => field?.focus(),
-			...(history.selected ? { Escape: () => show(''), ' ': resize, r: () => repeat(history.selected) } : {})
+			...(history.selected ? { Escape: () => show(''), ' ': split.resize, r: () => repeat(history.selected) } : {})
 		});
 </script>
 
@@ -84,10 +75,10 @@
 			<span class="bg-muted flex h-8 items-center gap-1 rounded-lg pl-2.5"><a href="/sitemap/{history.filter.route}" class="hover:underline">Route of {history.filter.route}</a><Button variant="ghost" size="icon-sm" class="text-muted-foreground" onclick={() => history.set({ route: '' })} aria-label="Show all the routes"><X /></Button></span>
 		{/if}
 		<span class="ml-auto"></span>
-		{#if history.identities.length > 0 || history.filter.as}
+		{#if project.identities.length > 0 || history.filter.as}
 			<Select.Root type="single" value={history.filter.as} onValueChange={(as) => history.set({ as })}>
 				<Select.Trigger aria-label="Account">{history.filter.as ? 'As ' + history.filter.as : 'All accounts'}</Select.Trigger>
-				<Select.Content>{#each new Set(['', ...history.identities.map((i) => i.name), 'anonymous', 'undeclared']) as as (as)}<Select.Item value={as} label={as || 'All accounts'} />{/each}</Select.Content>
+				<Select.Content>{#each new Set(['', ...project.identities.map((i) => i.name), 'anonymous', 'undeclared']) as as (as)}<Select.Item value={as} label={as || 'All accounts'} />{/each}</Select.Content>
 			</Select.Root>
 		{/if}
 		<Select.Root type="single" value={history.filter.host} onValueChange={(host) => history.set({ host })}>
@@ -104,10 +95,10 @@
 		</InputGroup.Root>
 	</header>
 	<Resizable.PaneGroup direction="vertical" autoSaveId="voight-history" storage={sizes} class="min-h-0 flex-1">
-		<Resizable.Pane bind:this={list} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ExchangeList {show} {repeat} /></Resizable.Pane>
+		<Resizable.Pane bind:this={split.pane} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ExchangeList {show} {repeat} /></Resizable.Pane>
 		{#if history.selected}
 			<Resizable.Handle class="bg-input" />
-			<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={history.selected} bind:tab wide={history.wide} {show} {resize} {repeat} /></Resizable.Pane>
+			<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={history.selected} bind:tab wide={split.wide} {show} resize={split.resize} {repeat} /></Resizable.Pane>
 		{/if}
 	</Resizable.PaneGroup>
 </div>

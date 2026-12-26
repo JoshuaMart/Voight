@@ -268,34 +268,16 @@ func (c *client) connect(req *engine.Request) {
 		relay(browser, far)
 		return
 	}
-	server, err := whoStarts(browser, far)
-	if err != nil {
+	hello, unread, err := identify(browser, far)
+	switch {
+	case err != nil:
 		return // a connection opened in advance, and not used
-	}
-	unread := func(why string) {
-		backend.Report(ReportUnreadable, host, why)
+	case unread != "":
+		backend.Report(ReportUnreadable, host, unread)
 		relay(browser, far)
-	}
-	if server && !(startsWithSettings(far.first) && startsHTTP2(browser)) {
-		unread("the server speaks first: this is not HTTP")
 		return
-	}
-	var hello *tls.ClientHelloInfo
-	switch first := browser.first[0]; {
-	case first == 0x16:
-		if hello = readHello(browser); hello == nil {
-			unread("neither TLS nor HTTP")
-			return
-		}
-		if len(hello.SupportedProtos) > 0 && len(spoken(hello.SupportedProtos)) == 0 {
-			unread("it only speaks " + strings.Join(hello.SupportedProtos, ", "))
-			return
-		}
-	case looksLikeHTTP(browser.first):
+	case hello == nil:
 		to.scheme = engine.SchemeHTTP // what browsers do for ws://
-	default:
-		unread("neither TLS nor HTTP")
-		return
 	}
 
 	destination := to.engine()
@@ -431,7 +413,6 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 	buf := buffers.Get().(*[32 << 10]byte)
 	defer buffers.Put(buf)
 
-	var notes []string
 	first, body := up.route.Rules().matching(onRequest, x.asked, &sent.Message, 0)
 	pause := up.route.pause(x.asked)
 	data := head
@@ -450,24 +431,8 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 	}
 	whole := req.Complete()
 	came := data[len(head):]
-	switch {
-	case len(body) > 0 && problem == nil:
-		var changed []byte
-		if changed, notes = applyBody(body, data, "", false); !bytes.Equal(changed, data) {
-			data, head = changed, headOf(changed)
-		}
-	case problem != nil:
-		for i := range body {
-			notes = append(notes, body[i].noteFailed(problem))
-		}
-	}
-	if changed, more := applyHead(first, head, false); len(more) > 0 {
-		notes = append(notes, more...)
-		if !bytes.Equal(changed, head) {
-			data = append(slices.Clip(changed), data[len(head):]...)
-			head = changed
-		}
-	}
+	data, size, _, notes := rewrite(first, body, data, len(head), "", problem)
+	head = data[:size]
 	c.proxy.tell(up.to.host, notes)
 	done := func(int64, string) {}
 	switch {
@@ -479,7 +444,7 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 		done = released.Done
 		if left {
 			done(0, errBrowserLeft.Error())
-			if up.route.Context.Err() == nil && c.proxy.ctx.Err() == nil {
+			if c.proxy.cancelled(up.route) == nil {
 				up.route.Unsent(up.opened, data, errBrowserLeft.Error())
 			}
 			c.finish(string(engine.OutcomeClosed), "")
@@ -487,7 +452,8 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 		}
 		changed := released.Request != nil && !bytes.Equal(released.Request, data)
 		if changed {
-			data, head = released.Request, headOf(released.Request)
+			data = released.Request
+			head = data[:headSizeOf(onRequest, data, "")]
 		}
 		notes = append(notes, noteHeld(since, changed))
 		if up.spent() {
@@ -548,12 +514,6 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 	return true
 }
 
-// headOf is the head of a whole request.
-func headOf(request []byte) []byte {
-	parsed, _ := engine.ParseRequest(request)
-	return request[:len(request)-len(parsed.Body.Bytes)]
-}
-
 // parseHead reads a head alone: its body follows elsewhere.
 func parseHead(head []byte, other *engine.Request) *engine.Request {
 	s, err := engine.NewRequestReader(bytes.NewReader(head)).ReadRequest()
@@ -584,11 +544,17 @@ func (c *client) ready(req *engine.RequestStream) []byte {
 func (c *client) hold(req *engine.RequestStream, up *upstream) ([]byte, error) {
 	c.conn.SetReadDeadline(time.Now().Add(ruleTimeout))
 	held, err := hold(req, req.Complete, &c.proxy.held)
-	c.conn.SetReadDeadline(time.Time{})
-	if up.interrupts() {
-		c.conn.SetReadDeadline(past) // the one just removed
-	}
+	c.resume(up.interrupts)
 	return held, err
+}
+
+// resume lets the browser be read without a deadline again. One in the past is how the
+// upstream interrupts that read: it is put back when cut says that this was so.
+func (c *client) resume(cut func() bool) {
+	c.conn.SetReadDeadline(time.Time{})
+	if cut() {
+		c.conn.SetReadDeadline(past)
+	}
 }
 
 // hold reads a body until its end, within the limits of the rules.
@@ -709,10 +675,7 @@ func (c *client) reset() {
 // protocol, or what cannot be read as a request.
 func (c *client) tunnel(from io.Reader) {
 	up := c.up
-	c.conn.SetReadDeadline(time.Time{})
-	if up.isOver() {
-		c.conn.SetReadDeadline(past) // the one just removed
-	}
+	c.resume(up.isOver)
 	messages := up.messagesOut()
 	err := each(from, func(p []byte) error {
 		if messages != nil {

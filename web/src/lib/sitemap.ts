@@ -1,3 +1,4 @@
+import { origin } from './format.js';
 import type { Parameter, Route } from './types.js';
 
 /** What a parameter is called: its name, or its part for one without a name. */
@@ -16,12 +17,6 @@ export const statusesOf = (statuses: Record<string, number>) =>
 		.map(Number)
 		.sort((a, b) => (a || 1000) - (b || 1000))
 		.map((s) => (s ? String(s) : 'no answer'));
-
-/** The address of a route, without the port that its scheme implies. */
-export function origin(r: Pick<Route, 'scheme' | 'host' | 'port'>) {
-	const host = r.host.includes(':') ? `[${r.host}]` : r.host;
-	return `${r.scheme}://${host}${r.port === (r.scheme === 'https' ? 443 : 80) ? '' : ':' + r.port}`;
-}
 
 /** What tells a route from the others. */
 export const keyOf = (r: Route) => `${origin(r)} ${r.method} ${r.path}`;

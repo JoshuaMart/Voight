@@ -8,10 +8,11 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - It calls the same routes as the CLI. `events`, `hold` and `release` are the only ones made for it.
 - `events` is a stream of server-sent events that says only "this project changed", at most four times a second. The page then makes its own calls again. An event with content would need the mask and the filters a second time.
 - A hidden page drops `events` and takes it again once seen: a browser opens six connections to one address for all its tabs, and streams that never end would use them up.
+- `src/lib/project.svelte.ts` holds that stream, the scope and the accounts. Each project numbers its exchanges from 1, so a store says there what it forgets (`onOpen`), and a page what it leaves (`onLeave`). A test fails for a store that does neither that nor compare the name of the project.
 - An event gives new objects for what did not change, so what costs a call depends on values: see `Side` and `Differences`.
 - `hold` is a stream too, and has content: only the owner gets it. The page ends it on `pagehide`, since a browser may keep a page and its connections for the back button. See [Breakpoints](breakpoints.md).
 - `fetch` reads both streams, since `EventSource` cannot send the token.
-- `activity` is asked again at each event, by the layout for the state of the agents, and by the page of an agent for its calls. A callback stands at its own time, so the two lists are merged in `src/lib/activity.svelte.ts`. Several calls may run at once.
+- `activity` is asked again at each event, for the state of the agents, and for the calls of one while its page is open. A callback stands at its own time, so the two lists are merged in `src/lib/activity.svelte.ts`. Several calls may run at once.
 - The rows of an agent wrap, since a note or a refusal is read whole. The view keeps to a page of calls, and reads on when scrolled.
 - The list of sequences leaves out those of one request and one read on one connection: every plain send is one (`Store.Played`). The page of a sequence takes any of them.
 - All the bars of a sequence share one axis, from its start. With several connections, the answers come first and together, since a race is read by comparing them (`src/lib/sequence.ts`). The bar of a request goes to its last byte, so one held until a release is long.
@@ -32,6 +33,7 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - The tabs are in `sessionStorage`, one entry per project. They hold cookies, which the token kept beside them gives too.
 - A component of a tab keeps its tab in a constant: a field tells that it changed when it leaves the page, and the open tab is then another.
 - The rows of the history have one fixed height, so that only those in view exist.
+- Effects do nothing in a test, whose code is made for a server. `// @vitest-environment effects` runs them, without a page: see `src/lib/split.svelte.test.ts`.
 - `src/lib/components/ui` is code of shadcn-svelte, copied and ours to change. Add one with `pnpm dlx shadcn-svelte add NAME` in `web/`, then remove what is not used.
 
 `pnpm run web:dev` serves the interface with live reload and passes the API calls to a running Voight, at `VOIGHT_ADDRESS` or the default address. Open its address with `#token=` and the content of the file `token`.

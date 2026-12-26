@@ -360,6 +360,46 @@ func (c *cli) content(name string) ([]byte, error) {
 	return os.ReadFile(name)
 }
 
+// textOr is the text of an option, or what @file names.
+func (c *cli) textOr(text string) ([]byte, error) {
+	if name, isFile := strings.CutPrefix(text, "@"); isFile {
+		return c.content(name)
+	}
+	return []byte(text), nil
+}
+
+// exact reads the options of the bytes to send and of where they go, nil when absent.
+func (c *cli) exact(raw, to string) (*service.Bytes, *service.Target, error) {
+	var target *service.Target
+	if to != "" {
+		t, err := service.ParseTarget(to)
+		if err != nil {
+			return nil, nil, errUsage{err}
+		}
+		target = &t
+	}
+	if raw == "" {
+		return nil, target, nil
+	}
+	content, err := c.content(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	bytes := service.NewBytes(content)
+	return &bytes, target, nil
+}
+
+// The options below have no default of their own: absent, the daemon has one for all who
+// ask, agents included.
+
+func responsesFlag(flags *flag.FlagSet, to *int) {
+	flags.IntVar(to, "responses", 0, "`number` of responses to wait for, 1 by default")
+}
+
+func timeoutFlag(flags *flag.FlagSet) *time.Duration {
+	return flags.Duration("timeout", 0, "how `long` to wait for them, 10s by default")
+}
+
 func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	var r service.SendRequest
 	headers := &list{}
@@ -372,8 +412,8 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	to := flags.String("to", "", "`target` to connect to, such as https://lab.test:8443, whatever the request says")
 	raw := flags.String("raw", "", "`file` sent byte for byte, - for the input; needs --to. In HTTP/2, a listing as \"voight read ID --request --raw\" writes it")
 	h2 := flags.Bool("http2", false, "send in HTTP/2")
-	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
-	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
+	responsesFlag(flags, &r.Responses)
+	timeout := timeoutFlag(flags)
 	flags.BoolVar(&r.Literal, "literal", false, literalHelp)
 	asJSON := jsonFlag(flags)
 	others, err := parse(flags, args, 0, 1)
@@ -384,23 +424,11 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	if *h2 {
 		r.Protocol = engine.ProtocolHTTP2
 	}
-	if *to != "" {
-		target, err := service.ParseTarget(*to)
-		if err != nil {
-			return errUsage{err}
-		}
-		r.Target = &target
+	if r.Raw, r.Target, err = c.exact(*raw, *to); err != nil {
+		return err
 	}
 	if len(others) > 0 {
 		r.URL = others[0]
-	}
-	if *raw != "" {
-		content, err := c.content(*raw)
-		if err != nil {
-			return err
-		}
-		bytes := service.NewBytes(content)
-		r.Raw = &bytes
 	}
 	for _, h := range headers.values {
 		field, err := service.ParseField(h)
@@ -410,11 +438,9 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 		r.Headers = append(r.Headers, field)
 	}
 	if *data != "" {
-		content := []byte(*data)
-		if name, isFile := strings.CutPrefix(*data, "@"); isFile {
-			if content, err = c.content(name); err != nil {
-				return err
-			}
+		content, err := c.textOr(*data)
+		if err != nil {
+			return err
 		}
 		bytes := service.NewBytes(content)
 		r.Body = &bytes
@@ -483,8 +509,8 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 	as := &list{commas: true}
 	flags.Var(as, "as", "`identities` to send it as, or anonymous, separated by commas")
 	flags.BoolVar(&r.Noise, "noise", false, "send the original again first, and leave out what changes by itself")
-	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
-	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
+	responsesFlag(flags, &r.Responses)
+	timeout := timeoutFlag(flags)
 	flags.BoolVar(&r.Literal, "literal", false, literalHelp)
 	dry := flags.Bool("dry-run", false, "show the request after the changes, with the names of the secrets, and send nothing")
 	asJSON := jsonFlag(flags)
@@ -497,20 +523,8 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 		return err
 	}
 	r.ID, r.TimeoutMS, r.As = others[0], timeout.Milliseconds(), as.values
-	if *to != "" {
-		target, err := service.ParseTarget(*to)
-		if err != nil {
-			return errUsage{err}
-		}
-		r.Target = &target
-	}
-	if *raw != "" {
-		content, err := c.content(*raw)
-		if err != nil {
-			return err
-		}
-		bytes := service.NewBytes(content)
-		r.Raw = &bytes
+	if r.Raw, r.Target, err = c.exact(*raw, *to); err != nil {
+		return err
 	}
 	if *dry {
 		if r.Raw != nil || len(r.As) > 0 || r.Noise {
@@ -717,7 +731,7 @@ func filters(flags *flag.FlagSet) func() service.SearchRequest {
 
 func (c *cli) search(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	selected := filters(flags)
-	limit := flags.Int("limit", 30, "`number` of exchanges")
+	limit := flags.Int("limit", 0, "`number` of exchanges, 30 by default")
 	asJSON := jsonFlag(flags)
 	others, err := parse(flags, args, 0, 1)
 	if err != nil {
@@ -843,12 +857,9 @@ func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string)
 	r.History, r.Before = *history, *before
 	r.NeverDecrypt, r.RemoveRules, r.RemoveIdentities = never.optional(), removed.values, forgotten.values
 	read := func(what, text string, into any) error {
-		content := []byte(text)
-		if name, isFile := strings.CutPrefix(text, "@"); isFile {
-			var err error
-			if content, err = c.content(name); err != nil {
-				return err
-			}
+		content, err := c.textOr(text)
+		if err != nil {
+			return err
 		}
 		if err := json.Unmarshal(content, into, json.RejectUnknownMembers(true)); err != nil {
 			return usageError("the %s is not valid: %s", what, strings.TrimPrefix(err.Error(), "json: "))

@@ -214,17 +214,7 @@ func (p *player) play() ConnectionResult {
 		defer close(reader)
 		p.inbox.receive(p.conn, p.endOf)
 	}()
-	steps := make([]StepResult, len(p.plan.Steps))
-	for i, step := range p.plan.Steps {
-		r := &steps[i]
-		r.Start = time.Now()
-		if p.ctx.Err() != nil {
-			r.Outcome = OutcomeSkipped
-		} else {
-			p.run(i, step, r)
-		}
-		r.End = time.Now()
-	}
+	steps := p.steps(p.plan.Steps, p.run)
 	p.close()
 	<-reader
 	return p.result(steps)
@@ -250,6 +240,22 @@ func (p *player) run(i int, step Step, r *StepResult) {
 	default:
 		r.Outcome = p.pause(step)
 	}
+}
+
+// steps runs all of them in their order. Those left when the sequence ends are skipped.
+func (p *pace) steps(all []Step, run func(i int, step Step, r *StepResult)) []StepResult {
+	results := make([]StepResult, len(all))
+	for i, step := range all {
+		r := &results[i]
+		r.Start = time.Now()
+		if p.ctx.Err() != nil {
+			r.Outcome = OutcomeSkipped
+		} else {
+			run(i, step, r)
+		}
+		r.End = time.Now()
+	}
+	return results
 }
 
 // pause runs a step that does nothing on the connection.
@@ -301,7 +307,9 @@ func (p *pace) endOf() Outcome {
 	return OutcomeTimeout
 }
 
-func (p *player) send(number int, step Send, r *StepResult) {
+// pieces writes the bytes of a step, cut where it says. sendable tells whether a write
+// may still reach the peer, and write fills the result when it fails.
+func (p *pace) pieces(step Send, r *StepResult, sendable func() (Outcome, error), write func(piece []byte) bool) {
 	start := 0
 	for i := 0; i <= len(step.Split); i++ {
 		if i > 0 && step.Gap > 0 {
@@ -310,7 +318,7 @@ func (p *player) send(number int, step Send, r *StepResult) {
 				return
 			}
 		}
-		if outcome, err := p.sendable(); outcome != OutcomeComplete {
+		if outcome, err := sendable(); outcome != OutcomeComplete {
 			r.Outcome, r.Err = outcome, err
 			if i == 0 {
 				r.Outcome = OutcomeSkipped
@@ -321,10 +329,20 @@ func (p *player) send(number int, step Send, r *StepResult) {
 		if i < len(step.Split) {
 			end = step.Split[i]
 		}
+		if !write(step.Data[start:end]) {
+			return
+		}
+		start = end
+	}
+	r.Outcome = OutcomeComplete
+}
+
+func (p *player) send(number int, step Send, r *StepResult) {
+	p.pieces(step, r, p.sendable, func(piece []byte) bool {
 		w := Write{Offset: len(p.sent), Start: time.Now()}
-		n, err := p.conn.Write(step.Data[start:end])
+		n, err := p.conn.Write(piece)
 		w.Len, w.End = n, time.Now()
-		p.sent = append(p.sent, step.Data[start:start+n]...)
+		p.sent = append(p.sent, piece[:n]...)
 		p.writes = append(p.writes, w)
 		r.Writes = append(r.Writes, w)
 		if p.observer != nil {
@@ -333,11 +351,10 @@ func (p *player) send(number int, step Send, r *StepResult) {
 		if err != nil {
 			p.writeErr = err
 			r.Outcome, r.Err = p.classify(err), err
-			return
+			return false
 		}
-		start = end
-	}
-	r.Outcome = OutcomeComplete
+		return true
+	})
 }
 
 // errClosedByStep is why a send after a [Close] is skipped.
@@ -377,29 +394,36 @@ func outcomeOf(err error) Outcome {
 	return OutcomeFailed
 }
 
-func (p *player) read(step Read, r *StepResult) {
-	goal := p.taken + step.Responses
+// An arrived is what came on a connection, as a read sees it.
+type arrived struct {
+	responses int
+	ended     bool // nothing more will come, for the reason below
+	outcome   Outcome
+	err       error
+	changed   <-chan struct{} // closed when the rest is out of date
+}
+
+// await waits for a number of responses. It returns those that were there when it
+// ended, for the reason in r. closed is a connection that a step closed.
+func (p *pace) await(goal int, timeout time.Duration, closed bool, look func() arrived, r *StepResult) int {
 	var expired <-chan time.Time
-	if step.Timeout > 0 {
-		timer := time.NewTimer(step.Timeout)
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
 		defer timer.Stop()
 		expired = timer.C
 	}
-	for r.Outcome == "" {
-		p.inbox.mu.Lock()
-		complete, ended, changed := p.inbox.complete, p.inbox.ended, p.inbox.changed
-		outcome, err := p.inbox.outcome, p.inbox.err
-		p.inbox.mu.Unlock()
+	for {
+		now := look()
 		switch {
-		case complete >= goal:
+		case now.responses >= goal:
 			r.Outcome = OutcomeComplete
-		case ended && p.closed && outcome == OutcomeComplete:
+		case now.ended && closed && now.outcome == OutcomeComplete:
 			r.Outcome, r.Err = OutcomeClosed, errClosedByStep
-		case ended:
-			r.Outcome, r.Err = outcome, err
+		case now.ended:
+			r.Outcome, r.Err = now.outcome, now.err
 		default:
 			select {
-			case <-changed:
+			case <-now.changed:
 				continue
 			case <-expired:
 				r.Outcome = OutcomeTimeout
@@ -407,8 +431,14 @@ func (p *player) read(step Read, r *StepResult) {
 				r.Outcome = p.endOf()
 			}
 		}
-		r.Responses = min(complete, goal) - p.taken
+		return now.responses
 	}
+}
+
+func (p *player) read(step Read, r *StepResult) {
+	goal := p.taken + step.Responses
+	complete := p.await(goal, step.Timeout, p.closed, p.inbox.arrived, r)
+	r.Responses = min(complete, goal) - p.taken
 	p.taken += r.Responses
 	p.missing = step.Responses - r.Responses
 }
@@ -444,6 +474,12 @@ type inbox struct {
 	outcome  Outcome
 	err      error
 	endedAt  time.Time
+}
+
+func (in *inbox) arrived() arrived {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return arrived{responses: in.complete, ended: in.ended, outcome: in.outcome, err: in.err, changed: in.changed}
 }
 
 func (in *inbox) append(data []byte, at time.Time) {

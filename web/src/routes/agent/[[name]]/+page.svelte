@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Pane } from 'paneforge';
 	import { onMount, untrack } from 'svelte';
 	import { keyed, repeat } from '#lib/actions.js';
 	import { activity, exchangeOf, type Line } from '#lib/activity.svelte.js';
@@ -13,6 +12,8 @@
 	import { span } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
 	import { sizes } from '#lib/panes.js';
+	import { project } from '#lib/project.svelte.js';
+	import { Split } from '#lib/split.svelte.js';
 
 	const kinds = [
 		['', 'All'],
@@ -31,8 +32,7 @@
 	let selected = $state(''); // the exchange shown
 	let line = $state(''); // the line that it comes from
 	let tab = $state('content');
-	let wide = $state(false);
-	let list = $state<Pane>();
+	const split = new Split(() => !!selected);
 
 	onMount(() => {
 		const tick = setInterval(() => (now = Date.now()), 1000);
@@ -41,13 +41,10 @@
 
 	$effect(() => {
 		const opened = name;
-		if (history.project) untrack(() => (close(), activity.open(opened)));
+		if (project.name) untrack(() => (close(), activity.open(opened)));
 	});
 
-	function close() {
-		selected = line = '';
-		wide = false;
-	}
+	const close = () => void (selected = line = '');
 
 	/** Shows an exchange. That of a callback opens on what came back. */
 	function open(from: Line, id = exchangeOf(from)) {
@@ -65,17 +62,11 @@
 		if (next) open(next);
 	}
 
-	function resize() {
-		wide = !wide;
-		if (wide) list?.collapse();
-		else list?.expand();
-	}
-
 	const key = (event: KeyboardEvent) =>
 		keyed(event, {
 			ArrowDown: () => step(1),
 			ArrowUp: () => step(-1),
-			...(selected ? { Escape: close, ' ': resize, r: () => repeat(selected) } : {})
+			...(selected ? { Escape: close, ' ': split.resize, r: () => repeat(selected) } : {})
 		});
 
 	function inHistory() {
@@ -123,10 +114,10 @@
 		</div>
 	{:else}
 		<Resizable.PaneGroup direction="vertical" autoSaveId="voight-agent" storage={sizes} class="min-h-0 flex-1">
-			<Resizable.Pane bind:this={list} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ActivityList {line} {open} {now} /></Resizable.Pane>
+			<Resizable.Pane bind:this={split.pane} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ActivityList {line} {open} {now} /></Resizable.Pane>
 			{#if selected}
 				<Resizable.Handle class="bg-input" />
-				<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={selected} bind:tab {wide} show={(id) => (id ? (selected = id) : close())} {resize} {repeat} /></Resizable.Pane>
+				<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={selected} bind:tab wide={split.wide} show={(id) => (id ? (selected = id) : close())} resize={split.resize} {repeat} /></Resizable.Pane>
 			{/if}
 		</Resizable.PaneGroup>
 	{/if}

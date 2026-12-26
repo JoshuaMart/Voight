@@ -3,8 +3,9 @@
 
 import { call, CallError } from './api.js';
 import { accountsOf, hostOf, loose, pathEdits } from './draft.js';
-import { url } from './format.js';
+import { origin } from './format.js';
 import { history } from './history.svelte.js';
+import { project } from './project.svelte.js';
 import type { Applied, Bytes, Draft, Edit, Exchange, Loss, Reading, Replay } from './types.js';
 
 /** The one of [Tab.as] that sends as each account, side by side. */
@@ -206,7 +207,7 @@ export class Tab {
 
 	/** The accounts that it can be sent as. */
 	get identities() {
-		return accountsOf(history.identities, hostOf(this.target));
+		return accountsOf(project.identities, hostOf(this.target));
 	}
 
 	async send() {
@@ -278,6 +279,10 @@ class Repeater {
 	current = $state.raw<Tab>();
 	#project = '';
 
+	constructor() {
+		project.onOpen((name) => this.load(name));
+	}
+
 	/** Shows the requests that were open in a project. They last as long as the tab of the browser. */
 	load(project: string) {
 		if (project === this.#project) return;
@@ -321,7 +326,7 @@ class Repeater {
 
 	/** Opens the request of an exchange, or the tab that already has it as it was. */
 	open(e: Exchange, as = '') {
-		const [protocol, target] = [e.protocol || 'http/1.1', new URL(url({ ...e, path: '/' })).origin];
+		const [protocol, target] = [e.protocol || 'http/1.1', origin(e)];
 		// One that was changed and sent is no longer the request of the exchange.
 		const known = this.tabs.find((t) => t.from === e.id && !t.dirty && !t.raw && t.edits.length === 0 && t.as === as && t.protocol === protocol && t.target === target);
 		if (known) {
@@ -349,8 +354,8 @@ class Repeater {
 	/** Opens a request to write by hand, to the last target. */
 	blank() {
 		const tab = new Tab();
-		const last = history.exchanges[0];
-		tab.target = this.current?.target || (last ? new URL(url({ ...last, path: '/' })).origin : 'https://example.test');
+		const last = history.all[0];
+		tab.target = this.current?.target || (last ? origin(last) : 'https://example.test');
 		tab.raw = { text: `GET / HTTP/1.1\r\nHost: ${tab.target.replace(/^\w+:\/\//, '')}\r\n\r\n` };
 		tab.mode = 'raw';
 		return this.#add(tab);

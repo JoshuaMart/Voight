@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"time"
 
 	"github.com/JoshuaMart/voight/internal/service"
 )
@@ -26,7 +25,7 @@ In a request, a name becomes the address of a new hook, one for each place:
 func (c *cli) oob(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	var r service.OOBRequest
 	flags.BoolVar(&r.Wait, "wait", false, "wait for the first callback")
-	timeout := flags.Duration("timeout", 30*time.Second, "how long to wait")
+	timeout := flags.Duration("timeout", 0, "how `long` to wait, 30s by default")
 	flags.StringVar(&r.After, "after", "", "only the callbacks after this `one`, such as i5")
 	flags.StringVar(&r.Before, "before", "", "only the hooks, or the callbacks, before this `one`, to read on")
 	flags.IntVar(&r.Create, "create", 0, "`number` of hooks to make")
@@ -45,8 +44,10 @@ func (c *cli) oob(ctx context.Context, flags *flag.FlagSet, args []string) error
 	if len(others) > 0 {
 		r.ID = others[0]
 	}
-	if r.Wait {
-		r.TimeoutMS = max(timeout.Milliseconds(), 1)
-	}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "timeout" && r.Wait {
+			r.TimeoutMS = max(timeout.Milliseconds(), 1) // 0 is to look once, and not the default
+		}
+	})
 	return c.call(ctx, "oob", r, *asJSON)
 }

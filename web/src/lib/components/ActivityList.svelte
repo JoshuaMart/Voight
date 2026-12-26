@@ -10,9 +10,8 @@
 	let list = $state<HTMLElement>();
 	let room = $state(0);
 
-	const looks = ['search', 'read', 'raw', 'compare', 'draft', 'activity', 'sitemap'];
 	// What a call that names nothing is about.
-	const all: Record<string, string> = { search: 'everything', configure: 'the settings in force', oob: 'all the hooks', activity: 'all the agents', sitemap: 'all the routes' };
+	const all: Record<string, string> = { search: 'everything', sequences: 'all the sequences', configure: 'the settings in force', oob: 'all the hooks', activity: 'all the agents', sitemap: 'all the routes', proxy: 'the state of the proxy', 'proxy/certificate': 'the certificate of the proxy', projects: 'all the projects' };
 	const shown = 3; // exchanges of a call, one by one
 
 	function scrolled() {
@@ -58,7 +57,7 @@
 					{const c = $derived(l.call)}
 					<span class={['truncate', c.error ? 'text-fail' : 'text-muted-foreground']}>{c.name.replace('projects/', '')}</span>
 					<div class="min-w-0">
-						<p class={['break-words whitespace-pre-line', looks.includes(c.name) && 'text-muted-foreground']}>{#if c.about}{c.about}&ensp;{/if}{c.asked ?? ''}{#if !c.about && !c.asked && !c.error}<span class="text-muted-foreground">{all[c.name] ?? ''}</span>{/if}</p>
+						<p class={['break-words whitespace-pre-line', c.kind === 'read' && 'text-muted-foreground']}>{#if c.about}{c.about}&ensp;{/if}{c.asked ?? ''}{#if !c.about && !c.asked && !c.error}<span class="text-muted-foreground">{all[c.name] ?? ''}</span>{/if}</p>
 						{#if c.error}<p class="text-fail break-words whitespace-pre-line">{c.error}</p>{/if}
 					</div>
 					<div class="min-w-0">

@@ -10,12 +10,13 @@
 	import Timeline from '@lucide/svelte/icons/chart-gantt';
 	import Settings from '@lucide/svelte/icons/settings-2';
 	import Search from '@lucide/svelte/icons/search';
-	import { onMount, untrack } from 'svelte';
+	import { onMount } from 'svelte';
 	import Palette from '#lib/components/Palette.svelte';
 	import { activity } from '#lib/activity.svelte.js';
 	import { actor, span } from '#lib/format.js';
 	import { held } from '#lib/held.svelte.js';
 	import { history } from '#lib/history.svelte.js';
+	import { project } from '#lib/project.svelte.js';
 	import { repeater } from '#lib/repeater.svelte.js';
 	import type { LayoutProps } from './$types';
 
@@ -26,18 +27,10 @@
 
 	onMount(() => {
 		const over = new AbortController();
-		history.follow(over.signal);
+		project.follow(over.signal);
 		held.follow(over.signal);
 		const tick = setInterval(() => (now = Date.now()), 1000);
 		return () => (over.abort(), clearInterval(tick));
-	});
-
-	$effect(() => {
-		if (history.project) untrack(() => activity.reset());
-	});
-
-	$effect(() => {
-		if (history.version) untrack(() => activity.refresh());
 	});
 
 	// Those whose calls are here, and those who sent something before calls were kept.
@@ -46,10 +39,6 @@
 		const agent = activity.agents.find((a) => a.name === name);
 		return agent?.running?.[0]?.name ?? (agent ? span(now - Date.parse(agent.last)) : '');
 	};
-
-	$effect(() => {
-		if (history.project) repeater.load(history.project);
-	});
 
 	const show = (id: string) => {
 		history.select(id);
@@ -74,10 +63,10 @@
 	const entry = 'hover:bg-muted/50 flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left';
 </script>
 
-<svelte:head><title>{held.waiting.length > 0 ? held.waiting.length + ' held, ' : ''}{history.project ? history.project + ', Voight' : 'Voight'}</title></svelte:head>
+<svelte:head><title>{held.waiting.length > 0 ? held.waiting.length + ' held, ' : ''}{project.name ? project.name + ', Voight' : 'Voight'}</title></svelte:head>
 <svelte:window onkeydown={key} />
 
-{#if history.trouble === 'refused'}
+{#if project.trouble === 'refused'}
 	<main class="grid h-full place-content-center gap-2 text-center">
 		<h1 class="text-base font-semibold">This browser has no access to Voight yet</h1>
 		<p class="text-muted-foreground">Run <code class="text-foreground font-mono text-xs">voight ui</code> in a terminal: it opens this page with your token.</p>
@@ -86,8 +75,8 @@
 	<div class="grid h-full min-w-[1100px] grid-cols-[220px_minmax(0,1fr)]">
 		<aside class="flex flex-col gap-0.5 px-2 py-3">
 			<button class="px-2.5 pb-2.5 text-left leading-normal" onclick={() => (searching = true)} title="Change project">
-				<b class="block truncate text-sm font-semibold">{history.project || 'Voight'}</b>
-				<span class="text-muted-foreground block truncate text-xs">{history.scope}</span>
+				<b class="block truncate text-sm font-semibold">{project.name || 'Voight'}</b>
+				<span class="text-muted-foreground block truncate text-xs">{project.scope}</span>
 			</button>
 			<button class={[entry, 'text-muted-foreground border']} onclick={() => (searching = true)}><Search class="size-4" />Search<kbd class="ml-auto rounded border px-1 font-sans text-[11px]">⌘K</kbd></button>
 			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Traffic</h2>
@@ -106,7 +95,7 @@
 			{/each}
 			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Project</h2>
 			<a href="/settings" class={[entry, page.url.pathname === '/settings' && 'bg-muted hover:bg-muted']} aria-current={page.url.pathname === '/settings' ? 'page' : undefined}><Settings class="size-4" />Settings</a>
-			{#if history.trouble === 'silent'}<p class="text-fail mt-auto px-2.5">Voight does not answer. Start it with “voight serve”.</p>{/if}
+			{#if project.trouble === 'silent'}<p class="text-fail mt-auto px-2.5">Voight does not answer. Start it with “voight serve”.</p>{/if}
 		</aside>
 		<main class="bg-card my-2 mr-2 min-h-0 overflow-hidden rounded-[10px] border">{@render children()}</main>
 	</div>

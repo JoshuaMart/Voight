@@ -301,6 +301,59 @@ func TestRawStreamGoAway(t *testing.T) {
 	}
 }
 
+// Raw bytes leave cut where the step says, and wait at each cut. What was cut is one
+// request, and the rest does not leave once the peer is gone.
+func TestRawStreamInPieces(t *testing.T) {
+	head := engine.Frame{Type: engine.FrameHeaders, Flags: engine.FlagEndHeaders | engine.FlagEndStream, Stream: 1, Fields: fieldsOf("GET", "/")}
+	step := engine.Send{Data: head.Append(nil), Split: []int{4, 12}, Gap: 50 * time.Millisecond}
+	var got seen
+	p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+		got = p.next()
+		p.respond(1, "200", "whole")
+		p.drain()
+	})
+	c := streams(t, p.target, step, read(1))
+	p.received(1)
+	if !slices.Equal(got.fields, head.Fields) || !got.end {
+		t.Errorf("the peer got %v", got)
+	}
+	equal(t, "answer", c.Exchanges[0].Response.Body, "whole")
+	s := c.Steps[0]
+	if s.Outcome != engine.OutcomeComplete || len(s.Writes) != 3 {
+		t.Fatalf("the send ended with %s, %v and the writes %+v", s.Outcome, s.Err, s.Writes)
+	}
+	start := s.Writes[0].Offset
+	for i, want := range [][2]int{{0, 4}, {4, 12}, {12, len(step.Data)}} {
+		w := s.Writes[i]
+		if w.Offset-start != want[0] || w.Len != want[1]-want[0] {
+			t.Errorf("the write %d has %d bytes at %d", i, w.Len, w.Offset-start)
+		}
+		if i > 0 && w.Start.Sub(s.Writes[i-1].End) < step.Gap {
+			t.Errorf("the write %d came %v after the last one", i, w.Start.Sub(s.Writes[i-1].End))
+		}
+	}
+	sameBytes(t, c.Sent[start:start+len(step.Data)], step.Data)
+
+	// A peer that leaves in the gap: the first piece left, and nothing after it.
+	p = newStreamPeer(t, engine.SchemeHTTP, func(p *streamPeer) {
+		for {
+			frame, err := p.framer.ReadFrame()
+			if settings, ok := frame.(*http2.SettingsFrame); err != nil || ok && settings.IsAck() {
+				break // the first piece follows
+			}
+		}
+		equal(p.t, "first piece", p.expect(4), string(step.Data[:4]))
+	})
+	step.Gap = 500 * time.Millisecond
+	c = streams(t, p.target, step, step)
+	if s := c.Steps[0]; s.Outcome != engine.OutcomeClosed || s.Err == nil || len(s.Writes) != 1 {
+		t.Errorf("the send cut ended with %s, %v and %d writes", s.Outcome, s.Err, len(s.Writes))
+	}
+	if s := c.Steps[1]; s.Outcome != engine.OutcomeSkipped || s.Err == nil || len(s.Writes) != 0 {
+		t.Errorf("the next one ended with %s, %v and %d writes", s.Outcome, s.Err, len(s.Writes))
+	}
+}
+
 // What comes on a stream that no step opened does not end a read, as long as one that
 // a step opened waits for its answer.
 func TestStreamOfNobody(t *testing.T) {

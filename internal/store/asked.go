@@ -25,22 +25,34 @@ type Asked struct {
 	Listing bool // of HTTP/2
 }
 
+// paged is the end of a query on the exchanges e after one, in their order, at most limit,
+// or on those given.
+func paged(after int64, limit int, only []int64) (where string, args []any, err error) {
+	if only == nil {
+		return "e.id > ? ORDER BY e.id LIMIT ?", []any{after, limit}, nil
+	}
+	list, err := json.Marshal(only)
+	return "e.id IN (SELECT value FROM json_each(?)) ORDER BY e.id", []any{string(list)}, err
+}
+
+// sentOf is the SQL of the bytes of a request q, at most size, in the send that has its
+// first one. The next sends may have others.
+func sentOf(size string) string {
+	return `(SELECT substr(b.data, q.start - s.start + 1, ` + size + `) FROM send s JOIN blob b ON b.id = s.blob_id
+		WHERE s.connection_id = q.connection_id AND s.start <= q.start ORDER BY s.start DESC, s.id DESC LIMIT 1)`
+}
+
 // EachAsked gives to yield the exchanges after one, in their order, at most limit, or
 // those given. It returns how many there were.
 func (s *Store) EachAsked(ctx context.Context, after int64, limit int, only []int64, yield func(*Asked) error) (count int, err error) {
-	where, args := "e.id > ? ORDER BY e.id LIMIT ?", []any{after, limit}
-	if only != nil {
-		list, err := json.Marshal(only)
-		if err != nil {
-			return 0, err
-		}
-		where, args = "e.id IN (SELECT value FROM json_each(?)) ORDER BY e.id", []any{string(list)}
+	where, args, err := paged(after, limit, only)
+	if err != nil {
+		return 0, err
 	}
 	rows, err := s.reads.QueryContext(ctx, `SELECT e.id, coalesce(e.base_id, 0), e.actor, e.scheme, e.host, e.port, e.method, e.path, e.status, e.type,
 		e.sequence_id IS NULL, coalesce(s.sent_as, ''), e.outcome IS NULL AND e.unsent = '',
 		e.unsent = '' AND (e.status <> 0 OR coalesce(q.complete AND q.ended_at IS NOT NULL, 0)), e.protocol = 'h2', coalesce(q.size, 0),
-		CASE WHEN q.start IS NOT NULL THEN (SELECT substr(b.data, q.start - s.start + 1, q.size) FROM send s JOIN blob b ON b.id = s.blob_id
-			WHERE s.connection_id = q.connection_id AND s.start <= q.start ORDER BY s.start DESC, s.id DESC LIMIT 1)
+		CASE WHEN q.start IS NOT NULL THEN `+sentOf("q.size")+`
 			ELSE (SELECT data FROM blob WHERE id = coalesce(q.listing_id, q.blob_id)) END
 		FROM exchange e LEFT JOIN request q ON q.exchange_id = e.id LEFT JOIN sequence s ON s.id = e.sequence_id WHERE `+where, args...)
 	if err != nil {

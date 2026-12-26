@@ -246,15 +246,6 @@ func (s *Service) OOB(ctx context.Context, actor string, r OOBRequest) (answer *
 	return answer, v.describeOOB(ctx, hooks, found, answer)
 }
 
-// learn brings the secrets up to date with what was recorded during the call.
-func (v *reader) learn(ctx context.Context) error {
-	if v.secrets == nil {
-		return nil
-	}
-	_, err := v.readFor(ctx, "")
-	return err
-}
-
 // makeHooks makes hooks out of any request.
 func (v *reader) makeHooks(ctx context.Context, actor string, r OOBRequest, answer *OOB) error {
 	planned, err := v.register(ctx, actor, slices.Repeat([]place{{ttl: r.TTL}}, r.Create))

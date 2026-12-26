@@ -8,9 +8,7 @@ import (
 	"io"
 	"math"
 	"net"
-	"os"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -161,7 +159,7 @@ func (c *client) relayStreams(to target, route *Route, conn *engine.Conn, opened
 			reason = away.Error()
 		}
 	}
-	if cause := r.cancelled(); cause != nil {
+	if cause := r.proxy.cancelled(r.route); cause != nil {
 		outcome, reason = string(engine.OutcomeCancelled), cause.Error()
 	}
 	r.record.Close(outcome, reason)
@@ -204,7 +202,7 @@ func (r *relayed) targetGone(c *client, err error) {
 	r.over = true
 	r.mu.Unlock()
 	r.streams.Wait()
-	if r.cancelled() != nil || errors.Is(err, net.ErrClosed) {
+	if r.proxy.cancelled(r.route) != nil || errors.Is(err, net.ErrClosed) {
 		return // this side closes it
 	}
 	outcome, reason := endOf(err)
@@ -218,16 +216,6 @@ func (r *relayed) targetGone(c *client, err error) {
 	c.wire.SetDeadline(time.Now().Add(lingerTimeout))
 	closeWrite(c.conn)
 	closeWrite(c.wire)
-}
-
-// cancelled is why Voight cuts the connection, if it does.
-func (r *relayed) cancelled() error {
-	for _, ctx := range []context.Context{r.route.Context, r.proxy.ctx} {
-		if cause := context.Cause(ctx); cause != nil {
-			return cause
-		}
-	}
-	return nil
 }
 
 // endOf names the way a connection to a target in HTTP/2 ended.
@@ -283,7 +271,7 @@ func (x *stream) serve() {
 		x.refuse(head, fmt.Sprintf("the head of a request is larger than %d KB: HTTP/2 cannot pass it unread", engine.MaxHead>>10))
 		return
 	}
-	m := message{fields: head.Fields, end: head.End}
+	m := newMessage(head)
 	req := engine.ParseListedRequest(engine.List(head.Fields, nil, nil), head.End)
 	x.asked = asked{x.to.host, req.Method.String(), pathOf(req)}
 	first, body := x.route.Rules().matching(onRequest, x.asked, &req.Message, 0)
@@ -293,7 +281,7 @@ func (x *stream) serve() {
 	if (len(body) > 0 || pause != nil) && !m.end {
 		place()
 		var held int
-		held, problem = x.hold(&m, x.near, body, onRequest, "")
+		held, problem = x.hold(&m, x.near, body, "")
 		give = sync.OnceFunc(func() { x.proxy.held.give(held) })
 		defer give()
 		if x.near.Err() != nil {
@@ -308,7 +296,7 @@ func (x *stream) serve() {
 			return
 		}
 	}
-	x.heads(&m, first, onRequest)
+	m.heads(first)
 	x.proxy.tell(x.to.host, m.notes)
 	told := func(int64, string) {}
 	switch {
@@ -316,7 +304,7 @@ func (x *stream) serve() {
 		m.notes = append(m.notes, noteNotHeld(problem))
 	case pause != nil:
 		var here bool
-		if told, here = x.pause(pause, &m, head.Fields); !here {
+		if told, here = x.pause(pause, &m); !here {
 			return
 		}
 	}
@@ -381,6 +369,7 @@ func (r *relayed) connection() Connection {
 func (x *stream) open(m *message, place func()) bool {
 	started := make(chan struct{})
 	defer close(started)
+	original := m.other(onRequest) // a large one must not make the next streams wait
 	x.opening.Lock()
 	far, err := x.target.Reserve(x.near.Cut())
 	if err != nil {
@@ -399,7 +388,7 @@ func (x *stream) open(m *message, place func()) bool {
 	place()
 
 	x.far = far
-	x.record = x.relayed.record.Stream(far.ID(), m.fields, m.original, m.notes)
+	x.record = x.relayed.record.Stream(far.ID(), m.fields, original, m.notes)
 	<-before
 	end := m.end && len(m.body) == 0 && len(m.trailers) == 0
 	if err := far.Start(m.fields, end); err != nil {
@@ -450,7 +439,7 @@ func (x *stream) cut(err error, target bool) {
 			x.reason = reset.Reason
 		}
 		switch {
-		case x.cancelled() != nil:
+		case x.proxy.cancelled(x.route) != nil:
 			x.outcome = string(engine.OutcomeCancelled)
 		case !target:
 			x.outcome = outcomeClientClosed
@@ -557,29 +546,23 @@ func (x *stream) nearErr() error {
 }
 
 func (x *stream) respond(m *message, head engine.StreamHead, resp *engine.Response) bool {
-	*m = message{fields: head.Fields, end: head.End}
+	*m = newMessage(head)
 	first, body := x.route.Rules().matching(onResponse, x.asked, &resp.Message, resp.Status)
-	if len(body) > 0 && strings.HasPrefix(contentType(&resp.Message), "text/event-stream") {
-		for i := range body {
-			m.notes = append(m.notes, body[i].noteFailed(errors.New("a stream of events has no end")))
-		}
-		body = nil
+	if problem := endless(&resp.Message); problem != nil {
+		m.notes, body = allFailed(body, problem), nil
 	}
 	reserved := 0
 	release := func() { x.proxy.held.give(reserved); reserved = 0 }
 	defer release()
-	var received []byte
 	if len(body) > 0 && !m.end {
-		reserved, _ = x.hold(m, x.far, body, onResponse, x.asked.method)
-		received = m.held
+		reserved, _ = x.hold(m, x.far, body, x.asked.method)
 	}
-	came := m.trailers
-	x.heads(m, first, onResponse)
+	m.heads(first)
 	x.proxy.tell(x.to.host, m.notes)
-	x.record.Response(head, m.original, m.notes)
+	x.record.Response(head, m.other(onResponse), m.notes)
 	ended := m.end
-	if len(received) > 0 || ended {
-		x.record.Receiving(received, came, ended)
+	if len(m.came.body) > 0 || ended {
+		x.record.Receiving(m.came.body, m.came.trailers, ended)
 	}
 	end := ended && len(m.body)+len(m.trailers) == 0
 	err := x.near.WriteHead(m.fields, end)
@@ -596,7 +579,7 @@ func (x *stream) respond(m *message, head engine.StreamHead, resp *engine.Respon
 	if ended {
 		return true
 	}
-	*m, received = message{}, nil // the rest may take long
+	*m = message{} // the rest may take long
 	release()
 
 	buf := buffers.Get().(*[32 << 10]byte)
@@ -626,38 +609,58 @@ func (x *stream) respond(m *message, head engine.StreamHead, resp *engine.Respon
 	}
 }
 
+// A form is what a message of HTTP/2 says. Its body and its trailers are there when a
+// rule or a breakpoint waited for them.
+type form struct {
+	fields, trailers []engine.Field
+	body             []byte
+}
+
 // A message is what the rules see of a request or a response of HTTP/2, and may
 // change.
 type message struct {
-	fields   []engine.Field
-	body     []byte // the part to write with the head
-	trailers []engine.Field
-	end      bool // nothing follows
-	// held is the body as it came, when a rule waited for it.
-	held []byte
-	// original, or what the browser gets for a response, is the other form of the
-	// message when a rule changed it: a listing, with its body when that changed.
-	original []byte
-	notes    []string
+	form         // as it goes on
+	came    form // as it was received
+	changed bool
+	end     bool // nothing follows
+	notes   []string
+}
+
+func newMessage(head engine.StreamHead) message {
+	f := form{fields: head.Fields}
+	return message{form: f, came: f, end: head.End}
+}
+
+// other is the listing that the history keeps beside the message that a rule or a
+// breakpoint changed: a request as it came, a response as it goes on. It has the body
+// when that changed.
+func (m *message) other(on string) []byte {
+	if !m.changed {
+		return nil
+	}
+	f := m.came
+	if on == onResponse {
+		f = m.form
+	}
+	if bytes.Equal(m.body, m.came.body) && slices.Equal(m.trailers, m.came.trailers) {
+		return engine.List(f.fields, nil, nil)
+	}
+	return engine.List(f.fields, f.trailers, f.body)
 }
 
 // hold reads a body whole and applies rules to it, if any. It returns what it takes
 // from the budget, and why the body is not whole.
-func (x *stream) hold(m *message, from *engine.Stream, rules []compiled, on, method string) (reserved int, problem error) {
+func (x *stream) hold(m *message, from *engine.Stream, rules []compiled, method string) (reserved int, problem error) {
 	from.SetReadDeadline(time.Now().Add(ruleTimeout))
 	held, problem := hold(from, from.Ended, &x.proxy.held)
 	from.SetReadDeadline(time.Time{})
-	m.body, m.held = held, held
 	if m.end = from.Ended(); m.end {
 		m.trailers = from.Trailers()
 	}
+	m.body = held
+	m.came = m.form
 	if problem != nil {
-		if errors.Is(problem, os.ErrDeadlineExceeded) {
-			problem = fmt.Errorf("the body did not end within %v", ruleTimeout)
-		}
-		for i := range rules {
-			m.notes = append(m.notes, rules[i].noteFailed(problem))
-		}
+		m.notes = append(m.notes, allFailed(rules, problem)...)
 		return cap(held), problem
 	}
 	if len(rules) == 0 {
@@ -671,16 +674,13 @@ func (x *stream) hold(m *message, from *engine.Stream, rules []compiled, on, met
 		if err != nil {
 			return cap(held), nil // what a listing writes, it reads
 		}
-		m.fields, m.trailers, m.body = fields, trailers, body
-		if m.original = before; on == onResponse {
-			m.original = changed
-		}
+		m.form, m.changed = form{fields, trailers, body}, true
 	}
 	return cap(held), nil
 }
 
 // heads applies the rules on the first line and the headers.
-func (x *stream) heads(m *message, rules []compiled, on string) {
+func (m *message) heads(rules []compiled) {
 	if len(rules) == 0 {
 		return
 	}
@@ -694,14 +694,5 @@ func (x *stream) heads(m *message, rules []compiled, on string) {
 	if err != nil {
 		return
 	}
-	bodyChanged := m.original != nil
-	m.fields = fields
-	switch {
-	case on == onRequest && !bodyChanged:
-		m.original = before
-	case on == onResponse && bodyChanged:
-		m.original = engine.List(m.fields, m.trailers, m.body)
-	case on == onResponse:
-		m.original = slices.Clone(changed)
-	}
+	m.fields, m.changed = fields, true
 }

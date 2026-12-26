@@ -273,6 +273,8 @@ export interface Call {
 	/** Absent while it runs. */
 	ended_at?: string;
 	name: string;
+	/** "read", "send", "note" or "configure". */
+	kind?: string;
 	/** The identifier that it names first, and the rest in one line. */
 	about?: string;
 	asked?: string;

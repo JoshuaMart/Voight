@@ -1,6 +1,6 @@
 import { call } from './api.js';
 import { changesOf } from './change.js';
-import { history } from './history.svelte.js';
+import { project } from './project.svelte.js';
 import type { Excerpt, Message, Reading } from './types.js';
 
 /** A request or a response, as far as it was read. */
@@ -25,7 +25,7 @@ export class Shown {
 
 	constructor(id: () => string) {
 		$effect(() => {
-			void history.version;
+			void project.version;
 			const asked = id();
 			if (!asked) return;
 			const over = new AbortController();

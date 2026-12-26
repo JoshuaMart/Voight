@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { mergeable, origin, split, statusesOf } from './sitemap.js';
+import { origin } from './format.js';
+import { mergeable, split, statusesOf } from './sitemap.js';
 import type { Route } from './types.js';
 
 const route = (path: string, more: Partial<Route> = {}): Route => ({

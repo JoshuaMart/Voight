@@ -418,7 +418,7 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	}
 	// A project that closes, or a caller that left, does not prevent the answer.
 	caller = context.WithoutCancel(caller)
-	if p, err = p.readFor(caller, actor); err != nil { // the answer may have new secrets
+	if err := p.learn(caller); err != nil { // the answer may have new secrets
 		return nil, err
 	}
 	answer, err = p.sequence(caller, recording.ID())

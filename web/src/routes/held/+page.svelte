@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import HeldBar from '#lib/components/HeldBar.svelte';
+	import RawToggle from '#lib/components/RawToggle.svelte';
 	import RequestEditor from '#lib/components/RequestEditor.svelte';
 	import Response from '#lib/components/Response.svelte';
 	import Side from '#lib/components/Side.svelte';
@@ -90,10 +91,7 @@
 					{#if gone.not_sent}
 						<p><b class="text-fail font-medium">Not sent.</b> {gone.not_sent}</p>
 					{:else if reading}
-						<div class="text-muted-foreground mb-2 flex gap-3.5">
-							<button class={['hover:text-foreground', !raw && 'text-foreground']} aria-pressed={!raw} onclick={() => (raw = false)}>Pretty</button>
-							<button class={['hover:text-foreground', raw && 'text-foreground']} aria-pressed={raw} onclick={() => (raw = true)}>Raw</button>
-						</div>
+						<RawToggle bind:raw />
 						{#if shown}<Response shown={last} {raw} />
 						{:else}
 							<div class="grid grid-cols-2 gap-8">

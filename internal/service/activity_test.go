@@ -88,8 +88,14 @@ func TestActivity(t *testing.T) {
 		t.Errorf("got %+v", replay)
 	}
 	for kind, want := range map[string]int{"read": 5, "send": 2, "note": 1, "configure": 1, "failed": 2, "callback": 0} {
-		if a := activity(t, s, ActivityRequest{Kind: kind}); len(a.Calls) != want {
+		a := activity(t, s, ActivityRequest{Kind: kind})
+		if len(a.Calls) != want {
 			t.Errorf("%s: got %q", kind, lines(a))
+		}
+		for _, c := range a.Calls {
+			if c.Kind != kind && kind != "failed" {
+				t.Errorf("%s is %q, and comes with %q", c.Name, c.Kind, kind)
+			}
 		}
 	}
 	if got := lines(activity(t, s, ActivityRequest{Agent: "other"})); len(got) != 1 {

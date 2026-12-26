@@ -162,10 +162,8 @@ func (u *upstream) extend() {
 func (u *upstream) end(outcome, reason string) {
 	u.mu.Lock()
 	if u.outcome == "" {
-		for _, ctx := range []context.Context{u.route.Context, u.proxy.ctx} {
-			if cause := context.Cause(ctx); cause != nil {
-				outcome, reason = string(engine.OutcomeCancelled), cause.Error()
-			}
+		if cause := u.proxy.cancelled(u.route); cause != nil {
+			outcome, reason = string(engine.OutcomeCancelled), cause.Error()
 		}
 		u.outcome, u.reason = outcome, reason
 	}
@@ -184,6 +182,16 @@ func (u *upstream) close(outcome, reason string) {
 	<-u.done
 	u.stop()
 	u.record.Close(u.outcome, u.reason)
+}
+
+// cancelled is why Voight ends a connection on its own, if it does.
+func (p *Proxy) cancelled(route *Route) error {
+	for _, ctx := range []context.Context{route.Context, p.ctx} {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+	}
+	return nil
 }
 
 // tell reports the rules that failed.
@@ -293,36 +301,23 @@ func (u *upstream) respond(resp *engine.ResponseStream) bool {
 	u.mu.Unlock()
 
 	first, body := u.route.Rules().matching(onResponse, x.asked, &head.Message, head.Status)
-	var changed []byte
-	var notes []string
 	var failure error
+	problem := endless(&head.Message)
 	data := head.Raw
 	reserved := 0
 	defer func() { u.proxy.held.give(reserved) }()
-	if len(body) > 0 && strings.HasPrefix(contentType(&head.Message), "text/event-stream") {
-		for i := range body {
-			notes = append(notes, body[i].noteFailed(errors.New("a stream of events has no end")))
-		}
+	if problem == nil && (head.Framing == engine.FramingNone || head.Framing == engine.FramingTunnel) {
 		body = nil
 	}
-	if len(body) > 0 && head.Framing != engine.FramingNone && head.Framing != engine.FramingTunnel {
+	if problem == nil && len(body) > 0 {
+		var held []byte
 		u.conn.SetReadDeadline(time.Now().Add(ruleTimeout))
-		held, problem := hold(resp, resp.Complete, &u.proxy.held)
+		held, problem = hold(resp, resp.Complete, &u.proxy.held)
 		reserved = cap(held)
 		u.mu.Lock()
 		u.setDeadlines()
 		u.mu.Unlock()
 		data = append(slices.Clip(data), held...)
-		if problem == nil {
-			after, more := applyBody(body, data, resp.Method(), false)
-			if notes = more; !bytes.Equal(after, data) {
-				changed = after
-			}
-		} else {
-			for i := range body {
-				notes = append(notes, body[i].noteFailed(problem))
-			}
-		}
 	} else {
 		for !resp.Complete() && len(u.conn.Buffered()) > 0 && failure == nil {
 			part := make([]byte, len(u.conn.Buffered()))
@@ -331,21 +326,13 @@ func (u *upstream) respond(resp *engine.ResponseStream) bool {
 			data = append(data[:len(data):len(data)], part[:n]...)
 		}
 	}
-	out, headSize := data, len(head.Raw)
-	if changed != nil {
-		parsed, _ := engine.ParseResponse(changed, resp.Method())
-		out, headSize = changed, len(changed)-len(parsed.Body.Bytes)
-	}
-	if after, more := applyHead(first, out[:headSize], false); len(more) > 0 {
-		notes = append(notes, more...)
-		if !bytes.Equal(after, out[:headSize]) {
-			out = append(slices.Clip(after), out[headSize:]...)
-			if changed != nil {
-				changed = out
-			} else {
-				changed = after
-			}
-		}
+	out, size, bodyChanged, notes := rewrite(first, body, data, len(head.Raw), resp.Method(), problem)
+	var changed []byte
+	switch {
+	case bodyChanged:
+		changed = out
+	case !bytes.Equal(out[:size], head.Raw):
+		changed = out[:size]
 	}
 	u.proxy.tell(u.to.host, notes)
 	complete := resp.Complete()

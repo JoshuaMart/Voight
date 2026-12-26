@@ -172,7 +172,7 @@ func (a *account) cookies(r *request) error {
 	}
 	first := -1 // the header where the first one was
 	for i, h := range headers {
-		if slices.ContainsFunc(splitCookies(h.Value.Bytes), func(c cookiePair) bool { return a.knows(Cookie, c.name) }) {
+		if slices.ContainsFunc(cookiesOf(h.Value.Bytes), func(c cookie) bool { return !c.empty() && a.knows(Cookie, c.name) }) {
 			first = i
 			break
 		}
@@ -180,30 +180,23 @@ func (a *account) cookies(r *request) error {
 	for i, h := range headers {
 		var kept [][]byte
 		changed := false
-		for _, segment := range bytes.Split(h.Value.Bytes, []byte(";")) {
-			name, value := splitCookie(segment)
-			if name == "" && len(value) == 0 || !a.knows(Cookie, name) {
-				kept = append(kept, segment)
+		for _, old := range cookiesOf(h.Value.Bytes) {
+			if old.empty() || !a.knows(Cookie, old.name) {
+				kept = append(kept, h.Value.Bytes[old.from:old.to])
 				continue
 			}
 			changed = true
-			a.removed(Cookie, name)
+			a.removed(Cookie, old.name)
 			// The one of the same name first, so that the order is the same.
-			kept = append(kept, pairs(a.take(Cookie, func(c Credential) bool { return c.Name == name }))...)
+			kept = append(kept, pairs(a.take(Cookie, func(c Credential) bool { return c.Name == old.name }))...)
 			if i == first {
 				first = -1
 				// Those that the request does not have come with the first one removed.
 				kept = append(kept, pairs(a.take(Cookie, func(c Credential) bool { return !a.has(headers, c.Name) }))...)
 			}
 		}
-		if !changed {
-			continue
-		}
-		value := bytes.TrimLeft(bytes.Join(kept, []byte(";")), " ")
-		if len(bytes.Trim(value, "; ")) == 0 {
-			r.patch.Replace(h.Line, nil)
-		} else {
-			r.patch.Replace(h.Value, value)
+		if changed {
+			r.putCookies(h, bytes.TrimLeft(bytes.Join(kept, []byte(";")), " "), true)
 		}
 	}
 	rest := bytes.TrimLeft(bytes.Join(pairs(a.take(Cookie, any)), []byte(";")), " ")
@@ -219,7 +212,7 @@ func (a *account) cookies(r *request) error {
 
 func (a *account) has(headers []engine.Header, name string) bool {
 	return slices.ContainsFunc(headers, func(h engine.Header) bool {
-		return slices.ContainsFunc(splitCookies(h.Value.Bytes), func(c cookiePair) bool { return c.name == name })
+		return slices.ContainsFunc(cookiesOf(h.Value.Bytes), func(c cookie) bool { return !c.empty() && c.name == name })
 	})
 }
 

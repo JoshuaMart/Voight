@@ -1,7 +1,6 @@
 <script lang="ts">
 	import SearchIcon from '@lucide/svelte/icons/search';
-	import type { Pane } from 'paneforge';
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import RouteList from '#lib/components/RouteList.svelte';
@@ -12,28 +11,23 @@
 	import { keyed, repeat } from '#lib/actions.js';
 	import { history, none } from '#lib/history.svelte.js';
 	import { sizes } from '#lib/panes.js';
+	import { project } from '#lib/project.svelte.js';
 	import { sitemap } from '#lib/sitemap.svelte.js';
+	import { Split } from '#lib/split.svelte.js';
 
-	let wide = $state(false);
 	let text = $state('');
 	let field = $state<HTMLInputElement | null>(null);
-	let list = $state<Pane>();
 
-	let project = '';
+	onMount(() => project.onLeave(() => goto('/sitemap', { replaceState: true })));
 	$effect(() => {
-		if (!history.project || !history.version) return;
-		untrack(() => {
-			if (project && project !== history.project) goto('/sitemap', { replaceState: true });
-			project = history.project;
-			sitemap.follow();
-		});
+		if (project.version) untrack(() => sitemap.follow());
 	});
 
 	const id = $derived(page.params.id ?? '');
+	const split = new Split(() => !!id);
 	$effect(() => {
 		const asked = id;
-		if (history.project) untrack(() => sitemap.open(asked));
-		if (!asked && wide) resize();
+		if (project.name) untrack(() => sitemap.open(asked));
 	});
 
 	const c = $derived(sitemap.coverage);
@@ -64,12 +58,6 @@
 		if (next) show(next.example);
 	}
 
-	function resize() {
-		wide = !wide;
-		if (wide) list?.collapse();
-		else list?.expand();
-	}
-
 	function exchanges() {
 		history.set({ ...none, route: id });
 		goto('/');
@@ -80,7 +68,7 @@
 			ArrowDown: () => step(1),
 			ArrowUp: () => step(-1),
 			'/': () => field?.focus(),
-			...(id ? { Escape: () => show(''), ' ': resize, r: () => sitemap.shown && repeat(sitemap.shown.example) } : {})
+			...(id ? { Escape: () => show(''), ' ': split.resize, r: () => sitemap.shown && repeat(sitemap.shown.example) } : {})
 		});
 </script>
 
@@ -105,7 +93,7 @@
 		{/if}
 		<Select.Root type="single" value={sitemap.asked.as} onValueChange={(as) => sitemap.set({ as })}>
 			<Select.Trigger aria-label="Tried as">{'As ' + (sitemap.asked.as || 'anyone')}</Select.Trigger>
-			<Select.Content>{#each ['', ...history.identities.map((i) => i.name), 'anonymous'] as as (as)}<Select.Item value={as} label={as || 'Anyone'} />{/each}</Select.Content>
+			<Select.Content>{#each ['', ...project.identities.map((i) => i.name), 'anonymous'] as as (as)}<Select.Item value={as} label={as || 'Anyone'} />{/each}</Select.Content>
 		</Select.Root>
 		<InputGroup.Root class="w-56 min-w-28 min-[1400px]:w-72">
 			<InputGroup.Input bind:ref={field} bind:value={text} oninput={typed} placeholder="Part of a path" aria-label="Part of a path" spellcheck={false} />
@@ -113,10 +101,10 @@
 		</InputGroup.Root>
 	</header>
 	<Resizable.PaneGroup direction="vertical" autoSaveId="voight-sitemap" storage={sizes} class="min-h-0 flex-1">
-		<Resizable.Pane bind:this={list} order={1} defaultSize={55} minSize={15} collapsible collapsedSize={0}><RouteList chosen={at} {show} {repeat} /></Resizable.Pane>
+		<Resizable.Pane bind:this={split.pane} order={1} defaultSize={55} minSize={15} collapsible collapsedSize={0}><RouteList chosen={at} {show} {repeat} /></Resizable.Pane>
 		{#if id}
 			<Resizable.Handle class="bg-input" />
-			<Resizable.Pane order={2} defaultSize={45} minSize={20}><RoutePanel {id} {wide} {show} {resize} {repeat} {exchanges} /></Resizable.Pane>
+			<Resizable.Pane order={2} defaultSize={45} minSize={20}><RoutePanel {id} wide={split.wide} {show} resize={split.resize} {repeat} {exchanges} /></Resizable.Pane>
 		{/if}
 	</Resizable.PaneGroup>
 </div>

@@ -1,4 +1,6 @@
 import { call, CallError } from './api.js';
+import { after } from './pages.svelte.js';
+import { project } from './project.svelte.js';
 import type { Activity as Answer, Agent, Call, Interaction } from './types.js';
 
 /** A line of the view: a call, or a callback where it came. */
@@ -49,6 +51,11 @@ class Activity {
 		return lines;
 	});
 
+	constructor() {
+		project.onOpen(() => this.reset());
+		project.onChange(() => this.refresh());
+	}
+
 	/** Shows the calls of an agent, of one kind or all, from the last one. */
 	open(name: string, kind = '') {
 		this.name = name;
@@ -76,8 +83,6 @@ class Activity {
 			const shown = this.kind === 'callback' ? this.callbacks.length : this.calls.length;
 			const limit = this.name ? Math.min(Math.max(shown, page), most) : 1;
 			await this.#read({ limit }, (a) => {
-				// Those older than what was read again stay as they were.
-				const after = <T extends { id: string }>(all: T[], last?: T) => (last ? all.slice(all.findIndex((x) => x.id === last.id) + 1 || all.length) : []);
 				const calls = after(this.calls, a.calls.at(-1));
 				const since = calls.length > 0 ? Date.parse(a.calls.at(-1)!.at) : 0;
 				const callbacks = this.kind === 'callback' ? after(this.callbacks, a.callbacks?.at(-1)) : since ? this.callbacks.filter((c) => Date.parse(c.at) < since) : [];

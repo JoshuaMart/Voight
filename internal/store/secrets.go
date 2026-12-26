@@ -34,17 +34,12 @@ const headStart = 16 << 10
 // Heads returns the heads of the exchanges after one, in their order, at most
 // limit, or those of the exchanges given.
 func (s *Store) Heads(ctx context.Context, after int64, limit int, only []int64) ([]Heads, error) {
-	where, args := "e.id > ? ORDER BY e.id LIMIT ?", []any{after, limit}
-	if only != nil {
-		list, err := json.Marshal(only)
-		if err != nil {
-			return nil, err
-		}
-		where, args = "e.id IN (SELECT value FROM json_each(?)) ORDER BY e.id", []any{string(list)}
+	where, args, err := paged(after, limit, only)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := s.reads.QueryContext(ctx, `SELECT e.id, e.outcome IS NULL AND e.unsent = '', q.id IS NOT NULL, coalesce(q.size, 0),
-		CASE WHEN q.start IS NOT NULL THEN (SELECT substr(b.data, q.start - s.start + 1, min(q.size, ?1)) FROM send s JOIN blob b ON b.id = s.blob_id
-			WHERE s.connection_id = q.connection_id AND s.start <= q.start ORDER BY s.start DESC, s.id DESC LIMIT 1) END,
+		CASE WHEN q.start IS NOT NULL THEN `+sentOf("min(q.size, ?1)")+` END,
 		(SELECT substr(data, 1, ?1) FROM blob WHERE id = q.blob_id),
 		(SELECT b.data FROM connection c JOIN blob b ON b.id = c.leftover_id WHERE c.id = e.connection_id AND c.leftover_exchange_id = e.id),
 		e.protocol = 'h2', (SELECT substr(data, 1, ?1) FROM blob WHERE id = q.listing_id), e.unsent = ''

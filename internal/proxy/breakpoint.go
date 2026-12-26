@@ -125,10 +125,7 @@ func (c *client) pause(hold Pause, request Paused) (released Released, left bool
 	mu.Unlock()
 	<-watching
 	left = ctx.Err() != nil
-	c.conn.SetReadDeadline(time.Time{})
-	if c.up.interrupts() {
-		c.conn.SetReadDeadline(past)
-	}
+	c.resume(c.up.interrupts)
 	return released, left
 }
 
@@ -172,7 +169,7 @@ func again(to engine.Target) engine.Target {
 }
 
 // pause holds a request on a stream. It returns false when the browser left.
-func (x *stream) pause(hold Pause, m *message, came []engine.Field) (done func(int64, string), ok bool) {
+func (x *stream) pause(hold Pause, m *message) (done func(int64, string), ok bool) {
 	ctx, cancel := context.WithCancel(x.route.Context)
 	defer cancel()
 	defer context.AfterFunc(x.proxy.ctx, cancel)()
@@ -185,28 +182,19 @@ func (x *stream) pause(hold Pause, m *message, came []engine.Field) (done func(i
 		case <-over:
 		}
 	}()
-	var trailers []engine.Field // as they came
-	if x.near.Ended() {
-		trailers = x.near.Trailers()
-	}
 	since, request := time.Now(), engine.List(m.fields, m.trailers, m.body)
 	released := hold(ctx, Paused{Scheme: x.to.scheme, Host: x.to.host, Port: x.to.port, Protocol: engine.ProtocolHTTP2, Request: request})
 	if ctx.Err() != nil {
 		released.Done(0, errBrowserLeft.Error())
-		if x.cancelled() == nil {
+		if x.proxy.cancelled(x.route) == nil {
 			x.route.Unsent(x.connection(), request, errBrowserLeft.Error())
 		}
 		return nil, false
 	}
 	changed := released.Request != nil && !bytes.Equal(released.Request, request)
 	if changed {
-		if fields, after, body, err := engine.ReadListing(released.Request); err == nil {
-			m.fields, m.trailers, m.body = fields, after, body
-			if bytes.Equal(body, m.held) && slices.Equal(after, trailers) {
-				m.original = engine.List(came, nil, nil)
-			} else {
-				m.original = engine.List(came, trailers, m.held)
-			}
+		if fields, trailers, body, err := engine.ReadListing(released.Request); err == nil {
+			m.form, m.changed = form{fields, trailers, body}, true
 		}
 	}
 	m.notes = append(m.notes, noteHeld(since, changed))

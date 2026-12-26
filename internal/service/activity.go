@@ -584,10 +584,11 @@ type Call struct {
 	ID    string    `json:"id" mask:"-"`
 	Actor string    `json:"actor" mask:"-"`
 	At    time.Time `json:"at"`
-	Ended time.Time `json:"ended_at,omitzero"` // absent while it runs
-	Name  string    `json:"name" mask:"-"`     // such as "replay"
-	About string    `json:"about,omitzero"`    // the identifier that it names first
-	Asked string    `json:"asked,omitzero"`    // the rest, in one line
+	Ended time.Time `json:"ended_at,omitzero"`      // absent while it runs
+	Name  string    `json:"name" mask:"-"`          // such as "replay"
+	Kind  string    `json:"kind,omitzero" mask:"-"` // as in an [ActivityRequest], by its name alone
+	About string    `json:"about,omitzero"`         // the identifier that it names first
+	Asked string    `json:"asked,omitzero"`         // the rest, in one line
 	Found string    `json:"found,omitzero"`
 	Error string    `json:"error,omitzero"`
 	// Exchanges are the first ones that it made, Made how many there are, and Statuses
@@ -698,7 +699,17 @@ func (v *reader) agents(ctx context.Context) ([]Agent, error) {
 }
 
 func newCall(c store.Call) Call {
-	return Call{ID: callID(c.ID), Actor: c.Actor, At: c.At, Ended: c.Ended, Name: c.Name, About: c.About, Asked: c.Asked, Found: c.Found, Error: c.Error}
+	return Call{ID: callID(c.ID), Actor: c.Actor, At: c.At, Ended: c.Ended, Name: c.Name, Kind: kindOfCall(c.Name), About: c.About, Asked: c.Asked, Found: c.Found, Error: c.Error}
+}
+
+// kindOfCall is the kind that has the name, if any.
+func kindOfCall(name string) string {
+	for kind, names := range kinds {
+		if slices.Contains(names, name) {
+			return kind
+		}
+	}
+	return ""
 }
 
 // calls adds to some calls the exchanges that they made.

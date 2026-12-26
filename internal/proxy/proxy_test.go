@@ -983,6 +983,49 @@ func TestRulesInTheProxy(t *testing.T) {
 	}
 }
 
+// When only a head changes, the start of the body that came with it still follows, and
+// the other form is the head alone.
+func TestRulesOnHeadsAlone(t *testing.T) {
+	l := newLab(t)
+	l.rules = compileRules(t,
+		Rule{On: "request", Part: "header", Name: "X", Action: "replace", With: "newer"},
+		Rule{On: "response", Part: "line", Action: "replace", Find: "403 Forbidden", With: "200 OK"},
+		Rule{On: "response", Part: "header", Name: "Server", Action: "remove"})
+	const asked = "POST /check HTTP/1.1\r\nX: newer\r\nContent-Length: 4\r\n\r\nuser"
+	got := make(chan string, 1)
+	rest := make(chan struct{})
+	l.target("a.test:80", func(conn net.Conn) {
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		got <- hear(bufio.NewReader(conn), "user")
+		io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nServer: s\r\nContent-Length: 8\r\n\r\nhalf")
+		<-rest
+		io.WriteString(conn, "more")
+	})
+	b := l.browser()
+	b.SetDeadline(time.Now().Add(5 * time.Second)) // a body that is lost must not hang
+	b.say("POST http://a.test/check HTTP/1.1\r\nX: old\r\nContent-Length: 4\r\n\r\nuser")
+	if text := <-got; text != asked {
+		t.Errorf("the target got %q", text)
+	}
+	const head = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n"
+	b.expect(head + "half")
+	close(rest)
+	b.expect("more")
+	b.end()
+	r := l.ended(1)
+	for _, part := range []string{
+		fmt.Sprintf("rules %q from %q\n", []string{"r1 changed the request"}, "POST http://a.test/check HTTP/1.1\r\nX: old\r\nContent-Length: 4\r\n\r\n"),
+		fmt.Sprintf("rules %q to %q\n", []string{"r2 changed the response", "r3 changed the response"}, head),
+	} {
+		if !strings.Contains(r.all(), part) {
+			t.Errorf("%s is not in\n%s", part, r.all())
+		}
+	}
+	if string(r.sent) != asked || string(r.received) != "HTTP/1.1 403 Forbidden\r\nServer: s\r\nContent-Length: 8\r\n\r\nhalfmore" {
+		t.Errorf("got %q, %q", r.sent, r.received)
+	}
+}
+
 // A rule that cannot apply lets the message through as it is, and says so.
 func TestRuleFails(t *testing.T) {
 	l := newLab(t)

@@ -13,25 +13,23 @@ import (
 // recorded of it: the sequences, and the connections of the browser.
 func (s *Store) recover() (Recovered, error) {
 	var done Recovered
-	sequences, err := s.interrupted("SELECT id, actor, at, scheme, host, port, coalesce(base_id, 0) FROM sequence WHERE ended_at IS NULL ORDER BY id")
+	sequences, err := s.interrupted("SELECT id, id, actor, at, scheme, host, port, coalesce(base_id, 0) FROM sequence WHERE ended_at IS NULL ORDER BY id")
 	if err != nil {
 		return done, err
 	}
-	for _, r := range sequences {
-		if err := s.update(r.recover); err != nil {
+	for _, u := range sequences {
+		if err := s.update(u.recover); err != nil {
 			return done, err
 		}
 		done.Sequences++
 	}
-	browser, err := s.interrupted(`SELECT id, actor, coalesce(ready_at, connected_at, dialed_at, 0), scheme, host, port, 0
+	browser, err := s.interrupted(`SELECT id, 0, actor, coalesce(ready_at, connected_at, dialed_at, 0), scheme, host, port, 0
 		FROM connection WHERE sequence_id IS NULL AND ended_at IS NULL ORDER BY id`)
 	if err != nil {
 		return done, err
 	}
-	for _, r := range browser {
-		id := r.id
-		r.id = 0 // it has no sequence
-		if err := s.update(func(tx *sql.Tx) error { return r.recoverBrowser(tx, id, OutcomeInterrupted, interruptedReason) }); err != nil {
+	for _, u := range browser {
+		if err := s.update(func(tx *sql.Tx) error { return u.recoverBrowser(tx, u.id, OutcomeInterrupted, interruptedReason) }); err != nil {
 			return done, err
 		}
 		done.Browser++
@@ -43,42 +41,48 @@ func (s *Store) recover() (Recovered, error) {
 	})
 }
 
-func (s *Store) interrupted(query string) ([]*Recording, error) {
+// An unfinished is a sequence, or a connection of the browser, that has no end.
+type unfinished struct {
+	saver
+	id int64
+}
+
+func (s *Store) interrupted(query string) ([]*unfinished, error) {
 	rows, err := s.reads.Query(query)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var all []*Recording
+	var all []*unfinished
 	for rows.Next() {
-		r := &Recording{store: s}
+		var u unfinished
 		var at int64
-		if err := rows.Scan(&r.id, &r.plan.Actor, &at, &r.plan.Scheme, &r.plan.Host, &r.plan.Port, &r.plan.Base); err != nil {
+		if err := rows.Scan(&u.id, &u.sequence, &u.actor, &at, &u.scheme, &u.host, &u.port, &u.base); err != nil {
 			return nil, err
 		}
-		r.clock.base = time.Unix(0, at)
-		all = append(all, r)
+		u.clock.base = time.Unix(0, at)
+		all = append(all, &u)
 	}
 	return all, rows.Err()
 }
 
 const interruptedReason = "Voight stopped before the end"
 
-func (r *Recording) recover(tx *sql.Tx) error {
-	ids, err := column[int64](tx, "SELECT id FROM connection WHERE sequence_id = ? ORDER BY position", r.id)
+func (v *saver) recover(tx *sql.Tx) error {
+	ids, err := column[int64](tx, "SELECT id FROM connection WHERE sequence_id = ? ORDER BY position", v.sequence)
 	if err != nil {
 		return err
 	}
-	last := r.clock.base.UnixNano()
+	last := v.clock.base.UnixNano()
 	for _, id := range ids {
-		ended, err := r.recoverConnection(tx, id)
+		ended, err := v.recoverConnection(tx, id)
 		if err != nil {
 			return err
 		}
 		last = max(last, ended)
 	}
 	_, err = tx.Exec("UPDATE sequence SET ended_at = ?, outcome = ?, error = ? WHERE id = ?",
-		last, OutcomeInterrupted, interruptedReason, r.id)
+		last, OutcomeInterrupted, interruptedReason, v.sequence)
 	return err
 }
 
@@ -88,42 +92,25 @@ func isHTTP2(tx *sql.Tx, connection int64) (streams bool, err error) {
 }
 
 // recoverConnection returns when the last thing recorded happened.
-func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err error) {
+func (v *saver) recoverConnection(tx *sql.Tx, id int64) (last int64, err error) {
 	if streams, err := isHTTP2(tx, id); err != nil {
 		return 0, err
 	} else if streams {
-		return r.recoverStreams(tx, id)
+		return v.recoverStreams(tx, id)
 	}
 	journal, err := readJournal(tx, id)
 	if err != nil {
 		return 0, err
 	}
-	last = max(r.clock.base.UnixNano(), journal.last)
+	last = max(v.clock.base.UnixNano(), journal.last)
 	transcript := engine.Transcript{Received: journal.received.data, Arrivals: journal.received.arrivals()}
 	writes := map[int][]write{} // by step
 	for _, p := range journal.sent.pieces {
 		writes[p.step] = append(writes[p.step], write{Len: int(p.size), Start: p.startedAt, End: p.endedAt})
 	}
 
-	type send struct {
-		step int
-		data []byte
-		size int
-	}
-	var sends []send
-	rows, err := tx.Query("SELECT s.step, b.data, b.size FROM send s JOIN blob b ON b.id = s.blob_id WHERE s.connection_id = ? ORDER BY s.id", id)
+	sends, err := plannedSends(tx, id)
 	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var s send
-		if err := rows.Scan(&s.step, &s.data, &s.size); err != nil {
-			return 0, err
-		}
-		sends = append(sends, s)
-	}
-	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec("UPDATE step SET outcome = ? WHERE connection_id = ?", OutcomeInterrupted, id); err != nil {
@@ -140,19 +127,11 @@ func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err err
 				Offset: list[i].Offset, Len: list[i].Len, Start: time.Unix(0, list[i].Start), End: time.Unix(0, list[i].End),
 			})
 		}
-		var written any
-		if len(list) > 0 && done == s.size {
-			written = done
-			if _, err := tx.Exec("UPDATE step SET outcome = ?, started_at = ?, ended_at = ? WHERE connection_id = ? AND position = ?",
-				engine.OutcomeComplete, list[0].Start, list[len(list)-1].End, id, s.step); err != nil {
-				return 0, err
-			}
-		}
-		if err := saveWrites(tx, id, s.step, start, written, list); err != nil {
+		if err := s.save(tx, id, start, list); err != nil {
 			return 0, err
 		}
 		// Bytes past those kept are replaced, so that the offsets stay right.
-		transcript.Sent = append(append(transcript.Sent, s.data...), make([]byte, s.size-len(s.data))...)
+		transcript.Sent = append(append(transcript.Sent, s.data...), make([]byte, s.size-int64(len(s.data)))...)
 	}
 	details, err := column[string](tx, "SELECT detail FROM step WHERE connection_id = ? AND kind = 'read'", id)
 	if err != nil {
@@ -165,63 +144,86 @@ func (r *Recording) recoverConnection(tx *sql.Tx, id int64) (last int64, err err
 		}
 		transcript.Expected += detail.Responses
 	}
-	return last, r.saveReading(tx, id, transcript.Read(), OutcomeInterrupted, OutcomeInterrupted, "", last)
+	return last, v.saveReading(tx, id, transcript.Read(), OutcomeInterrupted, OutcomeInterrupted, "", last)
+}
+
+// A plannedSend is a step of a sequence that sends, as recorded before it ran.
+type plannedSend struct {
+	step   int
+	stream uint32 // that it opens in HTTP/2, 0 for one that sends bytes as they are
+	data   []byte // those kept: a listing when it has a stream
+	size   int64
+	detail StepDetail
+}
+
+func plannedSends(tx *sql.Tx, connection int64) ([]plannedSend, error) {
+	rows, err := tx.Query(`SELECT s.step, coalesce(s.stream, 0), b.data, b.size, t.detail FROM send s JOIN blob b ON b.id = s.blob_id
+		JOIN step t ON t.connection_id = s.connection_id AND t.position = s.step WHERE s.connection_id = ? ORDER BY s.id`, connection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []plannedSend
+	for rows.Next() {
+		var s plannedSend
+		var detail string
+		if err := rows.Scan(&s.step, &s.stream, &s.data, &s.size, &detail); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(detail), &s.detail); err != nil {
+			return nil, err
+		}
+		all = append(all, s)
+	}
+	return all, rows.Err()
+}
+
+// save records the writes that the journal has of the step. It is complete when they
+// have all of its bytes. Those of a stream are not known: only its listing is.
+func (s *plannedSend) save(tx *sql.Tx, connection int64, start int, writes []write) error {
+	done := 0
+	for _, w := range writes {
+		done += w.Len
+	}
+	var written any
+	if s.stream == 0 && len(writes) > 0 && int64(done) == s.size {
+		written = done
+		if _, err := tx.Exec("UPDATE step SET outcome = ?, started_at = ?, ended_at = ? WHERE connection_id = ? AND position = ?",
+			engine.OutcomeComplete, writes[0].Start, writes[len(writes)-1].End, connection, s.step); err != nil {
+			return err
+		}
+	}
+	return saveWrites(tx, connection, s.step, start, written, writes)
 }
 
 // recoverBrowser completes a connection of the browser. Its exchanges in progress
 // keep their identifiers.
-func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string) error {
+func (v *saver) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string) error {
 	journal, err := readJournal(tx, id)
 	if err != nil {
 		return err
 	}
-	ended := max(r.clock.base.UnixNano(), journal.last)
+	ended := max(v.clock.base.UnixNano(), journal.last)
 	if ended == 0 {
 		ended = time.Now().UnixNano() // nothing is dated
 	}
 	if streams, err := isHTTP2(tx, id); err != nil {
 		return err
 	} else if streams {
-		if err := r.recoverBrowserStreams(tx, id, outcome); err != nil {
+		if err := v.recoverBrowserStreams(tx, id, outcome); err != nil {
 			return err
 		}
-		return r.saveEnd(tx, id, nil, engine.Reading{}, 0, outcome, reason, ended)
+		return v.saveEnd(tx, id, nil, engine.Reading{}, 0, outcome, reason, ended)
 	}
 	open, err := openExchanges(tx, id)
 	if err != nil {
 		return err
 	}
-	// The requests that wait for the end of their answer, then the one on its way.
-	// Those of a browser follow each other: past one whose end was not kept, the
-	// others have no answer yet.
-	transcript := engine.Transcript{Received: journal.received.data, Arrivals: journal.received.arrivals(), Expected: -1}
-	base, cut := journal.sent.start(), tail{response: journal.received.missing()}
-	left := false // the last request read is the one in the journal
-	for i, e := range open {
-		if !e.complete {
-			break
-		}
-		if i == 0 {
-			base = e.start
-		}
-		stored, err := sentBytes(context.Background(), tx, id, e.start, e.start+e.size)
-		if err != nil {
-			return err
-		}
-		transcript.Writes = append(transcript.Writes, engine.Write{
-			Offset: len(transcript.Sent), Len: len(stored), Start: toTime(e.startedAt), End: toTime(e.endedAt),
-		})
-		transcript.Sent = append(transcript.Sent, stored...)
-		if cut.request = e.size - int64(len(stored)); cut.request > 0 {
-			break
-		}
+	transcript, err := readBrowser(tx, id, open, journal)
+	if err != nil {
+		return err
 	}
-	if len(journal.sent.pieces) > 0 && cut.request == 0 {
-		left = true
-		cut.request = journal.sent.missing()
-		transcript.Writes = append(transcript.Writes, journal.sent.writes(len(transcript.Sent))...)
-		transcript.Sent = append(transcript.Sent, journal.sent.data...)
-	}
+	base, cut := transcript.base, transcript.cut
 	if err := journal.sent.save(tx, id); err != nil {
 		return err
 	}
@@ -253,7 +255,7 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 		if i == lastRequest {
 			past.request = cut.request
 			// A whole request whose end was not kept is whole all the same.
-			e.Request.Complete = e.Request.Complete || !left
+			e.Request.Complete = e.Request.Complete || !transcript.leaving
 		}
 		if i == lastResponse {
 			past.response = cut.response
@@ -275,7 +277,7 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 		if err := tx.QueryRow("SELECT max(changed_id) FROM response WHERE exchange_id = ? AND interim = 0", known).Scan(&changed); err != nil {
 			return err
 		}
-		exchange, err := r.savePair(tx, id, known, e, outcome, past)
+		exchange, err := v.savePair(tx, id, known, e, outcome, past)
 		if err != nil {
 			return err
 		}
@@ -291,7 +293,51 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 			return err
 		}
 	}
-	return r.saveEnd(tx, id, exchanges, reading, missing, outcome, reason, ended)
+	return v.saveEnd(tx, id, exchanges, reading, missing, outcome, reason, ended)
+}
+
+// A browserTranscript is what is left to read of a connection of the browser.
+type browserTranscript struct {
+	engine.Transcript
+	base    int64 // of its first byte sent, in those of the connection
+	cut     tail  // of the last request and the last response
+	leaving bool  // the last request was on its way
+}
+
+// readBrowser puts together the requests that wait for the end of their answer, then
+// the one on its way. Those of a browser follow each other: past one whose end was not
+// kept, the others have no answer yet.
+func readBrowser(tx *sql.Tx, id int64, open []openExchange, journal *journal) (*browserTranscript, error) {
+	t := &browserTranscript{
+		Transcript: engine.Transcript{Received: journal.received.data, Arrivals: journal.received.arrivals(), Expected: -1},
+		base:       journal.sent.start(), cut: tail{response: journal.received.missing()},
+	}
+	for i, e := range open {
+		if !e.complete {
+			break
+		}
+		if i == 0 {
+			t.base = e.start
+		}
+		stored, err := sentBytes(context.Background(), tx, id, e.start, e.start+e.size)
+		if err != nil {
+			return nil, err
+		}
+		t.Writes = append(t.Writes, engine.Write{
+			Offset: len(t.Sent), Len: len(stored), Start: toTime(e.startedAt), End: toTime(e.endedAt),
+		})
+		t.Sent = append(t.Sent, stored...)
+		if t.cut.request = e.size - int64(len(stored)); t.cut.request > 0 {
+			break
+		}
+	}
+	if len(journal.sent.pieces) > 0 && t.cut.request == 0 {
+		t.leaving = true
+		t.cut.request = journal.sent.missing()
+		t.Writes = append(t.Writes, journal.sent.writes(len(t.Sent))...)
+		t.Sent = append(t.Sent, journal.sent.data...)
+	}
+	return t, nil
 }
 
 // An openExchange is an exchange of the browser without an end.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -209,6 +210,58 @@ func (r *compiled) noteFailed(err error) string {
 	return fmt.Sprintf("%s%s%s, which passed without it: %s", r.ID, failedOn, r.On, err)
 }
 
+// allFailed is noteFailed for rules that fail together.
+func allFailed(rules []compiled, err error) (notes []string) {
+	for i := range rules {
+		notes = append(notes, rules[i].noteFailed(err))
+	}
+	return notes
+}
+
+// endless tells why a body cannot be waited for, or nil when nothing says so.
+func endless(m *engine.Message) error {
+	if strings.HasPrefix(contentType(m), "text/event-stream") {
+		return errors.New("a stream of events has no end")
+	}
+	return nil
+}
+
+// rewrite applies rules to a message of HTTP/1.1, those on its body first. data starts
+// with its head, of headSize bytes. The body is whole, or problem says why it is not
+// and the rules on it fail. The result starts with a head of outHead bytes.
+func rewrite(first, body []compiled, data []byte, headSize int, method string, problem error) (out []byte, outHead int, bodyChanged bool, notes []string) {
+	out, outHead = data, headSize
+	switch {
+	case problem != nil:
+		notes = allFailed(body, problem)
+	case len(body) > 0:
+		if out, notes = applyBody(body, data, method, false); !bytes.Equal(out, data) {
+			outHead, bodyChanged = headSizeOf(body[0].On, out, method), true
+		}
+	}
+	head, more := applyHead(first, out[:outHead], false)
+	if !bytes.Equal(head, out[:outHead]) {
+		out, outHead = append(slices.Clip(head), out[outHead:]...), len(head)
+	}
+	return out, outHead, bodyChanged, append(notes, more...)
+}
+
+// headSizeOf is the size of the head of a whole message.
+func headSizeOf(on string, raw []byte, method string) int {
+	return len(raw) - len(wholeMessage(on, raw, method).Body.Bytes)
+}
+
+// wholeMessage reads a message of HTTP/1.1. method is that of the request, for a
+// response.
+func wholeMessage(on string, raw []byte, method string) *engine.Message {
+	if on == onRequest {
+		req, _ := engine.ParseRequest(raw)
+		return &req.Message
+	}
+	resp, _ := engine.ParseResponse(raw, method)
+	return &resp.Message
+}
+
 // applyHead applies rules to a head, each to what the one before left. It returns
 // the head as given when none changed it. That of a message in HTTP/2 is a listing.
 func applyHead(rules []compiled, head []byte, listed bool) (changed []byte, notes []string) {
@@ -317,30 +370,18 @@ func between(raw []byte, from, to int) engine.Part {
 // body that was compressed no longer is once changed. The message is returned as
 // given when nothing changed.
 func applyBody(rules []compiled, raw []byte, method string, listed bool) (changed []byte, notes []string) {
-	fail := func(err error) ([]byte, []string) {
-		notes = nil
-		for i := range rules {
-			notes = append(notes, rules[i].noteFailed(err))
-		}
-		return raw, notes
-	}
-	var m *engine.Message
+	read := wholeMessage
 	if listed {
-		m = listedMessage(rules[0].On, raw, method)
-	} else if rules[0].On == onRequest {
-		req, _ := engine.ParseRequest(raw)
-		m = &req.Message
-	} else {
-		resp, _ := engine.ParseResponse(raw, method)
-		m = &resp.Message
+		read = listedMessage
 	}
+	m := read(rules[0].On, raw, method)
 	var codings []string
 	for _, h := range m.Lookup("Content-Encoding") {
 		codings = append(codings, h.Value.String())
 	}
 	content, err := decode.Body(m.Content(), strings.Join(codings, ","), maxRuleContent)
 	if err != nil {
-		return fail(err)
+		return raw, allFailed(rules, err)
 	}
 	before := content
 	for i := range rules {
@@ -367,7 +408,7 @@ func applyBody(rules []compiled, raw []byte, method string, listed bool) (change
 		patch.Replace(h.Line, nil)
 	}
 	if changed, err = patch.Bytes(); err != nil {
-		return fail(errors.New(strings.TrimPrefix(err.Error(), "engine: ")))
+		return raw, allFailed(rules, errors.New(why(err)))
 	}
 	return changed, notes
 }

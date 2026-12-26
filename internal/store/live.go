@@ -56,8 +56,8 @@ type Opened struct {
 //
 // One goroutine reports the requests while another reports the responses.
 type Live struct {
+	saver
 	store  *Store
-	clock  clock
 	opened Opened
 
 	mu        sync.Mutex
@@ -154,7 +154,7 @@ func (f *flow) sum() []byte {
 
 // Live starts the record of a connection that just opened.
 func (s *Store) Live(o Opened) *Live {
-	l := &Live{store: s, clock: clock{time.Now()}, opened: o}
+	l := &Live{saver: saver{clock: clock{time.Now()}, actor: o.Actor, scheme: o.Scheme, host: o.Host, port: o.Port}, store: s, opened: o}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.open()
@@ -215,9 +215,7 @@ func (l *Live) lose(c *liveConn, why error) {
 		if c.id == 0 {
 			return nil
 		}
-		o := l.opened
-		r := &Recording{store: l.store, clock: l.clock, plan: Plan{Actor: o.Actor, Scheme: o.Scheme, Host: o.Host, Port: o.Port}}
-		return r.recoverBrowser(tx, c.id, OutcomeUnrecorded, "the end was not recorded: the disk took nothing more")
+		return l.recoverBrowser(tx, c.id, OutcomeUnrecorded, "the end was not recorded: the disk took nothing more")
 	}}, true)
 }
 
@@ -277,24 +275,10 @@ func (l *Live) Request(req *engine.Request, data, original []byte, rules []strin
 	c.out.begin(MaxBody, 0)
 	start, p := c.out.start, c.out.take(data, now)
 	original, first := slices.Clone(original), len(data)
-	n := l.add(c, len(data)+len(original), func(tx *sql.Tx) (err error) {
-		d, at, o := derive(req, nil), l.clock.at(now), l.opened
-		x.id, err = insert(tx, `INSERT INTO exchange (connection_id, actor, at, scheme, host, port, request_size, method, path, rules)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.id, o.Actor, at, o.Scheme, o.Host, o.Port, first, d.method, d.path, list(rules))
-		if err != nil {
+	n := l.add(c, len(data)+len(original), func(tx *sql.Tx) error {
+		if err := l.insertAsked(tx, x, asking{start: start, size: first, original: original, rules: rules}); err != nil {
 			return err
 		}
-		var blob any
-		if len(original) > 0 {
-			if blob, err = putBlob(tx, original); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec("INSERT INTO request (exchange_id, connection_id, start, size, blob_id, started_at, complete) VALUES (?, ?, ?, ?, ?, ?, 0)",
-			x.id, c.id, start, first, blob, at); err != nil {
-			return err
-		}
-		x.stored.Store(x.id)
 		return l.insertPiece(tx, c, true, p)
 	})
 	if n == 0 {
@@ -302,6 +286,47 @@ func (l *Live) Request(req *engine.Request, data, original []byte, rules []strin
 	}
 	l.mu.Unlock()
 	l.store.browser.wait(n)
+}
+
+// An asking is what the file gets of a request of the browser when it starts, past what
+// its exchange has.
+type asking struct {
+	stream   uint32 // 0 in HTTP/1.1
+	start    any    // in the bytes of the connection, nil in HTTP/2
+	size     int    // so far
+	original []byte // what the browser sent, when a rule changed it
+	rules    []string
+}
+
+// insertAsked adds an exchange of the browser, with its request about to leave.
+func (l *Live) insertAsked(tx *sql.Tx, x *liveExchange, a asking) (err error) {
+	d, at, protocol := derive(x.req, nil), l.clock.at(x.start), engine.ProtocolHTTP1
+	if a.stream != 0 {
+		protocol = engine.ProtocolHTTP2
+	}
+	x.id, err = insert(tx, `INSERT INTO exchange (connection_id, actor, at, scheme, host, port, request_size, method, path, rules, protocol, stream)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, x.conn.id, l.actor, at, l.scheme, l.host, l.port, a.size, d.method, d.path, list(a.rules), protocol, a.stream)
+	if err != nil {
+		return err
+	}
+	var original any
+	if len(a.original) > 0 {
+		if original, err = putBlob(tx, a.original); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("INSERT INTO request (exchange_id, connection_id, start, size, blob_id, started_at, complete) VALUES (?, ?, ?, ?, ?, ?, 0)",
+		x.id, x.conn.id, a.start, a.size, original, at); err != nil {
+		return err
+	}
+	x.stored.Store(x.id)
+	return nil
+}
+
+// insertUnasked adds an exchange for what came without being asked for.
+func (l *Live) insertUnasked(tx *sql.Tx, c *liveConn, at, outcome any) (int64, error) {
+	return insert(tx, "INSERT INTO exchange (connection_id, actor, at, scheme, host, port, outcome) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		c.id, l.actor, at, l.scheme, l.host, l.port, outcome)
 }
 
 // Exchange returns the number of the request in progress, 0 when it is not in the file.
@@ -406,13 +431,9 @@ func (l *Live) Response(resp *engine.Response, data []byte, complete bool, chang
 	start, p := c.in.start, c.in.take(data, now)
 	tunnel := resp.Framing == engine.FramingTunnel
 	x.rules = append(x.rules, rules...)
-	changed, all := slices.Clone(changed), list(x.rules)
-	var wait any
+	a := answering{resp: resp, interim: resp.Interim(), start: start, head: head, changed: slices.Clone(changed), from: resp.Start, to: now, rules: list(x.rules)}
 	if x.req != nil && !x.start.IsZero() {
-		wait = int64(0) // it came before the end of the request
-		if !x.sent.IsZero() {
-			wait = max(0, int64(resp.Start.Sub(x.sent)))
-		}
+		a.wait = x.waited(resp.Start)
 	}
 	var body []byte
 	if complete {
@@ -420,53 +441,32 @@ func (l *Live) Response(resp *engine.Response, data []byte, complete bool, chang
 	}
 	create, outcome := !x.known, l.ended()
 	x.known = true
-	assumed := l.doubt || x.req == nil || resp.Start.Before(x.start)
-	insertResponse := func(tx *sql.Tx, blob any, whole bool) error {
-		var other any
-		var err error
-		if len(changed) > 0 {
-			if other, err = putBlob(tx, changed); err != nil {
-				return err
-			}
-		}
-		_, err = tx.Exec(`INSERT INTO response (exchange_id, connection_id, interim, start, head, blob_id, changed_id, method, started_at, ended_at, complete)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, x.id, c.id, resp.Interim(), start, head, blob, other, methodOf(x.req), l.clock.at(resp.Start), l.clock.at(now), whole)
-		return err
-	}
-	n := l.add(c, len(data)+len(changed), func(tx *sql.Tx) error {
+	a.assumed = l.doubt || x.req == nil || resp.Start.Before(x.start)
+	n := l.add(c, len(data)+len(changed), func(tx *sql.Tx) (err error) {
 		if create { // nobody asked for it
-			o := l.opened
-			id, err := insert(tx, "INSERT INTO exchange (connection_id, actor, at, scheme, host, port) VALUES (?, ?, ?, ?, ?, ?)", c.id, o.Actor, l.clock.at(resp.Start), o.Scheme, o.Host, o.Port)
-			if err != nil {
+			if x.id, err = l.insertUnasked(tx, c, l.clock.at(resp.Start), nil); err != nil {
 				return err
 			}
-			x.id = id
 		}
-		if resp.Interim() {
-			return insertResponse(tx, nil, true)
-		}
-		d := derive(nil, resp)
-		if _, err := tx.Exec("UPDATE exchange SET status = ?, type = ?, assumed = ?, wait = ?, rules = ? WHERE id = ?", d.status, d.contentType, assumed, wait, all, x.id); err != nil {
-			return err
+		if a.interim {
+			return l.insertAnswer(tx, x, a, nil, true)
 		}
 		if !complete || tunnel {
-			if err := insertResponse(tx, nil, tunnel); err != nil {
+			if err := l.insertAnswer(tx, x, a, nil, tunnel); err != nil {
 				return err
 			}
 			return l.insertPiece(tx, c, false, p)
 		}
 		var blob any
 		if len(body) > 0 {
-			id, err := putBlob(tx, body)
-			if err != nil {
+			if blob, err = putBlob(tx, body); err != nil {
 				return err
 			}
-			blob = id
 		}
-		if err := insertResponse(tx, blob, true); err != nil {
+		if err := l.insertAnswer(tx, x, a, blob, true); err != nil {
 			return err
 		}
-		_, err := tx.Exec("UPDATE exchange SET outcome = ?, response_size = ? WHERE id = ?", outcome, len(body), x.id)
+		_, err = tx.Exec("UPDATE exchange SET outcome = ?, response_size = ? WHERE id = ?", outcome, len(body), x.id)
 		return err
 	})
 	x.head = len(head)
@@ -480,6 +480,46 @@ func (l *Live) Response(resp *engine.Response, data []byte, complete bool, chang
 	}
 	l.mu.Unlock()
 	l.store.browser.wait(n)
+}
+
+// An answering is what the file gets of a response to the browser when it starts.
+type answering struct {
+	resp     *engine.Response
+	interim  bool
+	start    int64 // in the bytes received, 0 in HTTP/2
+	head     []byte
+	changed  []byte // what the browser gets, when a rule changed it
+	from, to time.Time
+	// Those of the exchange, which an interim response leaves as they are.
+	assumed bool
+	wait    any
+	rules   string
+}
+
+// insertAnswer adds a response to an exchange of the browser. body is what is stored of
+// it already, or nil, and whole says that nothing else comes.
+func (l *Live) insertAnswer(tx *sql.Tx, x *liveExchange, a answering, body any, whole bool) (err error) {
+	var changed any
+	if len(a.changed) > 0 {
+		if changed, err = putBlob(tx, a.changed); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO response (exchange_id, connection_id, interim, start, head, blob_id, changed_id, method, started_at, ended_at, complete)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, x.id, x.conn.id, a.interim, a.start, a.head, body, changed, methodOf(x.req), l.clock.at(a.from), l.clock.at(a.to), whole); err != nil || a.interim {
+		return err
+	}
+	d := derive(nil, a.resp)
+	_, err = tx.Exec("UPDATE exchange SET status = ?, type = ?, assumed = ?, wait = ?, rules = ? WHERE id = ?", d.status, d.contentType, a.assumed, a.wait, a.rules, x.id)
+	return err
+}
+
+// waited is the time from the end of the request to an answer, 0 when it came before.
+func (x *liveExchange) waited(answer time.Time) int64 {
+	if x.sent.IsZero() {
+		return 0
+	}
+	return max(0, int64(answer.Sub(x.sent)))
 }
 
 // answered returns the exchange that a response belongs to.
@@ -623,9 +663,7 @@ func (l *Live) Close(outcome, reason string) {
 	if finish == nil && tunnel == nil && leftover > 0 && slices.ContainsFunc(waiting, func(w *liveExchange) bool { return w.conn == c }) {
 		// A head without its end was never reported as a response. The transcript finds
 		// it, as it does for a sequence.
-		o := l.opened
-		r := &Recording{store: l.store, clock: l.clock, plan: Plan{Actor: o.Actor, Scheme: o.Scheme, Host: o.Host, Port: o.Port}}
-		l.add(c, 0, func(tx *sql.Tx) error { return r.recoverBrowser(tx, c.id, outcome, reason) })
+		l.add(c, 0, func(tx *sql.Tx) error { return l.recoverBrowser(tx, c.id, outcome, reason) })
 		return
 	}
 	l.add(c, 0, func(tx *sql.Tx) error {
@@ -683,9 +721,7 @@ func (l *Live) leftover(tx *sql.Tx, c *liveConn, exchange int64, head int, size 
 		return nil, nil, nil, err
 	}
 	if exchange == 0 {
-		o := l.opened
-		if exchange, err = insert(tx, "INSERT INTO exchange (connection_id, actor, at, scheme, host, port, outcome) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			c.id, o.Actor, first.Int64, o.Scheme, o.Host, o.Port, OutcomeUnread); err != nil {
+		if exchange, err = l.insertUnasked(tx, c, first.Int64, OutcomeUnread); err != nil {
 			return nil, nil, nil, err
 		}
 	}

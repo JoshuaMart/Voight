@@ -1,6 +1,6 @@
 // What a sequence did, as the lines of its page.
 
-import { millis } from './format.js';
+import { millis, plural } from './format.js';
 import type { Connection, Exchange, Sequence, Span, Step } from './types.js';
 
 /** What a step was for, and what is wrong with what became of it. */
@@ -51,7 +51,6 @@ export function describe(t: Step, count = 1): { text: string; wrong?: string } {
 
 const outcomes: Record<string, string> = { timeout: 'its time was over', closed: 'the target closed', reset: 'the target reset the connection' };
 
-const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 const bytes = (n: number) => plural(n, 'byte');
 
 /** Requests in a row that went the same way take one line. */

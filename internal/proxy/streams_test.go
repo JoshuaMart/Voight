@@ -655,6 +655,54 @@ func TestRulesOnStreams(t *testing.T) {
 	}
 }
 
+// The other form of a message has its body only when that changed, whoever changed it.
+func TestOtherFormOnStreams(t *testing.T) {
+	l := newLab(t)
+	d := l.desk()
+	l.rules = compileRules(t,
+		Rule{On: "request", Part: "body", Action: "replace", Find: "user", With: "admin", If: When{Path: "body"}},
+		Rule{On: "request", Part: "header", Action: "add", Name: "x", With: "1", If: When{Path: "head"}},
+		Rule{On: "response", Part: "line", Action: "replace", Find: "403", With: "200", If: When{Path: "head"}},
+		Rule{On: "response", Part: "body", Action: "add", With: "!", If: When{Path: "body"}})
+	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) {
+		io.Copy(io.Discard, st)
+		st.WriteHead(fields(":status", "403"), false)
+		st.Write([]byte("no"))
+		st.End(nil)
+	})
+	s := l.session()
+	came := func(path, body string) string { return string(engine.List(asking("POST", path), nil, []byte(body))) }
+	for i, test := range []struct {
+		path     string
+		released string // by the breakpoint, "" as it was
+		from, to string // "" when nothing changed
+	}{
+		{"/head", "", came("/head", ""), "HTTP/2\n:status: 200\n\n"},
+		{"/body", "", came("/body", "a=user"), "HTTP/2\n:status: 403\n\nno!"},
+		{"/head/body", "", came("/head/body", "a=user"), "HTTP/2\n:status: 200\n\nno!"},
+		{"/held", came("/other", "a=user"), came("/held", ""), ""},
+		{"/held", came("/held", "a=b"), came("/held", "a=user"), ""},
+		{"/held/body", came("/other", "a=user"), came("/held/body", ""), "HTTP/2\n:status: 403\n\nno!"}, // back as it came
+		{"/held/body", came("/other", "a=admin"), came("/held/body", "a=user"), "HTTP/2\n:status: 403\n\nno!"},
+	} {
+		st := openStream(t, s, false, asking("POST", test.path))
+		st.Write([]byte("a=user"))
+		st.End(nil)
+		if test.released != "" {
+			next(t, d.came)
+			d.answers <- []byte(test.released)
+		}
+		answerOf(st)
+		log := strings.Join(l.stream(1, i+1).log, "\n")
+		if !strings.Contains(log, fmt.Sprintf("] from %q", test.from)) {
+			t.Errorf("%s: no request from %q in\n%s", test.path, test.from, log)
+		}
+		if want := fmt.Sprintf("] to %q", test.to); test.to != "" && !strings.Contains(log, want) || test.to == "" && strings.Contains(log, "] to ") {
+			t.Errorf("%s: no response to %q in\n%s", test.path, test.to, log)
+		}
+	}
+}
+
 // A head too large to be read cannot pass, and it is said.
 func TestStreamHeadTooLarge(t *testing.T) {
 	l := newLab(t)

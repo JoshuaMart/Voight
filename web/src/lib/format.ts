@@ -26,6 +26,8 @@ export function size(bytes: number) {
 	return `${n < 100 ? n.toFixed(1) : Math.round(n)} ${unit}`;
 }
 
+export const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
 export const millis = (ms: number) => (ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`);
 
 export function actor(name: string) {
@@ -34,11 +36,13 @@ export function actor(name: string) {
 	return name.replace(/^agent:/, '');
 }
 
-export function url(e: Exchange) {
-	const usual = e.port === (e.scheme === 'https' ? 443 : 80);
+/** The address of a server, without the port that its scheme implies. */
+export function origin(e: Pick<Exchange, 'scheme' | 'host' | 'port'>) {
 	const host = e.host.includes(':') ? `[${e.host}]` : e.host;
-	return `${e.scheme}://${host}${usual ? '' : ':' + e.port}${e.path}`;
+	return `${e.scheme}://${host}${e.port === (e.scheme === 'https' ? 443 : 80) ? '' : ':' + e.port}`;
 }
+
+export const url = (e: Exchange) => origin(e) + e.path;
 
 export interface Status {
 	text: string;

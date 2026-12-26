@@ -8,8 +8,9 @@
 	import ActorMark from './ActorMark.svelte';
 	import StatusText from './StatusText.svelte';
 	import { accountsOf } from '#lib/draft.js';
-	import { actor } from '#lib/format.js';
+	import { actor, plural } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
+	import { project } from '#lib/project.svelte.js';
 	import { countsOf } from '#lib/sequence.js';
 	import { sitemap } from '#lib/sitemap.svelte.js';
 	import { mergeable, nameOf } from '#lib/sitemap.js';
@@ -26,7 +27,7 @@
 	const r = $derived(sitemap.shown);
 	const others = $derived(r ? mergeable(r, sitemap.routes).slice(0, 12) : []);
 	const values = $derived(r?.parameters.some((p) => p.part === 'path') ?? false);
-	const accounts = $derived(r ? [...accountsOf(history.identities, r.host), 'anonymous'] : []);
+	const accounts = $derived(r ? [...accountsOf(project.identities, r.host), 'anonymous'] : []);
 
 	let problem = $state('');
 	$effect(() => {
@@ -37,7 +38,6 @@
 	const table = 'grid items-center gap-x-3';
 	const across = $derived(`grid-template-columns: 48px minmax(140px, 1fr) repeat(${accounts.length + 1}, 72px)`);
 	const heading = 'text-muted-foreground mb-1.5 text-xs';
-	const times = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 </script>
 
 <div class="bg-card flex h-full min-h-0 flex-col">
@@ -64,7 +64,7 @@
 					{/if}
 				</Menu.Content>
 			</Menu.Root>
-			<Button variant="ghost" onclick={exchanges}>View {times(r.exchanges, 'exchange')}</Button>
+			<Button variant="ghost" onclick={exchanges}>View {plural(r.exchanges, 'exchange')}</Button>
 			<Button onclick={() => repeat(r.example)} title="r" class="mx-1">Open in Repeater</Button>
 		{/if}
 		<Button variant="ghost" size="icon" class="text-muted-foreground" onclick={resize} aria-label={wide ? 'Shrink' : 'Expand'} title="Space">{#if wide}<Minimize />{:else}<Maximize />{/if}</Button>
@@ -105,7 +105,7 @@
 					{#each r.replayed ?? [] as by (by.actor)}
 						<p class="flex gap-2 leading-6"><span class="flex h-6 items-center"><ActorMark actor={by.actor} /></span><span class="min-w-0">{actor(by.actor)} <span class="text-muted-foreground">{by.count}</span>{#each by.changed ?? [] as c, i (i)}<span class="ml-2.5"><span class="font-mono text-xs">{c.name || c.part}</span>{#if c.part === 'header' || c.part === 'cookie'}&nbsp;<span class="text-muted-foreground">{c.part}</span>{/if}{#if c.count > 1}&nbsp;<span class="text-muted-foreground">{c.count}</span>{/if}</span>{/each}{#if by.same}<span class="text-muted-foreground ml-2.5">{by.same} with no other value</span>{/if}</span></p>
 					{:else}<p class="text-muted-foreground">None yet.</p>{/each}
-					{#each r.written ?? [] as by (by.actor)}<p class="text-muted-foreground leading-6">{actor(by.actor)} also wrote {times(by.count, 'request')}, which count as no try.</p>{/each}
+					{#each r.written ?? [] as by (by.actor)}<p class="text-muted-foreground leading-6">{actor(by.actor)} also wrote {plural(by.count, 'request')}, which count as no try.</p>{/each}
 				</div>
 				<div>
 					<h3 class={heading}>Example</h3>

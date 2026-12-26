@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -115,7 +114,7 @@ func dropLane(tx *sql.Tx, connection int64, outgoing bool, stream uint32) error 
 
 // saveUnsentStreams records the requests of a connection of HTTP/2 that sent
 // nothing.
-func (r *Recording) saveUnsentStreams(tx *sql.Tx, connection any, plan engine.Connection, reason string) error {
+func (v *saver) saveUnsentStreams(tx *sql.Tx, connection any, plan engine.Connection, reason string) error {
 	var sends []streamSend
 	streams := plan.Streams()
 	for i, step := range plan.Steps {
@@ -125,7 +124,7 @@ func (r *Recording) saveUnsentStreams(tx *sql.Tx, connection any, plan engine.Co
 	}
 	reading := (&engine.StreamTranscript{Sent: plannedParts(sends)}).Read()
 	for _, e := range reading.Exchanges {
-		id, err := r.saveExchange(tx, connection, 0, engine.Exchange{Request: e.Request}, "", reason, tail{})
+		id, err := v.saveExchange(tx, connection, 0, engine.Exchange{Request: e.Request}, "", reason, tail{})
 		if err != nil {
 			return err
 		}
@@ -175,84 +174,22 @@ func plannedParts(sends []streamSend) (all []engine.StreamPart) {
 
 // recoverStreams completes a connection of a sequence in HTTP/2. A step without its
 // writes may have left or not: its request is kept whole.
-func (r *Recording) recoverStreams(tx *sql.Tx, id int64) (last int64, err error) {
-	last = r.clock.base.UnixNano()
-	type span struct {
-		writes   []write
-		from, to int64
-	}
-	spans := map[int]*span{}
-	transcript := engine.StreamTranscript{}
-	rows, err := tx.Query("SELECT outgoing, coalesce(step, -1), start, size, data, started_at, ended_at, stream, kind, final FROM journal WHERE connection_id = ? ORDER BY id", id)
+func (v *saver) recoverStreams(tx *sql.Tx, id int64) (last int64, err error) {
+	received, writes, last, err := readParts(tx, id)
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var p part
-		var outgoing bool
-		var step int
-		var start, size, from, to int64
-		if err := rows.Scan(&outgoing, &step, &start, &size, &p.data, &from, &to, &p.stream, &p.kind, &p.final); err != nil {
-			return 0, err
-		}
-		last = max(last, to)
-		if !outgoing {
-			p.from, p.to = time.Unix(0, from), time.Unix(0, to)
-			transcript.Received = append(transcript.Received, p.read())
-			continue
-		}
-		if spans[step] == nil {
-			spans[step] = &span{from: from}
-		}
-		s := spans[step]
-		s.to = to
-		s.writes = append(s.writes, write{Offset: int(start), Len: int(size), Start: from, End: to})
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+	last = max(last, v.clock.base.UnixNano())
+	sends, err := plannedSends(tx, id)
+	if err != nil {
 		return 0, err
 	}
+	releases, err := column[int](tx, "SELECT position FROM step WHERE connection_id = ? AND kind = 'release' ORDER BY position", id)
+	if err != nil {
+		return 0, err
+	}
+	releases = slices.DeleteFunc(releases, func(step int) bool { return len(writes[step]) == 0 })
 	if _, err := tx.Exec("UPDATE step SET outcome = ? WHERE connection_id = ?", OutcomeInterrupted, id); err != nil {
-		return 0, err
-	}
-	// The end of a request that was held is that of the release after it.
-	released := func(step int) *span {
-		var first *span
-		at := -1
-		for i, s := range spans {
-			if i > step && (at < 0 || i < at) {
-				if kind := ""; tx.QueryRow("SELECT kind FROM step WHERE connection_id = ? AND position = ?", id, i).Scan(&kind) == nil && kind == "release" {
-					first, at = s, i
-				}
-			}
-		}
-		return first
-	}
-	type sent struct {
-		streamSend
-		step   int
-		size   int64
-		detail StepDetail
-	}
-	var sends []sent
-	list, err := tx.Query(`SELECT s.step, b.data, b.size, coalesce(s.stream, 0), t.detail FROM send s JOIN blob b ON b.id = s.blob_id
-		JOIN step t ON t.connection_id = s.connection_id AND t.position = s.step WHERE s.connection_id = ? ORDER BY s.id`, id)
-	if err != nil {
-		return 0, err
-	}
-	defer list.Close()
-	for list.Next() {
-		var s sent
-		var detail string
-		if err := list.Scan(&s.step, &s.data, &s.size, &s.stream, &detail); err != nil {
-			return 0, err
-		}
-		if err := json.Unmarshal([]byte(detail), &s.detail); err != nil {
-			return 0, err
-		}
-		sends = append(sends, s)
-	}
-	if err := errors.Join(list.Err(), list.Close()); err != nil {
 		return 0, err
 	}
 	planned := make([]streamSend, 0, len(sends))
@@ -261,46 +198,64 @@ func (r *Recording) recoverStreams(tx *sql.Tx, id int64) (last int64, err error)
 		if missing := s.size - int64(len(s.data)); missing > 0 {
 			cut[s.stream] = missing
 		}
-		span := spans[s.step]
-		if span == nil {
-			planned = append(planned, s.streamSend)
-			continue
-		}
-		done := 0
-		for _, w := range span.writes {
-			done += w.Len
-		}
-		var written any // unknown, unless all of the bytes given were written
-		if s.stream == 0 && int64(done) == s.size {
-			written = done
-		}
-		if err := saveWrites(tx, id, s.step, span.writes[0].Offset, written, span.writes); err != nil {
-			return 0, err
-		}
-		s.start, s.end = time.Unix(0, span.from), time.Unix(0, span.to)
-		if s.detail.Hold {
-			if end := released(s.step); end != nil {
-				s.end = time.Unix(0, end.to)
+		sent := streamSend{data: s.data, stream: s.stream}
+		if list := writes[s.step]; len(list) > 0 {
+			if err := s.save(tx, id, list[0].Offset, list); err != nil {
+				return 0, err
 			}
+			end := list[len(list)-1].End
+			// The end of a request that was held is that of the release after it.
+			if next, _ := slices.BinarySearch(releases, s.step); s.detail.Hold && next < len(releases) {
+				release := writes[releases[next]]
+				end = release[len(release)-1].End
+			}
+			sent.start, sent.end = time.Unix(0, list[0].Start), time.Unix(0, end)
 		}
-		planned = append(planned, s.streamSend)
+		planned = append(planned, sent)
 	}
-	transcript.Sent = plannedParts(planned)
-	reading := transcript.Read()
+	reading := (&engine.StreamTranscript{Sent: plannedParts(planned), Received: received}).Read()
 	var exchanges []int64
 	for _, e := range reading.Exchanges {
-		exchange, err := r.savePair(tx, id, 0, e, OutcomeInterrupted, tail{request: cut[e.Stream]})
+		exchange, err := v.savePair(tx, id, 0, e, OutcomeInterrupted, tail{request: cut[e.Stream]})
 		if err != nil {
 			return 0, err
 		}
 		exchanges = append(exchanges, exchange)
 	}
-	return last, r.saveEnd(tx, id, exchanges, reading, 0, OutcomeInterrupted, "", last)
+	return last, v.saveEnd(tx, id, exchanges, reading, 0, OutcomeInterrupted, "", last)
+}
+
+// readParts reads what the journal has of a connection of a sequence in HTTP/2: the
+// parts received, the writes of each step, and when the last thing happened.
+func readParts(tx *sql.Tx, connection int64) (received []engine.StreamPart, writes map[int][]write, last int64, err error) {
+	rows, err := tx.Query("SELECT outgoing, coalesce(step, -1), start, size, data, started_at, ended_at, stream, kind, final FROM journal WHERE connection_id = ? ORDER BY id", connection)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer rows.Close()
+	writes = map[int][]write{}
+	for rows.Next() {
+		var p part
+		var outgoing bool
+		var step int
+		var w write
+		if err := rows.Scan(&outgoing, &step, &w.Offset, &w.Len, &p.data, &w.Start, &w.End, &p.stream, &p.kind, &p.final); err != nil {
+			return nil, nil, 0, err
+		}
+		last = max(last, w.End)
+		if outgoing {
+			writes[step] = append(writes[step], w)
+			continue
+		}
+		p.from, p.to = time.Unix(0, w.Start), time.Unix(0, w.End)
+		received = append(received, p.read())
+	}
+	return received, writes, last, rows.Err()
 }
 
 // recoverBrowserStreams completes the exchanges in progress on a connection of the
 // browser in HTTP/2.
-func (r *Recording) recoverBrowserStreams(tx *sql.Tx, id int64, outcome string) error {
+func (v *saver) recoverBrowserStreams(tx *sql.Tx, id int64, outcome string) error {
 	open, err := column[int64](tx, "SELECT id FROM exchange WHERE connection_id = ? AND outcome IS NULL AND unsent = ''", id)
 	if err != nil {
 		return err
@@ -427,24 +382,10 @@ func (l *Live) Stream(id uint32, fields []engine.Field, original []byte, rules [
 	s.out.take(head, now)
 	original = slices.Clone(original)
 	row := part{stream: id, kind: rowHead, data: head, from: now, to: now}
-	n := l.add(c, len(head)+len(original), func(tx *sql.Tx) (err error) {
-		d, at, o := derive(req, nil), l.clock.at(now), l.opened
-		x.id, err = insert(tx, `INSERT INTO exchange (connection_id, actor, at, scheme, host, port, request_size, method, path, rules, protocol, stream)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.id, o.Actor, at, o.Scheme, o.Host, o.Port, len(head), d.method, d.path, list(rules), engine.ProtocolHTTP2, id)
-		if err != nil {
+	n := l.add(c, len(head)+len(original), func(tx *sql.Tx) error {
+		if err := l.insertAsked(tx, x, asking{stream: id, size: len(head), original: original, rules: rules}); err != nil {
 			return err
 		}
-		var blob any
-		if len(original) > 0 {
-			if blob, err = putBlob(tx, original); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec("INSERT INTO request (exchange_id, connection_id, size, blob_id, started_at, complete) VALUES (?, ?, ?, ?, ?, 0)",
-			x.id, c.id, len(head), blob, at); err != nil {
-			return err
-		}
-		x.stored.Store(x.id)
 		return row.insert(tx, c.id, true, int64(len(head)), l.clock)
 	})
 	if n == 0 {
@@ -536,35 +477,12 @@ func (s *LiveStream) Response(head engine.StreamHead, changed []byte, rules []st
 	s.mu.Lock()
 	x, now := s.x, time.Now()
 	x.rules = append(x.rules, rules...)
-	changed, all := slices.Clone(changed), list(x.rules)
 	listing := engine.List(head.Fields, nil, nil)
 	resp := engine.ParseListedResponse(listing, methodOf(x.req), false)
 	interim := resp.Interim() && !head.End && !s.answered
 	s.answered = s.answered || !interim
-	wait := int64(0) // it came before the end of the request
-	if !x.sent.IsZero() {
-		wait = max(0, int64(head.Start.Sub(x.sent)))
-	}
-	n := s.record(len(listing)+len(changed), func(tx *sql.Tx) error {
-		var other any
-		if len(changed) > 0 {
-			id, err := putBlob(tx, changed)
-			if err != nil {
-				return err
-			}
-			other = id
-		}
-		if _, err := tx.Exec(`INSERT INTO response (exchange_id, connection_id, interim, start, head, changed_id, method, started_at, ended_at, complete)
-			VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`, x.id, x.conn.id, interim, listing, other, methodOf(x.req), s.live.clock.at(head.Start), s.live.clock.at(now), interim); err != nil {
-			return err
-		}
-		if interim {
-			return nil
-		}
-		d := derive(nil, resp)
-		_, err := tx.Exec("UPDATE exchange SET status = ?, type = ?, wait = ?, rules = ? WHERE id = ?", d.status, d.contentType, wait, all, x.id)
-		return err
-	})
+	a := answering{resp: resp, interim: interim, head: listing, changed: slices.Clone(changed), from: head.Start, to: now, wait: x.waited(head.Start), rules: list(x.rules)}
+	n := s.record(len(listing)+len(changed), func(tx *sql.Tx) error { return s.live.insertAnswer(tx, x, a, nil, interim) })
 	s.mu.Unlock()
 	s.live.store.browser.wait(n)
 }

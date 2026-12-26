@@ -1,5 +1,5 @@
 import { call } from './api.js';
-import { history } from './history.svelte.js';
+import { project } from './project.svelte.js';
 import type { Certificate, Change, Configuration, OOB, ProxyStatus } from './types.js';
 
 /** The settings of the project, and what goes on in the proxy. */
@@ -39,8 +39,8 @@ class Settings {
 	 * refused. A field that leaves the page because another project opened still says that it
 	 * changed.
 	 */
-	async change(request: Record<string, unknown>, project: string): Promise<string> {
-		if (project !== history.project || project !== this.config?.project) return 'Another project is open now: nothing was saved.';
+	async change(request: Record<string, unknown>, name: string): Promise<string> {
+		if (name !== project.name || name !== this.config?.project) return 'Another project is open now: nothing was saved.';
 		this.#turn++;
 		try {
 			const config = await call<Configuration>('configure', { ...request, history: true });

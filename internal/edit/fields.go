@@ -43,8 +43,10 @@ func Fields(raw []byte, listing bool) []Field {
 			all = append(all, Field{partHeader, h.Name.String(), h.Value.Bytes})
 			continue
 		}
-		for _, c := range splitCookies(h.Value.Bytes) {
-			all = append(all, Field{partCookie, c.name, c.value})
+		for _, c := range cookiesOf(h.Value.Bytes) {
+			if !c.empty() {
+				all = append(all, Field{partCookie, c.name, h.Value.Bytes[c.value.start:c.value.end]})
+			}
 		}
 	}
 	return append(all, r.bodyFields()...)
@@ -135,29 +137,4 @@ func Locate(fields []Field, text string) string {
 		}
 	}
 	return ""
-}
-
-// A cookiePair is a cookie in a header.
-type cookiePair struct {
-	name  string
-	value []byte
-}
-
-// splitCookies reads the cookies of a header as [draft.cookie] does.
-func splitCookies(text []byte) (all []cookiePair) {
-	for segment := range bytes.SplitSeq(text, []byte(";")) {
-		if name, value := splitCookie(segment); name != "" || len(value) > 0 {
-			all = append(all, cookiePair{name, value})
-		}
-	}
-	return all
-}
-
-func splitCookie(segment []byte) (name string, value []byte) {
-	segment = bytes.Trim(segment, " \t")
-	before, value, assigned := bytes.Cut(segment, []byte("="))
-	if !assigned {
-		return string(segment), nil
-	}
-	return string(bytes.TrimRight(before, " \t")), value
 }

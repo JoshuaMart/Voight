@@ -372,36 +372,17 @@ func (v *reader) sourceValue(ctx context.Context, id int64, kind, name string, s
 	if name == "" {
 		return nil, fmt.Errorf("say which one, as in %s.name", kind)
 	}
-	e, err := v.store.Exchange(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, fmt.Errorf("%s does not exist in this project", exchangeID(id))
-	}
-	if err != nil {
+	response := kind == "json" || kind == "response-header"
+	m, err := v.sourceMessage(ctx, id, response, site)
+	switch {
+	case err != nil:
 		return nil, err
-	}
-	if err := site(e.Host); err != nil {
-		return nil, err
+	case m == nil && response:
+		return nil, fmt.Errorf("%s has no response", exchangeID(id))
+	case m == nil:
+		return nil, fmt.Errorf("%s has no request", exchangeID(id))
 	}
 	where := fmt.Sprintf("%s of %s", kind, exchangeID(id))
-	var m *message
-	if kind == "json" || kind == "response-header" {
-		responses, err := v.store.Responses(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if m = final(responses); m == nil {
-			return nil, fmt.Errorf("%s has no response", exchangeID(id))
-		}
-	} else {
-		stored, err := v.store.Request(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, fmt.Errorf("%s has no request", exchangeID(id))
-		}
-		if err != nil {
-			return nil, err
-		}
-		m = newRequest(parseRequest(stored.Bytes, stored.Listing), stored)
-	}
 	var values [][]byte
 	switch kind {
 	case "response-header":

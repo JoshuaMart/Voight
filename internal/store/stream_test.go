@@ -205,6 +205,65 @@ func TestRecoverStreams(t *testing.T) {
 	}
 }
 
+// After a crash, frames written byte for byte are certain once the journal has them all.
+// The size of the others is not known. A request that was held ends with the release
+// that follows it, not with another one.
+func TestRecoverStreamSteps(t *testing.T) {
+	s := openTest(t)
+	now := time.Now()
+	at := func(ms int) time.Time { return now.Add(time.Duration(ms) * time.Millisecond) }
+	hold := engine.Submit{Fields: asked, Body: []byte("held"), Hold: true}
+	open := func(stream uint32) engine.Frames {
+		return engine.Frames{Frames: []engine.Frame{{Type: engine.FrameHeaders, Stream: stream, Flags: engine.FlagEndHeaders | engine.FlagEndStream, Fields: asked}}}
+	}
+	whole, half := open(7), open(9)
+	data, _ := sentBy(whole)
+	p := plan(engine.Target{Scheme: "http", Host: "lab.test", Port: 80},
+		hold, engine.Release{}, hold, engine.Release{}, hold, whole, half, engine.Release{})
+	p.Connections[0].Protocol = engine.ProtocolHTTP2
+	r := begin(t, s, p)
+	sent := 0
+	wrote := func(step, size, ms int) {
+		r.Wrote(0, step, engine.Write{Offset: sent, Len: size, Start: at(ms), End: at(ms + 1)})
+		sent += size
+	}
+	wrote(0, 90, 0)
+	wrote(1, 20, 10)
+	wrote(2, 90, 20)
+	wrote(3, 20, 30)
+	wrote(4, 90, 40) // the last release is not in the journal
+	wrote(5, 4, 50)
+	wrote(5, len(data)-4, 60)
+	wrote(6, len(data)-1, 70)
+	for _, stream := range []uint32{1, 3, 5} {
+		r.ReceivedPart(0, engine.StreamPart{Stream: stream, Kind: engine.PartHead, Fields: received, End: true, Start: at(100), At: at(100)})
+	}
+	if err := r.write(); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s = reopen(t, s.Path())
+	q := must[*Sequence](t)(s.Sequence(context.Background(), r.ID()))
+	if len(q.Exchanges) != 5 {
+		t.Fatalf("got %+v", q)
+	}
+	for i, want := range []time.Duration{89, 69, 59} {
+		if e := q.Exchanges[i]; e.Wait != want*time.Millisecond {
+			t.Errorf("stream %d was answered after %v, not %d ms", e.Stream, e.Wait, want)
+		}
+	}
+	for i, step := range q.Connections[0].Steps {
+		if i == 5 {
+			if step.Outcome != "complete" || step.Written != int64(len(data)) || step.Writes != 2 || step.End.Sub(step.Start) != 11*time.Millisecond {
+				t.Errorf("the frames that left are not certain: %+v", step)
+			}
+		} else if step.Outcome != OutcomeInterrupted || !step.Start.IsZero() || step.Size > 0 && step.Written != -1 {
+			t.Errorf("the step %d is taken for certain: %+v", i, step)
+		}
+	}
+}
+
 var openedStreams = Opened{Actor: "proxy", Scheme: "https", Host: "lab.test", Port: 443, Protocol: "h2"}
 
 // Whatever was reported is in the file at once, for several streams together.
