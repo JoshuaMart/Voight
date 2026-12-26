@@ -15,7 +15,7 @@ Pour les agents : [Web interface](../agents/web.md).
 | Historique | Le trafic en direct, filtrable par auteur, hôte, statut ou texte |
 | Requêtes retenues | Ce que le navigateur envoie, arrêté avant la cible |
 | Repeater | Requête et réponse côte à côte, en onglets, modes structuré et brut, conversions, diff |
-| Séquences | Les étapes, puis une frise de ce qui est parti et revenu |
+| Séquences | Pour chacune, ses étapes et ses réponses sur une même frise. Celles d'une course se comparent d'un coup d'œil |
 | Sitemap | Les routes et leur couverture |
 | Agents | Ce que fait chaque agent en ce moment, et tout ce qu'il a demandé |
 | Réglages | Scope, débit, identités, règles, certificat, Hookd |

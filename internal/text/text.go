@@ -449,6 +449,27 @@ func (w *writer) connectionEnd(c *service.Connection) {
 	}
 }
 
+// Sequences writes a sequence a line.
+func Sequences(all *service.Sequences) string {
+	w := newWriter()
+	for i := range all.Sequences {
+		s := &all.Sequences[i]
+		counts := ""
+		if s.Exchanges > 0 {
+			counts = ": " + statuses(s.Statuses)
+		}
+		w.line("%s  %s  %s  %s  %s  %d connections  %d exchanges%s  by %s", s.ID, s.At.Format(time.RFC3339), url(s.Scheme, s.Host, s.Port, ""), s.Outcome, millis(s.DurationMS),
+			s.Connections, s.Exchanges, counts, inline(s.Actor))
+	}
+	if len(all.Sequences) == 0 {
+		w.line("no sequence with more than one request and one read")
+	}
+	if all.Before != "" {
+		w.line("more: add --before %s", all.Before)
+	}
+	return w.String()
+}
+
 // Sequence writes a sequence: each connection with its steps, then the
 // exchanges.
 func Sequence(s *service.Sequence) string {

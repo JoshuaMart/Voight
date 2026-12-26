@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { activity, exchangeOf, type Line } from '#lib/activity.svelte.js';
 	import { date, span, time } from '#lib/format.js';
-	import type { Call, Exchange, Interaction } from '#lib/types.js';
+	import { countsOf } from '#lib/sequence.js';
+	import type { Exchange, Interaction } from '#lib/types.js';
 	import StatusText from './StatusText.svelte';
 
 	let { line: chosen, open, now }: { line: string; open: (line: Line, id?: string) => void; now: number } = $props();
@@ -26,12 +27,6 @@
 	$effect(() => {
 		if (chosen) list?.querySelector(`[data-line="${chosen}"]`)?.scrollIntoView({ block: 'nearest' });
 	});
-
-	const counts = (c: Call) =>
-		Object.entries(c.statuses ?? {})
-			.sort(([, a], [, b]) => b - a)
-			.map(([status, n]) => `${n} \u00d7 ${status === '0' ? 'no answer' : status}`)
-			.join(', ');
 
 	const first = (i: Interaction) => (i.content?.content?.text ?? i.content?.binary ?? '').split('\n')[0];
 
@@ -72,8 +67,9 @@
 							{#each c.exchanges as e (e.id)}{@render made(l, e)}{/each}
 						{:else if c.exchanges}
 							<p class="truncate"><button class="hover:text-foreground text-muted-foreground hover:underline" onclick={(event) => (event.stopPropagation(), open(l))}>{c.exchanges[0].id}</button> <span class="text-muted-foreground">and {c.made! - 1} more</span></p>
-							<p>{counts(c)}</p>
+							<p>{countsOf(c.statuses)}</p>
 						{:else}<span class="text-muted-foreground">{c.found ?? ''}</span>{/if}
+						{#if c.name === 'sequence' && c.exchanges?.[0]?.sequence}<a href="/sequences/{c.exchanges[0].sequence}" class="text-muted-foreground hover:text-foreground hover:underline" onclick={(event) => event.stopPropagation()}>Sequence {c.exchanges[0].sequence}</a>{/if}
 					</div>
 				{/if}
 			</div>

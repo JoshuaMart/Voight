@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { page } from '$app/state';
 	import Maximize from '@lucide/svelte/icons/maximize-2';
 	import Minimize from '@lucide/svelte/icons/minimize-2';
 	import X from '@lucide/svelte/icons/x';
@@ -9,6 +10,7 @@
 	import Response from './Response.svelte';
 	import Side from './Side.svelte';
 	import { Shown } from '#lib/exchange.svelte.js';
+	import { history } from '#lib/history.svelte.js';
 
 	let {
 		id,
@@ -24,6 +26,8 @@
 
 	const reading = $derived(shown.reading);
 	const e = $derived(reading?.exchange);
+	// A plain send is a sequence too, which says nothing more.
+	const several = $derived(!!e?.sequence && page.route.id !== '/sequences/[[id]]' && history.exchanges.some((x) => x.sequence === e.sequence && x.id !== e.id));
 	const tabs = $derived([{ key: 'content', name: 'Request and response', count: 0 }, ...shown.tabs]);
 	const current = $derived(tabs.some((t) => t.key === tab) ? tab : 'content');
 </script>
@@ -37,6 +41,7 @@
 			{/each}
 		</Tabs.List>
 		<span class="ml-auto"></span>
+		{#if several}<Button variant="ghost" href="/sequences/{e!.sequence}">View sequence</Button>{/if}
 		{#if e?.base}<Button variant="ghost" onclick={() => show(e.base!)}>View original</Button>{/if}
 		<Button onclick={() => repeat(id)} title="r" class="mx-1">Open in Repeater</Button>
 		<Button variant="ghost" size="icon" class="text-muted-foreground" onclick={resize} aria-label={wide ? 'Shrink' : 'Expand'} title="Space">{#if wide}<Minimize />{:else}<Maximize />{/if}</Button>

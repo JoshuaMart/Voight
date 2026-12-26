@@ -6,6 +6,7 @@
 	import List from '@lucide/svelte/icons/list';
 	import Hand from '@lucide/svelte/icons/hand';
 	import Repeat from '@lucide/svelte/icons/repeat-2';
+	import Timeline from '@lucide/svelte/icons/chart-gantt';
 	import Search from '@lucide/svelte/icons/search';
 	import { onMount, untrack } from 'svelte';
 	import Palette from '#lib/components/Palette.svelte';
@@ -56,7 +57,8 @@
 	const screens = [
 		{ path: '/', name: 'History', icon: List },
 		{ path: '/held', name: 'Held', icon: Hand },
-		{ path: '/repeater', name: 'Repeater', icon: Repeat }
+		{ path: '/repeater', name: 'Repeater', icon: Repeat },
+		{ path: '/sequences', name: 'Sequences', icon: Timeline }
 	];
 
 	function key(event: KeyboardEvent) {
@@ -87,7 +89,7 @@
 			<button class={[entry, 'text-muted-foreground border']} onclick={() => (searching = true)}><Search class="size-4" />Search<kbd class="ml-auto rounded border px-1 font-sans text-[11px]">⌘K</kbd></button>
 			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Traffic</h2>
 			{#each screens as s (s.path)}
-				{const here = $derived(page.url.pathname === s.path)}
+				{const here = $derived(page.url.pathname === s.path || page.url.pathname.startsWith(s.path + '/'))}
 				<a href={s.path} class={[entry, here && 'bg-muted hover:bg-muted']} aria-current={here ? 'page' : undefined}><s.icon class="size-4" />{s.name}{#if s.path === '/repeater' && repeater.tabs.length > 0}<span class="text-muted-foreground ml-auto">{repeater.tabs.length}</span>{:else if s.path === '/held' && held.first}<span class="text-wait ml-auto tabular-nums">{held.waiting.length > 1 ? held.waiting.length + ' held, ' : ''}{Math.ceil(Math.min(held.first.wait, Math.max(0, held.first.until - now)) / 1000)} s</span>{:else if s.path === '/held' && held.on}<span class="text-muted-foreground ml-auto">on</span>{/if}</a>
 			{/each}
 			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Agents</h2>

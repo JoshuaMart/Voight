@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import ActorMark from './ActorMark.svelte';
@@ -148,7 +149,8 @@
 				<ContextMenu.Item onSelect={() => repeat(e.id)}>Open in Repeater<ContextMenu.Shortcut>r</ContextMenu.Shortcut></ContextMenu.Item>
 				{#each accountsOf(history.identities, e.host) as name (name)}<ContextMenu.Item onSelect={() => repeat(e.id, name)}>Replay as {name}</ContextMenu.Item>{/each}
 				<ContextMenu.Item onSelect={() => repeat(e.id, 'anonymous')}>Replay as anonymous</ContextMenu.Item>
-				{#if e.base || e.callbacks}<ContextMenu.Separator />{/if}
+				{#if e.base || e.callbacks || e.sequence}<ContextMenu.Separator />{/if}
+				{#if e.sequence}<ContextMenu.Item onSelect={() => goto('/sequences/' + e.sequence)}>View its sequence {e.sequence}</ContextMenu.Item>{/if}
 				{#if e.base}<ContextMenu.Item onSelect={() => show(e.base!)}>Go to the original {e.base}</ContextMenu.Item>{/if}
 				{#if e.callbacks}<ContextMenu.Item onSelect={() => show(e.id, 'callbacks')}>View callbacks</ContextMenu.Item>{/if}
 				<ContextMenu.Separator />

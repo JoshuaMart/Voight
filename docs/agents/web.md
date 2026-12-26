@@ -11,6 +11,9 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - `fetch` reads both streams, since `EventSource` cannot send the token.
 - `activity` is asked again at each event, by the layout for the state of the agents, and by the page of an agent for its calls. A callback stands at its own time, so the two lists are merged in `src/lib/activity.svelte.ts`. Several calls may run at once.
 - The rows of an agent wrap, since a note or a refusal is read whole. The view keeps to a page of calls, and reads on when scrolled.
+- The list of sequences leaves out those of one request and one read on one connection: every plain send is one (`Store.Played`). The page of a sequence takes any of them.
+- All the bars of a sequence share one axis, from its start. With several connections, the answers come first and together, since a race is read by comparing them (`src/lib/sequence.ts`). The bar of a request goes to its last byte, so one held until a release is long.
+- The steps and the answers of a running sequence are recorded at its end, and shown then.
 - Target content is attacker-controlled. It is only ever a text node: no `{@html}`, and no attribute that loads something. The content policy is a second barrier. To render a page later, use an `iframe` with an empty `sandbox` attribute and a policy that blocks the network, since its images would be fetched outside the scope.
 - Never `JSON.parse` a body to show it: large numbers, duplicate names, and the order would change. `src/lib/content.ts` indents the tokens.
 - `compare` works on answers. What a replay changed in its request is computed in the page from the bytes of both, in `src/lib/change.ts`. It names a secret that changed without its value.

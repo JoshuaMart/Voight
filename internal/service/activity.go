@@ -76,6 +76,11 @@ func foundBy(answer any) string {
 			return many(len(answer.Exchanges), "exchange") + " and more"
 		}
 		return many(len(answer.Exchanges), "exchange")
+	case *Sequences:
+		if answer.Before != "" {
+			return many(len(answer.Sequences), "sequence") + " and more"
+		}
+		return many(len(answer.Sequences), "sequence")
 	case *Reading:
 		if answer.Found != nil {
 			return many(*answer.Found, "match")
@@ -489,7 +494,7 @@ type ActivityRequest struct {
 // kinds are the calls of each kind. The others are sorted by something else than their
 // names.
 var kinds = map[string][]string{
-	"read":      {"search", "read", "raw", "compare", "draft", "oob", "activity", "projects/export", "projects/export-har"},
+	"read":      {"search", "sequences", "read", "raw", "compare", "draft", "oob", "activity", "projects/export", "projects/export-har"},
 	"send":      {"send", "replay", "sequence"},
 	"note":      {"note"},
 	"configure": {"configure"},

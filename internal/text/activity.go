@@ -70,15 +70,7 @@ func (w *writer) call(c *service.Call) {
 	}
 	switch {
 	case c.Made > 1:
-		var counts []string
-		for _, status := range slices.Sorted(maps.Keys(c.Statuses)) {
-			name := fmt.Sprint(status)
-			if status == 0 {
-				name = "no response"
-			}
-			counts = append(counts, fmt.Sprintf("%d x %s", c.Statuses[status], name))
-		}
-		parts = append(parts, fmt.Sprintf("made %s and %d more: %s", c.Exchanges[0].ID, c.Made-1, strings.Join(counts, ", ")))
+		parts = append(parts, fmt.Sprintf("made %s and %d more: %s", c.Exchanges[0].ID, c.Made-1, statuses(c.Statuses)))
 	case len(c.Exchanges) > 0:
 		e := &c.Exchanges[0]
 		result := fmt.Sprint(e.Status)
@@ -91,6 +83,19 @@ func (w *writer) call(c *service.Call) {
 		parts = append(parts, "made "+e.ID+": "+result)
 	}
 	w.line("%s", strings.Join(parts, "  "))
+}
+
+// statuses writes how many exchanges have each status.
+func statuses(all map[int]int) string {
+	var counts []string
+	for _, status := range slices.Sorted(maps.Keys(all)) {
+		name := fmt.Sprint(status)
+		if status == 0 {
+			name = "no response"
+		}
+		counts = append(counts, fmt.Sprintf("%d x %s", all[status], name))
+	}
+	return strings.Join(counts, ", ")
 }
 
 func (w *writer) received(i *service.Interaction) {

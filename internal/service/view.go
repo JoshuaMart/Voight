@@ -305,6 +305,7 @@ func isText(data []byte) bool {
 // An Answer is an exchange just made, with the start of its response.
 type Answer struct {
 	Exchange
+	Span *Span `json:"span,omitzero"`
 	// RequestNotices are the anomalies of what was sent, ResponseNotices those of
 	// what came back.
 	RequestNotices  []Notice `json:"request_notices,omitempty"`
@@ -370,7 +371,9 @@ type Connection struct {
 	Outcome  string     `json:"outcome,omitzero" mask:"-"`
 	Error    string     `json:"error,omitzero"`
 	OpenMS   float64    `json:"open_ms,omitzero"` // to open it, TLS included
-	Steps    []Step     `json:"steps"`
+	// ReadyMS is when it was open, from the start of the sequence.
+	ReadyMS *float64 `json:"ready_ms,omitzero"`
+	Steps   []Step   `json:"steps"`
 	// Exchanges are the identifiers of those of the connection.
 	Exchanges []string `json:"exchanges,omitempty" mask:"-"`
 	// Unparsed is how many bytes were sent in which no request was read, such as
@@ -451,10 +454,14 @@ func (p *reader) sequence(ctx context.Context, id int64) (*Sequence, error) {
 	if v.Hooks, v.MoreHooks, err = p.hooksOf(ctx, store.HookFilter{Sequence: id, Loose: true}); err != nil {
 		return nil, wrap(err, "")
 	}
+	spans, err := p.store.Spans(ctx, id)
+	if err != nil {
+		return nil, wrap(err, sequenceID(id))
+	}
 	v.NotDetailed = max(0, len(stored.Exchanges)-maxDetailed)
 	budget := max(answerBudget/max(1, len(stored.Exchanges)), minExcerpt)
 	for i, e := range stored.Exchanges {
-		answer := Answer{Exchange: newExchange(e)}
+		answer := Answer{Exchange: newExchange(e), Span: newSpan(spans[e.ID], stored.At)}
 		if i < maxDetailed {
 			if err := p.detail(ctx, &answer, e.ID, budget, 0); err != nil {
 				return nil, wrap(err, exchangeID(e.ID))
@@ -471,7 +478,8 @@ func newConnection(c store.Connection, s *store.Sequence) Connection {
 		v.Protocol = c.Protocol
 	}
 	if !c.Ready.IsZero() {
-		v.OpenMS = toMillis(c.Ready.Sub(c.Dialed))
+		ready := toMillis(c.Ready.Sub(s.At))
+		v.OpenMS, v.ReadyMS = toMillis(c.Ready.Sub(c.Dialed)), &ready
 	}
 	for _, t := range c.Steps {
 		step := Step{Kind: t.Kind, StepDetail: t.Detail, Outcome: t.Outcome, Error: t.Error, Got: t.Responses, Size: t.Size, Writes: t.Writes, Stream: t.Stream, StepFinding: t.Found}

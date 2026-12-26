@@ -4,7 +4,7 @@ Le plus difficile d'abord : si le moteur n'est pas fidèle, le reste ne sert à 
 
 Les étapes 1, 2, 4, 5 et 6 sont terminées. Le code de l'étape 3 est là, et il lui reste son critère de fin : une heure de navigation, à faire par toi.
 
-L'étape 7 est commencée. L'historique, le panneau d'un échange, le repeater, le suivi des agents et les points d'arrêt sont là. Il reste les séquences et les réglages.
+L'étape 7 est commencée. L'historique, le panneau d'un échange, le repeater, le suivi des agents, les points d'arrêt et les séquences sont là. Il reste les réglages.
 
 | Étape | Contenu | Terminée quand |
 | --- | --- | --- |

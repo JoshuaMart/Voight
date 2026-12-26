@@ -549,6 +549,8 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	for _, kind := range []string{"read", "send", "configure", "failed", "callback"} {
 		add("activity", `{"kind":%q,"agent":"bob","limit":10}`, kind)
 	}
+	add("sequences", `{}`)
+	add("sequences", `{"actor":"agent:bob","before":"s9","limit":2}`)
 	add("release", `{"id":"b1","raw":%s}`, quote(session))
 	add("proxy", `{}`)
 	add("proxy/certificate", `{}`)

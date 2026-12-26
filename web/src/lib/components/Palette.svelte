@@ -48,6 +48,7 @@
 		{ name: 'Show what was not sent', set: { status: 'not-sent' } },
 		{ name: 'Show all', set: { actor: '', host: '', status: '', text: '' } }
 	];
+	const sequence = $derived(/^s\d+$/.test(text.trim()) ? text.trim() : '');
 	const hold = $derived(held.on ? { name: 'Stop holding requests', run: () => held.stop() } : { name: 'Hold the requests of the browser', run: () => void held.start() });
 	const agents = $derived(activity.agents.filter((a) => has('show what ' + a.name + ' does')));
 	const others = $derived(projects.filter((p) => !p.open && has('open the project ' + p.name)));
@@ -81,6 +82,9 @@
 					</Command.Item>
 				{/each}
 			</Command.Group>
+		{/if}
+		{#if sequence}
+			<Command.Group heading="Sequences"><Command.Item value={sequence} onSelect={() => run(() => goto('/sequences/' + sequence))}>Open the sequence {sequence}</Command.Item></Command.Group>
 		{/if}
 		{#if requests.length > 0}
 			<Command.Group heading="Repeater">

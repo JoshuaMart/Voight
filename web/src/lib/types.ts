@@ -85,6 +85,7 @@ export interface WebSocketMessage {
 
 export interface Reading {
 	exchange: Exchange;
+	sequence?: Sequence;
 	notes?: { actor: string; at: string; text: string }[];
 	secrets?: string[];
 	hooks?: Hook[];
@@ -273,4 +274,75 @@ export interface Left {
 export interface HoldEvent {
 	held?: HeldRequest;
 	left?: Left;
+}
+
+/** A sequence without its steps and its exchanges. */
+export interface Played {
+	id: string;
+	actor: string;
+	at: string;
+	scheme: string;
+	host: string;
+	port: number;
+	outcome: string;
+	duration_ms: number;
+	connections: number;
+	exchanges: number;
+	/** 0 stands for no response. */
+	statuses?: Record<string, number>;
+}
+
+export interface Sequence extends Omit<Played, 'connections' | 'exchanges' | 'statuses'> {
+	error?: string;
+	connections: Connection[];
+	exchanges: (Exchange & { span?: Span })[];
+	hooks?: Hook[];
+}
+
+/** Milliseconds from the start of the sequence. Those unknown are absent. */
+export interface Span {
+	sending_ms?: number;
+	sent_ms?: number;
+	answering_ms?: number;
+	answered_ms?: number;
+}
+
+export interface Connection {
+	id: string;
+	protocol?: string;
+	remote?: string;
+	outcome?: string;
+	error?: string;
+	open_ms?: number;
+	ready_ms?: number;
+	steps: Step[];
+	exchanges?: string[];
+	unparsed?: number;
+	leftover?: Excerpt;
+	leftover_exchange?: string;
+}
+
+export interface Step {
+	kind: string;
+	name?: string;
+	responses?: number;
+	split?: number[];
+	ms?: number;
+	hold?: boolean;
+	ignore_window?: boolean;
+	frames?: string[];
+	outcome?: string;
+	error?: string;
+	start_ms?: number;
+	end_ms?: number;
+	got?: number;
+	size?: number;
+	written?: number;
+	writes?: number;
+	stream?: number;
+	unsent?: number;
+	released?: number;
+	early?: number;
+	packets?: number;
+	bytes?: number;
 }
