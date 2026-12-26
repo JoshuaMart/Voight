@@ -519,7 +519,8 @@ func TestNoSessionIsAnonymous(t *testing.T) {
 	mustSend(t, s, form("/login", "csrf=one-for-nobody-0123&email=a"))                                                     // e2
 	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"cookie","name":"session","value":""}`)}) // e3
 	mustSend(t, s, form("/orders/1", "csrf=", "Cookie: session=of-somebody-else-01"))                                      // e4
-	const want = "alice: e1, anonymous: e3 e2, undeclared: e4"
+	mustSend(t, s, request("/orders/1", "Cookie: csrftoken=abcdefghijklmnopqrstuvwxyz012345"))                             // e5
+	const want = "alice: e1, anonymous: e5 e3 e2, undeclared: e4"
 	if got := who(t, s, "alice", Anonymous, "undeclared"); got != want {
 		t.Errorf("got %s\nand not %s", got, want)
 	}

@@ -105,11 +105,15 @@ func OOB(o *service.OOB) string {
 		if o.Waited {
 			none = "no callback in " + millis(o.WaitedMS)
 		}
-		alive := slices.ContainsFunc(o.Hooks, func(h service.Hook) bool { return h.State == "alive" })
+		has := func(state string) bool {
+			return slices.ContainsFunc(o.Hooks, func(h service.Hook) bool { return h.State == state })
+		}
 		switch {
 		case o.Off != "" || o.Failing != "":
-		case alive:
+		case has("alive"):
 			none += ": Hookd answers, and has none"
+		case has("unknown"):
+			none += ": Hookd answers, and does not have these hooks any more"
 		default:
 			none += ": none of these hooks is read any more"
 		}

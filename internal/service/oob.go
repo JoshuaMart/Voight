@@ -77,7 +77,7 @@ type Hook struct {
 	Expires  time.Time `json:"expires"`
 	// State is "alive", "expired", "unknown" when the server no longer has it before its
 	// end, "elsewhere" when it is on another server than the one set, or "copied" for the
-	// hook of the project that this one is a copy of. Only the first is still read.
+	// hook of the project that this one is a copy of. Only the first two are still asked for.
 	State string `json:"state" mask:"-"`
 	// Interactions is how many are recorded. Lost are those that Hookd erased before they
 	// were read, and NotKept those that had no room here.

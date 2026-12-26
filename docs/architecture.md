@@ -10,7 +10,8 @@ flowchart LR
   I --> API[API locale]
   API --> R[Repeater]
   R --> S{Scope et débit}
-  P --> S
+  P --> F{Scope}
+  F --> E
   S --> E[Moteur brut]
   E --> T[(Cible)]
   E --> H[(Historique)]
@@ -18,7 +19,7 @@ flowchart LR
 
 | Morceau | Rôle |
 | --- | --- |
-| Moteur | La seule partie qui parle à une cible. Il ne connaît ni la base, ni le MCP, ni l'UI |
+| Moteur | La partie qui parle HTTP aux cibles. Hors scope, le proxy relaie seulement les octets, sans les lire. Il ne connaît ni la base, ni le MCP, ni l'UI |
 | Service | Proxy, repeater, historique, identités, scope |
 | API locale | La porte unique du service. Le MCP, la CLI et l'UI passent tous par elle |
 
@@ -26,12 +27,14 @@ L'agent et toi utilisez donc les mêmes opérations : ce qu'il fait, tu le vois 
 
 ## Lancer Voight
 
-`voight serve` démarre le démon et le proxy, jusqu'à Ctrl-C. Les autres commandes lui parlent : `send`, `sequence`, `search`, `read`, `note`, `configure`, `proxy`, `projects`. `voight ui` ouvre l'interface dans ton navigateur. `voight help` les résume, et `--json` donne une réponse pour un script.
+`voight serve` démarre le démon et le proxy, jusqu'à Ctrl-C. Les autres commandes lui parlent : voir [Utiliser Voight](utiliser.md#les-commandes). `voight ui` ouvre l'interface dans ton navigateur. `voight help` les résume, et `--json` donne une réponse pour un script.
 
 | Fichier de `~/.voight` | Contenu |
 | --- | --- |
 | `projects/` | Un fichier par projet |
 | `token` | Ton jeton. Il donne tous les droits : ne le partage pas |
+| `agents/` | Le jeton de chaque agent, et s'il lit les secrets en clair |
+| `hookd.json` | L'adresse et la clé de ton serveur Hookd |
 | `ui.html` | La page que `voight ui` ouvre. Elle contient ton jeton : ne la partage pas non plus |
 | `authority.pem` | L'autorité du proxy, avec sa clé privée. Qui l'a peut lire le HTTPS du navigateur qui l'accepte |
 

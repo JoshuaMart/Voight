@@ -6,7 +6,7 @@ Pour les agents : [Agent interface](../agents/agent-interface.md).
 
 ## Comment ça marche
 
-L'agent passe par le MCP (Claude Code, Pi) ou par la ligne de commande. Les deux offrent les mêmes opérations.
+L'agent passe par le MCP (Claude Code, Pi) ou par la ligne de commande. Les outils du tableau existent des deux côtés. La ligne de commande a en plus les projets, leur export, l'état du proxy, et l'essai d'un rejeu sans l'envoyer.
 
 | Outil | Sert à |
 | --- | --- |
@@ -40,16 +40,25 @@ Un agent qui passe par le terminal règle `VOIGHT_AGENT=claude` : ses commandes 
 Après un rejeu, l'agent ne reçoit pas la page entière. Il reçoit l'identifiant, le statut, la taille, le temps, un court extrait, et ce qui a changé par rapport à l'original. S'il a besoin du reste, il le lit par morceaux ou y cherche un texte.
 
 ```text
-e413  403  application/json  1,8 Ko  84 ms
-diff avec e412 : statut 200 -> 403, corps -12 Ko
-extrait : {"error":"forbidden","code":"not_owner"}
+e413  GET https://exemple.test/invoices/13  403  application/json  43 B  84 ms  replays e412  by agent:claude
+body, 43 bytes:
+--- target data 5sn7vomute ---
+{"error": "forbidden", "code": "not_owner"}
+--- end 5sn7vomute ---
+diff with e412: status 200 -> 403, size 39 B -> 43 B, time 96 ms -> 84 ms
+--- target data wyd3ecymj4 ---
+id: removed 12
+total: removed 80
+error: added "forbidden"
+code: added "not_owner"
+--- end wyd3ecymj4 ---
 ```
 
 ## Pas de restriction
 
 L'agent peut faire tout ce que tu peux faire, y compris changer le scope. Chaque agent a son jeton, qui sert seulement à savoir qui a envoyé quoi. Un changement de réglage est noté dans l'historique, avec son auteur.
 
-`voight activity claude` montre ce que l'agent fait et tout ce qu'il a demandé, lectures et échecs compris. L'[interface](ui.md#le-suivi-d-un-agent) le montre en direct.
+`voight activity claude` montre ce que l'agent fait et tout ce qu'il a demandé, lectures et échecs compris. Ces appels sont gardés dans le projet ouvert : s'il ouvre un autre projet, c'est noté dans le nouveau. L'[interface](ui.md#le-suivi-d-un-agent) le montre en direct.
 
 ## Garde-fous
 

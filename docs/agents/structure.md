@@ -11,22 +11,24 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `engine/` | Sequences, HTTP/1.1 and HTTP/2 on the wire, parsers, notices. Public | Standard library, `golang.org/x/net` |
 | `internal/decode` | Decompression of bodies for display and search | Standard library, a brotli and a zstd module |
 | `internal/scope` | The optional host filter and rate | Standard library, `golang.org/x/net/idna` |
-| `internal/store` | The SQLite project file | `engine` |
+| `internal/store` | The SQLite project file | `engine`, `modernc.org/sqlite` |
 | `internal/proxy` | Listener, TLS interception, rules | `engine`, `decode`, `scope` |
 | `internal/jsonpath` | A value in a JSON document, by its bytes | Standard library |
 | `internal/edit` | Edits and conversions of a request | `engine`, `jsonpath` |
 | `internal/compare` | What differs between two bodies | `jsonpath`, `golang.org/x/net/html` |
 | `internal/mask` | The index of the secrets, and the masking of a text | Standard library |
 | `internal/sitemap` | Routes and their coverage, from exchanges that `service` describes | Standard library |
-| `internal/hookd` | A client of the Hookd server. `hookdtest` has one in memory for the tests, and runs the real one | Standard library |
-| `internal/service` | Every operation, one method each | All of the above |
-| `internal/text` | The answers as text, for the CLI and the agent | `service` |
-| `internal/api`, `internal/mcp`, `cmd/voight` | Transport only: decode, call the service, encode | `service`, `text` |
-| `internal/daemon` | The life of the process: folder, lock, token, authority, start, stop | `service`, `api`, `proxy`, `web` |
-| `bench/` | Vulnerable labs that the tests attack, each with its license | `engine` and `service`, from its test |
+| `internal/hookd` | A client of the Hookd server. `hookdtest` has one in memory for the tests, and runs the real one | Standard library. `hookdtest`: `hookd`, `golang.org/x/net/dns/dnsmessage` |
+| `internal/service` | Every operation, one method each | All of the above, `golang.org/x/net/publicsuffix` |
+| `internal/text` | The answers as text, for the CLI and the agent | `service`, and the packages whose types an answer has: `engine`, `store`, `proxy`, `compare`, `edit` |
+| `internal/api` | Transport only: decode, call the service, encode | `service`, `text` |
+| `internal/mcp` | The tools. Each one is a call of the API | The MCP SDK |
+| `cmd/voight` | The command line: a client of the API, and what starts the daemon | `daemon`, `mcp`, and the types of a call: `api`, `service`, `engine`, `edit`, `hookd`, `proxy`, `text` |
+| `internal/daemon` | The life of the process: folder, lock, token, authority, start, stop | `service`, `api`, `proxy`, `hookd`, `web` |
+| `bench/` | Vulnerable labs that the tests attack, under the license of Voight, or its own beside it | What its test needs |
 | `web/` | The interface, and the Go handler that serves its files, embedded | The API, over HTTP. The handler: standard library |
 
-`engine` is the only package outside `internal/`, since another module cannot import what is under it. An imports test keeps it free of the rest.
+`engine` is the only package made for other modules, which cannot import what is under `internal/`. An imports test keeps it free of the rest.
 
 ## Contracts
 
@@ -63,7 +65,7 @@ A caller that must survive its own crash gives an `Observer`: the engine reports
 
 Any page open in the owner's browser can reach `127.0.0.1`. The API therefore needs all three:
 
-1. A bearer token. The owner's is made at first start, in a file only the owner can read; each agent gets its own, in `agents/NAME`. Any valid token makes any call, and an agent's reads through the [mask](masking.md), unless the owner put it in clear.
+1. A bearer token. The owner's is made at first start, in a file only the owner can read; each agent gets its own, in `agents/NAME`. Any valid token makes any call but `hold` and `release`, which are the [owner's](breakpoints.md), and an agent's reads through the [mask](masking.md), unless the owner put it in clear.
 2. A `Host` header check against the listening address, which stops DNS rebinding.
 3. No permissive CORS header.
 

@@ -58,7 +58,7 @@ Une règle modifiée prend un nouveau numéro et passe après les autres. L'adre
 
 ## Principes
 
-- Elle utilise la même API que l'agent : elle n'a pas de fonction cachée.
+- Elle utilise la même API que l'agent. Une seule fonction n'est qu'à toi : retenir les requêtes du navigateur.
 - Les écrans de données prennent toute la largeur, sans cartes ni encarts.
 - La couleur signale un état, rien d'autre.
 - Une maquette est validée avant le code.
@@ -68,6 +68,6 @@ Une règle modifiée prend un nouveau numéro et passe après les autres. L'adre
 | Règle | Raison |
 | --- | --- |
 | Accessible depuis ta machine seulement, avec un jeton | Un site malveillant ouvert dans ton navigateur ne doit pas pouvoir la piloter |
-| Le HTML d'une cible n'est jamais exécuté | Il s'affiche en texte, ou dans un cadre isolé sans script |
+| Le HTML d'une cible n'est jamais exécuté | Il s'affiche en texte |
 | Un corps très long est coupé à l'écran, et c'est signalé | La page resterait bloquée |
 | Tes secrets y sont lisibles | C'est ta vue, pas celle de l'agent. Attention à un partage d'écran |

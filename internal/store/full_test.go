@@ -168,6 +168,24 @@ func TestCloseWithoutRoom(t *testing.T) {
 	}
 }
 
+// Each sequence that loses its results is named.
+func TestCloseNamesAllThatItLoses(t *testing.T) {
+	s := openTest(t)
+	var all []*Recording
+	for range 2 {
+		all = append(all, must[*Recording](t)(s.Begin(plan(target, send(get), engine.Read{Responses: 1}), func(error) {})))
+	}
+	fill(t, s, 20)
+	for _, r := range all {
+		if err := r.Finish(ran(random(1<<20)), nil); err == nil {
+			t.Fatal("the results had room")
+		}
+	}
+	if err := s.Close(); err == nil || !strings.Contains(err.Error(), "s1 cannot be written") || !strings.Contains(err.Error(), "s2 cannot be written") {
+		t.Errorf("got %v", err)
+	}
+}
+
 // Results that waited are written by the closing when there is room again.
 func TestCloseWritesWhatWaits(t *testing.T) {
 	s := openTest(t)

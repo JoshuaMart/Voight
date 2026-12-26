@@ -4,7 +4,7 @@ Structured edits and body conversions. Owner page: [Repeater](../briques/repeate
 
 ## Edits
 
-An edit is a list of operations on a base exchange, applied in order: set, add, or remove on the method, the path, a query parameter, a header, a cookie, a form field, or a JSON path.
+An edit is a list of operations on a base exchange, applied in order: set, add, or remove on a query parameter, a header, a cookie, a form field, a JSON path, or the whole body. The method and the path are only set.
 
 | Rule | Why |
 | --- | --- |
@@ -14,9 +14,9 @@ An edit is a list of operations on a base exchange, applied in order: set, add, 
 | A value is encoded for its place, that of a [name](identities.md#placeholders) included, with an option to send it as given | `'` or `%00` must be possible unencoded |
 | An operation that matches nothing is an error | A silent no-op makes the agent believe the target ignored its change |
 | The lengths follow the body, unless an edit names them. Those edits run last | A wrong length would hide a part of the body from the other edits |
-| A chunked body that changes becomes one chunk. A compressed one is only changed as a whole | There is no neutral way to compress again |
+| A chunked body that changes becomes one chunk. No edit changes a compressed one: give the raw bytes | There is no neutral way to compress again |
 
-`find` keeps a change to one text of a path, a header, or a body. For an agent it never matches inside a secret, and the error is the same whether the guess was right or not.
+`find` keeps a change to one text of a path, a header, or a body. In a header it replaces every place, elsewhere it asks which one. For an agent it never matches inside a secret, and the error is the same whether the guess was right or not.
 
 A JSON path may start with `$`, as in `$.user`. `$where` is a name.
 
@@ -56,7 +56,7 @@ Every body is read into an ordered list of (path, value, type), then written.
 | JSON `null` to form | An empty value | Yes |
 | JSON to XML | A root element `root`, repeated elements for an array, no attribute | Yes |
 | XML to anything | Attributes become `@name`; comments and entities are dropped | Yes |
-| Multipart file to JSON or XML | Its content as a string, base64 when it is not UTF-8; the file name is dropped | Yes |
+| Multipart file to JSON or XML | Its content as a string, base64 when it is not UTF-8 or, in XML, has a control character that XML forbids; the file name is dropped | Yes |
 | Multipart file to form | Its content, encoded; the file name is dropped | Yes |
 | Any body to multipart | A random boundary, absent from the body | No |
 | Form to multipart, and back | The same fields, in their order, with their names and those that come twice | No |
@@ -69,7 +69,7 @@ An XML element with both a text and children keeps the text as `#text`. A name t
 ## Comparing
 
 1. Status, headers, size, time.
-2. For JSON, the paths added, removed, or changed. For HTML, the text, or the tags when only they differ. Otherwise lines, unless nothing is common.
+2. For JSON, the paths added, removed, or changed. For HTML, the text, or the tags when only they differ. Otherwise lines, unless nothing is common. An agent's text and lines are compared once masked.
 3. Noise is what differs between two sends of the original. It is masked only when the second send was asked for, and the answer says what was masked. Never guess noise by name: a field called `token` can be the finding.
 
 | Noise | Rule |

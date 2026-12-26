@@ -21,7 +21,7 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - `configure` replaces a whole list. A field therefore says when its value changed since it was entered, and the page drops an answer that left before its own last change (`src/lib/settings.svelte.ts`).
 - Each project numbers its rules from 1, so `Settings.change` refuses what was typed for another one.
 - To change a rule is to remove it and add another in one call, all or none.
-- `takable` in `src/lib/settings.ts` only guesses which parts of an exchange sign it in, to tick them. The daemon takes the values, and the page never holds them.
+- `takable` in `src/lib/settings.ts` only guesses which parts of an exchange sign it in, to tick them. The page sends their names, and the daemon takes the values from the exchange.
 - Target content is attacker-controlled. It is only ever a text node: no `{@html}`, and no attribute that loads something. The content policy is a second barrier. To render a page later, use an `iframe` with an empty `sandbox` attribute and a policy that blocks the network, since its images would be fetched outside the scope.
 - Never `JSON.parse` a body to show it: large numbers, duplicate names, and the order would change. `src/lib/content.ts` indents the tokens.
 - `compare` works on answers. What a replay changed in its request is computed in the page from the bytes of both, in `src/lib/change.ts`. It compares values as they are written, those given twice by rank, and names a secret that changed without its value.

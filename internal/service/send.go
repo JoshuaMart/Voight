@@ -348,10 +348,7 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	}
 	// A send that is refused makes no hook: its record has the names of those.
 	host := scope.Host(sequence.Target.Host)
-	reason := ""
-	if hosts := p.currentSettings().scope(); !hosts.Contains(host) {
-		reason = hosts.Refusal(host)
-	}
+	reason := p.refusal(host)
 	f := p.filler(ctx, host, how)
 	f.counting, f.asText = true, reason != ""
 	filled, templates, err := f.fill(sequence)
@@ -435,6 +432,14 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 
 // notSent is the error for a sequence that sent nothing, with the exchanges
 // recorded for it.
+// refusal is why the scope refuses a host, or empty.
+func (p *project) refusal(host string) string {
+	if hosts := p.currentSettings().scope(); !hosts.Contains(host) {
+		return hosts.Refusal(host)
+	}
+	return ""
+}
+
 func (p *project) notSent(sequence int64, reason string) error {
 	e := &Error{Kind: KindNotSent, Message: "not sent: " + reason, Exchanges: []string{}}
 	recorded, err := p.store.Sequence(context.Background(), sequence)

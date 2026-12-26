@@ -170,7 +170,7 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		ready = append(ready, one)
 	}
 	noise := ""
-	if r.Noise {
+	if r.Noise && v.refusal(scope.Host(target.Host)) == "" { // else nothing leaves
 		if noise, err = s.again(ctx, caller, v, actor, base, hooks); err != nil {
 			return nil, err
 		}
@@ -182,6 +182,10 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		answer.Sequence, err = s.play(ctx, caller, v, actor, one.how, engine.Sequence{
 			Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Protocol: one.protocol, Steps: steps}},
 		})
+		var known *Error
+		if noise != "" && errors.As(err, &known) {
+			return nil, &Error{Kind: known.Kind, Message: known.Message + ". The original was sent again before that, as " + noise, Exchanges: known.Exchanges}
+		}
 		if err != nil {
 			return nil, err
 		}

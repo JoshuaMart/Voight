@@ -19,7 +19,7 @@ voight replay e412 --as bob,anonymous
 | Action | Effet |
 | --- | --- |
 | Rejouer en tant que Bob | Retire l'authentification d'origine et met celle de Bob |
-| Rejouer en anonyme | Retire toute authentification |
+| Rejouer en anonyme | Retire `Authorization` et ce que tes identités déclarent. Un cookie de session non déclaré part quand même, et la réponse le dit |
 | Comparer entre identités | Rejoue la même requête avec chacune, et montre les réponses côte à côte |
 
 La dernière action est le test d'IDOR le plus courant, en un seul appel.
@@ -40,7 +40,7 @@ Un cookie n'est pas toujours un secret. Voici ce que l'agent peut lire :
 | --- | --- | --- |
 | Valeur de 6 à 11 caractères, seulement des lettres ou seulement des chiffres : `uid=100002` | Masqué | Lisible |
 | La même, mais le nom évoque une session ou une clé : `session`, `token`, `auth` | Masqué | Masqué |
-| Déclaré dans une identité | Masqué | Masqué |
+| Déclaré dans une identité, 6 caractères ou plus | Masqué | Masqué |
 | Moins de 6 caractères | Lisible | Lisible |
 | Tout le reste | Masqué | Masqué |
 
@@ -58,7 +58,7 @@ Lire un cookie sert parfois : décoder un JWT, repérer une valeur prévisible, 
 
 Le changement vaut dès l'appel suivant, sans refaire la connexion à Claude Code. Ouvre quand même une nouvelle session : c'est là que l'agent apprend ce qu'il voit.
 
-Un agent en clair lit et exporte tout comme toi. Deux risques : ces valeurs partent chez le fournisseur du modèle, et une page piégée peut demander à l'agent de les envoyer ailleurs. Préfère des comptes créés pour le test.
+Un agent en clair lit et exporte tout comme toi. Il peut aussi envoyer les secrets d'un site vers un autre, ce que Voight refuse à un agent masqué. Deux risques : ces valeurs partent chez le fournisseur du modèle, et une page piégée peut demander à l'agent de les envoyer ailleurs. Préfère des comptes créés pour le test.
 
 ## Garder une session vivante
 
@@ -68,7 +68,7 @@ Au départ, une session expirée est signalée et tu la renouvelles. Rejouer aut
 
 | Règle | Raison |
 | --- | --- |
-| Une identité est liée à des hôtes | Son cookie ne doit pas partir vers un autre site. L'agent ne peut pas y mettre un autre site que celui de l'échange, toi oui |
+| Une identité est liée à des hôtes | Son cookie ne doit pas partir vers un autre site. L'agent ne peut pas y mettre un autre site que celui de l'échange, sauf s'il est en clair. Toi, tu peux |
 | Une identité retirée laisse ses valeurs masquées | L'historique les contient encore |
 | Une copie du projet faite par toi contient ses valeurs, comme les cookies | Un rejeu en a besoin. Celle d'un agent a des étoiles à la place |
 | Un secret renvoyé par la cible est masqué aussi | Une page de profil affiche parfois un jeton |

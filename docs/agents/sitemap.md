@@ -37,9 +37,9 @@ Siblings counted at one place, with one method, status, and type:
 | --- | --- |
 | 3 at most in the labs of `bench/` | 65 and 67 files with a hash in their name, in the site of this documentation |
 | 17 pages in one folder of this documentation | |
-| 24 calls in the API of Voight, all `POST` with a JSON answer | |
+| 17 calls in the API of Voight, all `POST` with a JSON answer | |
 
-40 is between the two, as far from 24 as from 65 in proportion. The 25 hashed files of the web interface of Voight stay apart: that is the side to be wrong on, and `merge` groups them.
+40 is between the two. The 25 hashed files of the web interface of Voight stay apart: that is the side to be wrong on, and `merge` groups them.
 
 ## Coverage
 
@@ -67,7 +67,7 @@ An exchange belongs to the identities whose values its bytes have, past ones inc
 | A token against forged requests alone, or an empty session | `anonymous`: anybody gets the first, and the second is over |
 | The identity was removed | Its requests are nobody's again |
 
-A search `as` an identity goes by the same rule, and has the requests that did not leave too (`project.madeAs`). `sequence.sent_as` keeps what a replay was asked as, for `anonymous` only: a cookie that stays may look like a session.
+A search `as` an identity goes by the same rule, and has the requests that did not leave too (`project.madeAs`). `sequence.sent_as` keeps what a replay was asked as. Only `anonymous` is used here: a cookie that stays may look like a session.
 
 ## Corrections
 

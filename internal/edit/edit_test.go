@@ -200,6 +200,7 @@ func TestEditErrors(t *testing.T) {
 		{odd, `{"op":"convert","to":"yaml"}`, `"to" is`},
 		{odd, `{"op":"convert","to":"json","part":"body"}`, "nothing else"},
 		{odd, `{"op":"convert","to":"json"}`, "no body"},
+		{odd, `{"op":"remove","part":"body"}`, "no body"},
 		{js, `{"op":"set","part":"json","name":"a","value":3}`, `2 values are at "a"`},
 		{js, `{"op":"set","part":"json","name":"b.c","value":3}`, `no field named "b", after "$"`},
 		{js, `{"op":"set","part":"json","name":"l[1]","value":3}`, "an array of 1 items"},

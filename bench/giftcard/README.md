@@ -13,7 +13,7 @@ The attack is a sequence as an agent writes it:
 ```json
 {"target": "https://127.0.0.1:8443", "connections": [{"id": "race", "protocol": "h2", "steps": [
   {"request": {"path": "/"}}, {"read": {"responses": 1}},
-  {"request": {"method": "POST", "path": "/redeem", "headers": ["Cookie: session=..."], "body": "code=...", "times": 20, "hold": true}},
+  {"request": {"method": "POST", "path": "/redeem", "headers": ["Cookie: session=...", "Content-Type: application/x-www-form-urlencoded"], "body": "code=...", "times": 20, "hold": true}},
   {"release": true},
   {"read": {"responses": 20}}
 ]}]}

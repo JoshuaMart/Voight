@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +65,19 @@ func TestForeignFiles(t *testing.T) {
 				t.Errorf("%s%s was changed", filepath.Base(path), end)
 			}
 		}
+	}
+
+	// Nor does that of a newer version change: another journal mode would be the first.
+	newer := create("newer.db", fmt.Sprintf("PRAGMA application_id = %d", applicationID), "PRAGMA user_version = 9999", "CREATE TABLE a (b)")
+	before, err := os.ReadFile(newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(newer, true); err == nil || !strings.Contains(err.Error(), "newer version") {
+		t.Errorf("got %v", err)
+	}
+	if after, _ := os.ReadFile(newer); !bytes.Equal(after, before) {
+		t.Error("the project of a newer version was changed")
 	}
 
 	// A project whose creation was cut is still one of ours: SQLite wrote its first

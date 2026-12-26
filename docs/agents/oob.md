@@ -34,7 +34,7 @@ Each open project reads its hooks in the background (`gather`): every 5 seconds 
 | `POST /read` with a cursor, store, then `POST /ack` | `GET /poll/:id` deletes what it returns: a crash loses the proof |
 | `last` and `acknowledged` are two columns | What a crash left between the two is erased at the next reading, and not stored twice |
 | `dropped_through` above the cursor is counted as lost | It differs from none received |
-| A reading is one change of the project, whatever the number of hooks | A sync for each would take longer than the wait of an agent |
+| A reading is a few changes of the project, whatever the number of hooks | A sync for each would take longer than the wait of an agent |
 | A hook that the server does not have is still asked for until its end | A server that restarts loses the hooks in memory, and a wrong address looks the same |
 | One last reading comes after the end of a hook | |
 | 1000 interactions and 10 MB for each hook, then they are counted only | Anybody can call one |

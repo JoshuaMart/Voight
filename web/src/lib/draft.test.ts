@@ -34,6 +34,14 @@ describe('what is typed', () => {
 		expect(valueFor('header', 'a\nb')).toEqual({ value: 'a\nb', raw: true });
 		expect(loose('/a b?c')).toBe('/a%20b?c');
 	});
+	it('is no name because it has braces', () => {
+		expect(valueFor('query', '{{7*7}}')).toEqual({ value: '{{7*7}}', raw: true });
+		expect(valueFor('form', "{{'a'.b}}")).toEqual({ value: "{{'a'.b}}", raw: true });
+		expect(valueFor('json', '"{{7*7}}"')).toEqual({ value: '"{{7*7}}"', raw: true });
+		for (const name of ['{{oob}}', '{{oob.http.7d}}', '{{e4.cookie}}', '{{e4.cookie.session}}', '{{bob.header.X-Key}}', '{{bob.token.csrf}}', '{{e4.set-cookie.a}}']) {
+			expect(valueFor('query', 'a=' + name)).toEqual({ value: 'a=' + name });
+		}
+	});
 	it('is JSON when it can be', () => {
 		expect(valueFor('json', '12345678901234567890')).toEqual({ value: '12345678901234567890', raw: true });
 		expect(valueFor('json', '"2"')).toEqual({ value: '"2"', raw: true });

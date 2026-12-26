@@ -347,12 +347,22 @@ func TestLiveFullDisk(t *testing.T) {
 	if state := s.Browser(); state != (BrowserState{}) {
 		t.Errorf("got %+v", state)
 	}
-	gaps := must[[]Gap](t)(s.Gaps(ctx, time.Time{}, 10))
+	gaps := must[[]Gap](t)(s.Gaps(ctx, time.Time{}, time.Now(), 10))
 	if len(gaps) != 1 || gaps[0].Exchanges != missed || !gaps[0].To.After(gaps[0].From) || gaps[0].Reason == "" {
 		t.Errorf("got %+v", gaps)
 	}
-	if later := must[[]Gap](t)(s.Gaps(ctx, time.Now(), 10)); len(later) != 0 {
+	if later := must[[]Gap](t)(s.Gaps(ctx, time.Now(), time.Now(), 10)); len(later) != 0 {
 		t.Errorf("got %+v", later)
+	}
+	// Those that came after what is read take no place from it.
+	for i := range 3 {
+		at := time.Now().Add(time.Duration(i+1) * time.Hour).UnixNano()
+		if _, err := s.write.Exec("INSERT INTO gap (started_at, ended_at, exchanges, reason) VALUES (?, ?, 1, 'later')", at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if old := must[[]Gap](t)(s.Gaps(ctx, time.Time{}, time.Now(), 2)); len(old) != 1 || old[0].Reason == "later" {
+		t.Errorf("got %+v", old)
 	}
 	if n := count(t, s, "SELECT count(*) FROM exchange"); n != 2+exchanges-missed {
 		t.Errorf("%d exchanges, %d missed", n, missed)
@@ -396,7 +406,7 @@ func TestLiveImpossibleChange(t *testing.T) {
 			t.Errorf("%q is not in\n%s", part, got)
 		}
 	}
-	if gaps := must[[]Gap](t)(s.Gaps(context.Background(), time.Time{}, 10)); len(gaps) != 1 || gaps[0].Exchanges != 1 || gaps[0].Reason != "impossible" {
+	if gaps := must[[]Gap](t)(s.Gaps(context.Background(), time.Time{}, time.Now(), 10)); len(gaps) != 1 || gaps[0].Exchanges != 1 || gaps[0].Reason != "impossible" {
 		t.Errorf("got %+v", gaps)
 	}
 }

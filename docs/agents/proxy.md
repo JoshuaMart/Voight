@@ -34,11 +34,11 @@ Connect to the target first, with the browser's ALPN list limited to what Voight
 | Browser closes its side | So does Voight, and the answers due have a minute of silence to come. Those that end after it are `client-closed` even when whole: a server such as Caddy answers 499 to a client that left. One that closes its side only, and still reads, gets the same mark: nothing tells it apart in time |
 | Browser disconnects | Close the target side, record the exchange as `client-closed` |
 
-Memory is bounded: 8000 connections, then the next ones wait; 256 MB for all the messages held whole. No idle timeout: a stream may be silent for hours, and the probes of TCP find the dead peers.
+Memory is bounded: 8000 connections, then the next ones wait; 256 MB for all the messages held whole. A connection has 5 minutes to send its first request. After that there is no idle timeout: a stream may be silent for hours, and the probes of TCP find the dead peers.
 
 ## Rules
 
-A rule has a side, a part, an action, a text to find, a text to put, and conditions: see `Rule` in `internal/proxy/rule.go`. They apply in the order of their identifiers, each to what the one before left. The conditions look at the message as it came.
+A rule has a side, a part, an action, a text to find, a text to put, and conditions: see `Rule` in `internal/proxy/rule.go`. Those on the body apply first, then those on the line and the headers. In each group they go in the order of their identifiers, each to what the one before left. The conditions look at the message as it came.
 
 - A rule on a body needs all of it: the message waits, up to 10 MB and 10 seconds. The body is decompressed, and leaves so once changed. A message without a body is left alone.
 - `text/event-stream` has no end, so a rule on a body fails there.
@@ -58,11 +58,11 @@ The proxy does not know what comes next, and an exchange may stay open for hours
 | Bytes go either way | `journal`, with their direction and offset. Past 10 MB of a message, their number alone |
 | The request has left whole | `send` takes its bytes out of the journal |
 | The response ends | `response` takes its own, and the exchange gets its outcome |
-| A WebSocket message ends | `message`. Its frames do not go to the journal, and the exchange of the handshake stays open |
+| A WebSocket message ends, before its last byte goes on | `message`. Its frames do not go to the journal, and the exchange of the handshake stays open |
 
 One change writes a fact and removes its pieces of the journal.
 
-Every piece is recorded before it goes on, in both directions, so a killed daemon has seen nothing that is not in the file. The wait is one grouped commit, and a second at most ([Full disk](store.md#full-disk)).
+Every piece is recorded before it goes on, in both directions, so a killed daemon has seen nothing that is not in the file. One exception: a WebSocket message in progress, whose first bytes go on as they come. The wait is one grouped commit, and a second at most ([Full disk](store.md#full-disk)).
 
 ## WebSocket
 

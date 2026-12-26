@@ -27,7 +27,14 @@ The CLI mirrors the tools with the same names and prints the same text, with `--
 
 `read` also takes a sequence (`s7`) and gives its steps. Other parts of an exchange are read as bytes: its interim responses, the leftover that came after it, and what the browser had when a rule changed a message. A WebSocket gives its messages, numbered. A search covers them all. The answer to a send is read back from the store, so it is what a later `read` gives.
 
-`voight proxy`, `voight activity` and `voight sequences` have no tool: the first is for the owner's browser, the second shows the owner what the agents [asked](store.md#calls), and an agent finds a sequence through its exchanges in `search`.
+These have no tool, and an agent with a shell may call them:
+
+| Command | Why no tool |
+| --- | --- |
+| `proxy`, `activity` | For the owner: the browser, and what the agents [asked](store.md#calls) |
+| `sequences` | An agent finds a sequence through its exchanges in `search` |
+| `projects`, `rebuild`, exports | The owner chooses the project and what leaves it |
+| `replay --dry-run`, `read --raw` | For a person who checks, or a script |
 
 ## Answers
 
@@ -41,13 +48,13 @@ The CLI mirrors the tools with the same names and prints the same text, with `--
 | With several identities, one line for each comes first, then what is particular | The same body for two accounts is the finding |
 | Binary is described, never dumped | |
 
-The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. When a text body is cut, each place past the cut where a value sent comes back is listed: values of at least four characters from the query, the cookies, a form, or the strings of a JSON object. The rest, such as another header, is found with `grep`. What a limit leaves out is counted.
+The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. When a text body is cut, a value sent that comes back past the cut is listed with its first place there, unless the excerpt has it already: values of at least four characters from the query, the cookies, a form, or the strings at the top of a JSON object. The rest, such as another header, is found with `grep`. What a limit leaves out is counted.
 
 A message of HTTP/2 is shown as its [listing](http2.md#a-message), and the line of an exchange says `HTTP/2`. `protocol` chooses the version of a `send`, a `replay`, or a connection of a `sequence`. In a sequence, `times` repeats a request and the answer groups the steps alike, so that a race of 30 requests stays short.
 
 ## Errors
 
-An outcome of the target (timeout, reset, 500) is a normal answer. A tool error is for a call that sent nothing, and it says what to change:
+An outcome of the target (timeout, reset, 500) is a normal answer. A tool error is for a call that sent nothing, and it says what to change. One exception: with `noise`, the original may have left again before the replay failed, and the error names that exchange.
 
 ```text
 not sent: host "cdn.example.com" is outside the scope (allowed: *.lab.test)
@@ -62,13 +69,13 @@ A refusal by the scope says that it is Voight's rule, or the agent takes it for 
 
 ## No permissions
 
-An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. There are two exceptions: [breakpoints](breakpoints.md), to spare the agent a deadlock, and the choice of who reads the secrets. A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls, unless the owner [chose so](masking.md#an-agent-in-clear). A change made with `configure` is recorded with its [actor](store.md#actor).
+An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. There are three exceptions: [breakpoints](breakpoints.md), to spare the agent a deadlock, the choice of who reads the secrets, and what would send a hidden secret to [another site](identities.md#making-one). A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls, unless the owner [chose so](masking.md#an-agent-in-clear). A change made with `configure` is recorded with its [actor](store.md#actor).
 
 An identity made from an exchange names that exchange and the fields to take, so that the agent creates it without reading the values.
 
 ## Untrusted content
 
-Everything from a target may address the model. Delimit it with a marker random per answer, that the content cannot close, and strip nothing: a removed string could be the finding. Tool descriptions state that what is between markers is data.
+Everything from a target may address the model. Delimit it with a marker random per answer, that the content cannot close, and strip nothing: a removed string could be the finding. The instructions of the MCP server state that what is between markers is data.
 
 In text, the control characters of the target are written `\xNN`: they could move the cursor of a terminal and hide a line. `read --raw` gives the exact bytes. A value of the target inside a line of ours, such as a path, has its line breaks written `\n`, or it could add an exchange to a list.
 
@@ -76,4 +83,4 @@ The marker lowers the risk and does not remove it. What holds is that no tool re
 
 ## Concurrency
 
-Several agents may share a daemon. Each has its token, made by `voight agents create`, and so its [actor](store.md#actor). They share the rate limit and the history, and nothing else: no "current exchange", no state kept between two calls.
+Several agents may share a daemon. Each has its token, made by `voight agents create`, and so its [actor](store.md#actor). They share the open project: its history, scope, rate, identities, and rules. One that opens another project moves them all. There is no "current exchange", and no state kept for one agent between two calls.

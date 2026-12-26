@@ -54,13 +54,13 @@ func New(s *service.Service, port int, actors Actors, site http.Handler) http.Ha
 	routes.Handle("POST /api/note", handle(s, s.Note, func(e *service.Exchange) string { return text.Exchange(e) + "\n" }))
 	routes.Handle("POST /api/activity", handle(s, s.Activity, text.Activity))
 	routes.Handle("POST /api/configure", handle(s, s.Configure, text.Configuration))
-	routes.Handle("POST /api/proxy", handle(s, s.ProxyStatus, text.ProxyStatus))
-	routes.Handle("POST /api/proxy/certificate", handle(s, s.Certificate, text.Certificate))
-	routes.Handle("POST /api/projects", handle(s, func(context.Context, string, struct{}) ([]service.Project, error) { return s.Projects() }, text.Projects))
+	routes.Handle("POST /api/proxy", handle(s, plain(s.ProxyStatus), text.ProxyStatus))
+	routes.Handle("POST /api/proxy/certificate", handle(s, plain(s.Certificate), text.Certificate))
+	routes.Handle("POST /api/projects", handle(s, plain(func(context.Context, string, struct{}) ([]service.Project, error) { return s.Projects() }), text.Projects))
 	routes.Handle("POST /api/projects/open", handle(s, open(s), text.Project))
 	routes.Handle("POST /api/projects/export", handle(s, export(s), text.Export))
 	routes.Handle("POST /api/projects/export-har", handle(s, s.ExportHAR, text.HAR))
-	routes.Handle("POST /api/rebuild", handle(s, rebuild(s), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
+	routes.Handle("POST /api/rebuild", handle(s, plain(rebuild(s)), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
 	routes.Handle("POST /api/release", handle(s, s.Release, text.Left))
 	// Those that never end.
 	routes.Handle("POST /api/hold", stream(s, s.Hold))
@@ -130,6 +130,16 @@ func handle[Request, Answer any](s *service.Service, do call[Request, Answer], t
 		}
 		write(w, r, http.StatusOK, answer, func() string { return text(answer) })
 	})
+}
+
+// nothing is the request of a call that has no field. It is kept as the others are.
+type nothing struct{}
+
+// Asks implements [service.Asker].
+func (nothing) Asks() (about, what string) { return "", "" }
+
+func plain[Answer any](do call[struct{}, Answer]) call[nothing, Answer] {
+	return func(ctx context.Context, actor string, _ nothing) (Answer, error) { return do(ctx, actor, struct{}{}) }
 }
 
 // decode reads the call. The JSON is strict: a field with a typo, or text that
@@ -259,6 +269,17 @@ type OpenRequest struct {
 	Name   string `json:"name"`
 	Create bool   `json:"create,omitzero"`
 }
+
+// Asks implements [service.Asker].
+func (r OpenRequest) Asks() (about, what string) {
+	if r.Create {
+		return "", r.Name + "; create"
+	}
+	return "", r.Name
+}
+
+// Opens implements [service.Opener].
+func (OpenRequest) Opens() {}
 
 func open(s *service.Service) call[OpenRequest, *service.Project] {
 	return func(_ context.Context, _ string, r OpenRequest) (*service.Project, error) {

@@ -290,11 +290,12 @@ func (p *project) recording(ctx context.Context, from, to time.Time) (Recording,
 	} else {
 		r.Waiting = 0 // on their way
 	}
-	gaps, err := p.store.Gaps(ctx, from, maxGaps)
+	if to.IsZero() {
+		return r, nil
+	}
+	gaps, err := p.store.Gaps(ctx, from, to, maxGaps)
 	for _, g := range gaps {
-		if !g.From.After(to) {
-			r.Gaps = append(r.Gaps, Gap(g))
-		}
+		r.Gaps = append(r.Gaps, Gap(g))
 	}
 	return r, err
 }

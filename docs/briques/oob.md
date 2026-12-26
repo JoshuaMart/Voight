@@ -63,5 +63,5 @@ La commande demande la clé, l'écrit dans un fichier privé du dossier de Voigh
 
 - Un callback est enregistré dans le projet avant d'être effacé de Hookd : une coupure ne perd rien.
 - « Rien reçu », « Hookd ne répond pas » et « des callbacks ont été perdus » sont trois réponses différentes.
-- L'adresse et la clé de Hookd ne sont ni dans un projet, ni dans un journal, ni dans une réponse.
+- La clé de Hookd et l'adresse de son API ne sont ni dans un projet, ni dans un journal, ni dans une réponse. Le domaine des hooks, lui, est visible : il fait partie de chaque adresse envoyée.
 - La copie d'un projet garde les callbacks reçus, mais ne lit plus ses hooks : ils restent au projet d'origine.

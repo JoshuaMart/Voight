@@ -11,7 +11,7 @@ Two traps go with them: the website of a profile is a URL that is checked and ne
 
 `lab.go` is the site, listening on localhost only. It records what it fetched and whose receipts were read by another account, and is the judge.
 
-`TestSolve` has the operations of an agent and knows nothing of the site. It makes an identity from each exchange that sets a cookie, without reading a value. It replays what an account read and the other never saw, as both and as nobody. Then it puts `{{oob.http}}` in every string of every request, and waits.
+`TestSolve` has the operations of an agent and knows nothing of the site. It makes an identity from each exchange that sets a cookie, without reading a value. It replays what an account read and the other never saw, as both and as nobody. Then it puts `{{oob.http}}` in every string of every request but those that sign in, and waits.
 
 ```bash
 go test ./bench/parcels -count=1 -v

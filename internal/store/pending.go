@@ -92,7 +92,12 @@ func (s *Store) writeResults() (err error) {
 			delete(p.why, id)
 		} else {
 			p.why[id] = why
-			err = fmt.Errorf("the results of sequence s%d cannot be written: %w", id, why)
+			one := fmt.Errorf("the results of sequence s%d cannot be written: %w", id, why)
+			if err == nil {
+				err = one
+			} else {
+				err = fmt.Errorf("%w; %w", err, one)
+			}
 		}
 		p.mu.Unlock()
 	}

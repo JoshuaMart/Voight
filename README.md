@@ -31,7 +31,7 @@ Voight records, changes and replays HTTP traffic, and sends requests byte for by
 | Raw engine | Sends the exact bytes, malformed ones included, in HTTP/1.1 and HTTP/2: smuggling, race conditions |
 | Live proxy | Records the traffic of a browser, HTTPS and WebSocket included, and changes it with rules |
 | Repeater | Replays a request with changes, or as several accounts side by side |
-| Agent tools | MCP or command line. Cookies and `Authorization` are masked unless you choose otherwise, and every call is recorded |
+| Agent tools | MCP or command line. Cookies and `Authorization` are masked unless you choose otherwise, and every call of an agent is recorded |
 | Sitemap | Groups what it saw into routes, and says what was not tried on each: replays, parameters, accounts |
 | Callbacks | Links a DNS, HTTP or SMTP callback to the request that caused it, with [Hookd](https://github.com/JoshuaMart/Hookd) |
 
@@ -109,16 +109,16 @@ Without tests, comments, blank lines and copied components. A Git hook updates t
 | --- | ---: |
 | [Raw engine](docs/briques/moteur.md) | 4,819 |
 | [Scope and rate](docs/briques/scope.md) | 132 |
-| [Sitemap](docs/briques/sitemap.md) | 2,108 |
-| [Callbacks](docs/briques/oob.md) | 1,990 |
-| [Agent interface](docs/briques/interface-agent.md) | 1,271 |
+| [Sitemap](docs/briques/sitemap.md) | 2,109 |
+| [Callbacks](docs/briques/oob.md) | 1,994 |
+| [Agent interface](docs/briques/interface-agent.md) | 1,283 |
 | [Identities and masking](docs/briques/identites.md) | 3,234 |
-| [Live proxy](docs/briques/proxy.md) | 4,234 |
-| [Repeater](docs/briques/repeater.md) | 3,984 |
-| [History](docs/briques/historique.md) | 5,614 |
-| [Web interface](docs/briques/ui.md) | 4,597 |
-| Shared: daemon, API, command line | 3,133 |
-| Total | 35,116 |
+| [Live proxy](docs/briques/proxy.md) | 4,235 |
+| [Repeater](docs/briques/repeater.md) | 3,993 |
+| [History](docs/briques/historique.md) | 5,626 |
+| [Web interface](docs/briques/ui.md) | 4,598 |
+| Shared: daemon, API, command line | 3,145 |
+| Total | 35,168 |
 <!-- loc:end -->
 
 ## License

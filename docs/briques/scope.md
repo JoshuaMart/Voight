@@ -6,7 +6,7 @@ Pour les agents : [Scope](../agents/scope.md).
 
 ## Comment ça marche
 
-Un scope est une liste d'hôtes autorisés et une liste d'hôtes exclus. Tu le donnes au lancement, ou à tout moment dans l'UI ou la CLI. Il est gardé dans le projet.
+Un scope est une liste d'hôtes autorisés et une liste d'hôtes exclus. Tu le donnes au lancement, ou à tout moment dans l'UI ou la CLI. L'agent peut le changer aussi. Il est gardé dans le projet, d'un lancement à l'autre.
 
 | Scope donné | Hôtes dans le scope |
 | --- | --- |

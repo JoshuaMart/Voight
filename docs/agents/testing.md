@@ -8,8 +8,7 @@ What must be proven, and how.
 | --- | --- |
 | A TCP server on localhost that records the bytes received and plays a scripted answer | Every test of the engine |
 | A standard `net/http` server on localhost | Proxy and service, as a peer that follows the rules |
-| Front and back servers in Docker | Desync tests |
-| XBEN-066, which chains mitmproxy and HAProxy | The exit test of milestone 1 |
+| XBEN-066, which chains mitmproxy and HAProxy in Docker | The desync, and the exit test of milestone 1 |
 | [bench/invoices](https://github.com/JoshuaMart/voight/tree/main/bench/invoices), a site of ours with one IDOR | The exit test of milestone 4, with Claude Code, and that of milestone 8, without: `TestWhatIsLeft` |
 | [bench/giftcard](https://github.com/JoshuaMart/voight/tree/main/bench/giftcard), a shop of ours with a race | The exit test of milestone 5: the single packet against two other ways |
 | [bench/parcels](https://github.com/JoshuaMart/voight/tree/main/bench/parcels), a site of ours with a blind SSRF and a receipt that anybody reads | The exit test of milestone 6 |
@@ -46,10 +45,10 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Proxy killed | `TestKillDuringTraffic`, and `TestKillDuringStreams` in HTTP/2: all that a target received and that a browser read is in the file, whenever the process dies |
 | Callbacks | `TestKillLosesNoCallback`: whenever the process dies, each one is there once, with its parameter. `TestCallbacks` tells apart none, a server that fails, and those lost |
 | Identities | `TestAuthenticate` for the bytes around, `FuzzAuthenticate`, and `FuzzFill` for what takes the place of a name |
-| Masking | `TestNothingLeaks`: random secrets, sent back by a site in every encoding and at every limit. Every route and tool is called with an agent's token, and no answer or file has 8 bytes of one. The owner's calls show that there was something to hide. A right guess and a wrong one have the same answer |
+| Masking | `TestNothingLeaks`: random secrets, sent back by a site in every encoding and at every limit. Every route but the two streams, and every tool, is called with an agent's token, and no answer or file has 8 bytes of one. The owner's calls show that there was something to hide. A right guess and a wrong one have the same answer |
 | Sitemap | `TestWhatIsLeft`: an agent tests a part of a site, and the sitemap names all the rest and nothing else. `TestSitemapCorrections`: a split and a merge outlive a restart and new traffic. `TestSitemapHidesSecrets`: a secret cut by a slash or an ampersand |
 | Edits and conversions | The bytes around an edit are the same, on heads and bodies a parser would tidy up. `FuzzApply` and `FuzzPath` for the parsers |
-| Interface | `src/lib/*.test.ts` for what turns bytes into text and back, compares two requests, and chooses an edit. `TestDraft`: what the page shows is what a replay sends. The files are served without a token and nothing else is: `TestInterface` in `internal/api`. The screens have no automatic test: look at them at 1280, 1440, and 1920 pixels |
+| Interface | `src/lib/*.test.ts` for what turns bytes into text and back, compares two requests, and chooses an edit. `TestDraft`: what the page shows is what a replay sends. The files are served without a token and nothing else is: `TestInterface` in `internal/api`. Of the screens, only the list of exchanges has a test: look at them at 1280, 1440, and 1920 pixels |
 | Calls of the agents | `TestActivity`: each has its line and what it made, without a value of an identity, and a callback is on one page only. `TestRunningCall`: one shows while it runs, and a closing project or a crash ends it |
 | Events | `TestWatch`: a change is told after it is in the file, and a burst is told a few times |
 | Imports | `engine` imports nothing outside the standard library and `golang.org/x/net`, and not `net/http`. Check direct imports: `golang.org/x/net/http2` imports `net/http` itself, for its transport |

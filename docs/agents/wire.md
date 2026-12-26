@@ -56,7 +56,7 @@ An LLM often writes `\n` where it means `\r\n`. Two tempting fixes are both wron
 
 | Entry point | Behaviour |
 | --- | --- |
-| Raw send | Bytes go out as given; the answer carries the bare LF notice with the offset |
+| Raw send | Bytes go out as given, but for the [names](identities.md#placeholders) of secrets and hooks, replaced unless `literal`; the answer carries the bare LF notice with the offset |
 | Structured send, `BuildRequest` | The engine writes the line endings itself |
 
 The tool description says which one to use. Bytes that are not valid UTF-8 come in as base64, since a JSON string cannot hold them.

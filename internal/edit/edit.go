@@ -698,6 +698,8 @@ func (d *draft) wholeBody(content []byte, e Edit) ([]byte, error) {
 	switch {
 	case e.Op == opAdd:
 		return append(bytes.Clone(content), value...), nil
+	case e.Op == opRemove && len(content) == 0:
+		return nil, errors.New("the request has no body")
 	case e.Find == "":
 		return value, nil
 	}

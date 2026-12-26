@@ -488,13 +488,13 @@ func (s *Store) CountMessages(ctx context.Context, exchange int64) (n int, err e
 }
 
 // Gaps returns the times when exchanges of the browser were not recorded, the last
-// ones first, among those that ended after a time.
-func (s *Store) Gaps(ctx context.Context, after time.Time, limit int) ([]Gap, error) {
+// ones first, among those between two times.
+func (s *Store) Gaps(ctx context.Context, after, before time.Time, limit int) ([]Gap, error) {
 	since := int64(0)
 	if !after.IsZero() {
 		since = after.UnixNano()
 	}
-	rows, err := s.reads.QueryContext(ctx, "SELECT started_at, ended_at, exchanges, reason FROM gap WHERE ended_at >= ? ORDER BY id DESC LIMIT ?", since, limit)
+	rows, err := s.reads.QueryContext(ctx, "SELECT started_at, ended_at, exchanges, reason FROM gap WHERE ended_at >= ? AND started_at <= ? ORDER BY id DESC LIMIT ?", since, before.UnixNano(), limit)
 	if err != nil {
 		return nil, err
 	}

@@ -60,3 +60,11 @@ func TestNoCallbackSaysWhoWasAsked(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// A hook that Hookd lost is asked for until its end: it is not one that nobody reads.
+func TestNoCallbackOfALostHook(t *testing.T) {
+	got := OOB(&service.OOB{Asked: "h1", Hooks: []service.Hook{{ID: "h1", State: "unknown", At: time.Now(), Expires: time.Now().Add(time.Hour)}}})
+	if strings.Contains(got, "is read any more") || !strings.Contains(got, "does not have these hooks") {
+		t.Errorf("got %s", got)
+	}
+}

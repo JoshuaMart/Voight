@@ -92,7 +92,7 @@ In HTTP/2 the number of the stream makes the pair, and only a response that came
 | Two responses on one connection for one send | Not a proof: a server that pipelines normally answers this way |
 | The response of a second connection changes, repeatedly, and only after the attack | A proof |
 
-The tool answer uses these terms, so that the agent does not report the first two.
+The answer gives the observations and draws no conclusion: this table is for the one who reads it.
 
 ## Races on HTTP/1.1
 

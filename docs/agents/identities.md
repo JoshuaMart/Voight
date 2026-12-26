@@ -4,12 +4,12 @@ Using an account's secrets without showing them. Owner page: [Identités](../bri
 
 ## Applying an identity
 
-1. Remove the base request's authentication: the cookies and headers any identity of this host declares, and `Authorization`.
+1. Remove the base request's authentication: the cookies, headers, and tokens any identity of this host declares, and `Authorization`. A session that nobody declared stays, and the answer warns of it.
 2. Add the identity's own, where the removed ones were. A token takes the place of the parameter of its name, in the query, a form, or a JSON body, and is not added where there is none.
 3. Leave the rest in place. A locale or a feature flag changes the response and would spoil a comparison.
 4. Apply the edits.
 
-Anonymous is step 1 alone. All the identities of a call are checked before the first request leaves, and one that then fails does not hide the others.
+Anonymous is steps 1, 3, and 4: a declared token goes too. All the identities of a call are checked before the first request leaves, and one that then fails does not hide the others.
 
 Voight writes names in the request, not values, with a mark made for the call (`edit.NewMark`): text of the original that looks like a name stays text.
 
@@ -27,7 +27,7 @@ The answer says what was removed and added, and warns:
 
 `configure` takes the fields of an exchange by name, so that nobody reads a value: `sourceValue` has the forms. What is given replaces what has the same name.
 
-An identity carries the hosts it is valid for, that of the exchange by default. For an agent they stay on the site of the exchange, which is the domain registered (`siteOf`), or a name would be a way to send a secret elsewhere. An empty value is refused.
+An identity carries the hosts it is valid for, that of the exchange by default. For an agent that is not [in clear](masking.md#an-agent-in-clear) they stay on the site of the exchange, which is the domain registered (`siteOf`), or a name would be a way to send a secret elsewhere. An empty value is refused.
 
 A credential replaced or removed keeps its row: its value stays masked.
 
@@ -38,7 +38,7 @@ A credential replaced or removed keeps its row: its value stays masked.
 | Point | Rule |
 | --- | --- |
 | Lengths | A raw request is not adjusted, so the agent's `Content-Length` counts the placeholder. The answer gives the real length and the notice. In a request that Voight writes or edits, the length counts the value |
-| Record | The store holds the bytes sent. The template is kept beside them, for a replay with another identity |
+| Record | The store holds the bytes sent. The template is kept beside them, to say which names were replaced. Raw frames of HTTP/2 have none |
 | Encoding | A value goes in as it is, except in an edit of the query, of a form, or of JSON, where it is encoded like the rest of the edit |
 | Unknown name | An error, nothing sent. Any other `{{...}}` leaves as it is, which template injection tests need, and the option `literal` sends all of them so |
 | Replay | The recorded bytes were sent once as they are, names and labels included. Only what the edits or the raw bytes give is replaced, and the names of hooks that a [refusal](oob.md#one-hook-for-each-place) kept |
@@ -55,6 +55,6 @@ A credential replaced or removed keeps its row: its value stays masked.
 | `{{e412.header.X-Key}}` | Any header of the request |
 | `{{bob.token.csrf}}` | A token, for an identity only |
 
-For the same reason, an agent's replay to another host is refused while the request still has a secret in it.
+For the same reason, the replay to another host of an agent that is not in clear is refused while the request still has a secret in it.
 
 What an identity declares is hidden from an agent wherever it appears: see [Masking](masking.md).

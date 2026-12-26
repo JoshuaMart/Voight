@@ -167,6 +167,41 @@ func TestCallsAreFollowed(t *testing.T) {
 	}
 }
 
+// An agent that opens a project, or asks what no tool has, is seen too. The opening is in
+// the project that it opened, which is the one that the owner looks at from then on.
+func TestCallsAroundProjectsAreFollowed(t *testing.T) {
+	h := newServer(t)
+	as := func(r *http.Request) { r.Header.Set("Authorization", "Bearer agent-token") }
+	calls := func() (all []string) {
+		var got service.Activity
+		if err := json.Unmarshal(post(h, nil, "activity", `{}`).Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range got.Calls {
+			if c.Ended.IsZero() || c.Actor != service.AgentPrefix+"bob" {
+				t.Errorf("got %+v", c)
+			}
+			all = append(all, strings.TrimSpace(c.Name+" "+c.Asked+" "+c.Error))
+		}
+		return all
+	}
+	for _, name := range []string{"projects", "proxy", "rebuild"} {
+		post(h, as, name, `{}`)
+	}
+	post(h, as, "projects/open", `{"name":"nope"}`)
+	if got, want := calls(), []string{`projects/open nope no project is named "nope"`, "rebuild", "proxy", "projects"}; !slices.Equal(got, want) {
+		t.Errorf("got %q", got)
+	}
+	post(h, as, "projects/open", `{"name":"other","create":true}`)
+	if got := calls(); !slices.Equal(got, []string{"projects/open other; create"}) {
+		t.Errorf("got %q", got)
+	}
+	post(h, nil, "projects/open", `{"name":"test"}`)
+	if got := calls(); len(got) != 4 {
+		t.Errorf("the owner's opening is there: %q", got)
+	}
+}
+
 func TestStrictCalls(t *testing.T) {
 	h := newServer(t)
 	for body, want := range map[string]int{

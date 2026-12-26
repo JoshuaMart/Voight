@@ -22,7 +22,7 @@ La commande arrive dans `$(go env GOPATH)/bin`, qui doit être dans ton `PATH`. 
 voight serve --project demo --allow exemple.test
 ```
 
-Laisse ce terminal ouvert : les autres commandes parlent à ce processus. Le projet est créé s'il n'existe pas. `--allow` limite Voight à un hôte ; sans lui, [tous passent](briques/scope.md). Sans `--project`, il reprend le dernier projet ouvert.
+Laisse ce terminal ouvert : les autres commandes parlent à ce processus. Le projet est créé s'il n'existe pas. `--allow` limite Voight à un hôte. Ce [scope](briques/scope.md) reste dans le projet : au lancement suivant, il vaut encore sans l'option. `voight configure --allow ''` le retire, et tous les hôtes passent, comme dans un projet neuf. Sans `--project`, il reprend le dernier projet ouvert.
 
 Dans un second terminal, ouvre l'interface :
 
@@ -85,7 +85,7 @@ La commande affiche la ligne à lancer pour Claude Code. Lance-la dans le dossie
 | `voight send --to https://exemple.test --raw requete.txt` | Envoie les octets d'un fichier, tels quels |
 | `voight replay e12 --set json:role=admin` | [Rejoue](briques/repeater.md) avec un changement. `--dry-run` montre la requête sans l'envoyer |
 | `voight sequence course.json` | Joue une [séquence](briques/moteur.md#les-sequences) : smuggling, race condition |
-| `voight sequences` | Liste les séquences, sauf celles d'une seule requête |
+| `voight sequences` | Liste les séquences de plusieurs connexions, ou de plus de deux étapes |
 
 ### Suivre les callbacks
 
@@ -112,14 +112,14 @@ La commande affiche la ligne à lancer pour Claude Code. Lance-la dans le dossie
 | `voight projects create demo-2` | En crée un et l'ouvre. C'est la façon de repartir de zéro : le scope et les comptes sont à redonner |
 | `voight projects open demo` | Revient à un autre projet |
 | `voight projects export demo.har --har` | Exporte en HAR. Sans `--har`, copie le projet entier |
-| `voight rebuild` | Recalcule l'historique à partir des octets, après une mise à jour qui le demande |
+| `voight rebuild` | Recalcule l'historique à partir des octets. Utile après une mise à jour qui lit mieux certains échanges |
 
 ## Bon à savoir
 
 | Sujet | Détail |
 | --- | --- |
 | Numéros | `e12` est un échange, `s7` une séquence, `h3` un hook, `i5` un callback. Ils n'ont de sens que dans leur projet |
-| Scripts | `--json` répond en JSON. Le code de sortie est 0 pour une réponse, 1 pour un échec, 2 pour une commande mal écrite |
+| Scripts | `--json` répond en JSON, sauf pour `serve`, `ui`, `mcp` et `hookd`. Le code de sortie est 0 pour une réponse, 1 pour un échec, 2 pour une commande mal écrite |
 | Fichiers | Tout est dans `~/.voight`, ou dans le dossier de `VOIGHT_HOME`. Il contient des secrets en clair : ne le partage pas |
 | Identité dans le terminal | `VOIGHT_AGENT=claude` fait passer une commande pour celle de l'agent |
-| « not sent » | C'est un refus de Voight, pas une réponse de la cible. La raison suit |
+| « not sent » | Rien n'est parti : l'hôte est hors scope, ou la cible est injoignable. La raison suit |

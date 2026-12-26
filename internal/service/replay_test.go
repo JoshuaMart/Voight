@@ -158,6 +158,31 @@ func TestReplay(t *testing.T) {
 	}
 }
 
+// A replay that is refused sends nothing at all, and one that fails once the original left
+// says so.
+func TestNoiseOfAReplayThatFails(t *testing.T) {
+	s, l := newTest(t), newLab(t, response("", "hello"))
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nobody := Target{Scheme: "http", Host: "127.0.0.1", Port: closed.Addr().(*net.TCPAddr).Port}
+	closed.Close()
+	_, err = s.Replay(t.Context(), Owner, ReplayRequest{ID: "e1", Noise: true, Target: &nobody})
+	if kindOf(err) != KindNotSent || !strings.Contains(err.Error(), "e2") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := s.Configure(t.Context(), Owner, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	before := l.connections.Load()
+	_, err = s.Replay(t.Context(), Owner, ReplayRequest{ID: "e1", Noise: true, Target: &Target{Scheme: "http", Host: "elsewhere.test", Port: 80}})
+	if kindOf(err) != KindNotSent || l.connections.Load() != before || strings.Contains(err.Error(), "original") {
+		t.Errorf("got %v, and %d connections", err, l.connections.Load()-before)
+	}
+}
+
 // A long comparison is read in parts, against the second send that the first part
 // made.
 func TestCompareReadsOnWithNoise(t *testing.T) {

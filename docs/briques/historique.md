@@ -19,7 +19,7 @@ Pour les agents : [Store](../agents/store.md).
 | Notes | Une étiquette ou un commentaire, de toi ou de l'agent |
 | Appels des agents | Ce que chaque agent a demandé, lectures et échecs compris. Pas les tiens |
 
-Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent cite, et ce que tu tapes pour le retrouver. Une séquence en a un aussi, comme `s7` : elle montre ses étapes et ses échanges. `voight sequences` les liste, sauf celles d'une seule requête.
+Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent cite, et ce que tu tapes pour le retrouver. Une séquence en a un aussi, comme `s7` : elle montre ses étapes et ses échanges. `voight sequences` liste celles qui ont plusieurs connexions, ou plus d'étapes qu'un envoi et sa lecture.
 
 Un envoi est enregistré avant de partir. Si Voight est coupé en pleine séquence, l'historique garde ce qui est parti, ce qui est revenu, et signale ce qui est peut-être parti.
 
@@ -37,7 +37,9 @@ L'auteur est qui a envoyé la requête : toi, ton navigateur ou un agent. L'iden
 
 ## Projets
 
-Un projet est un fichier unique sur ton disque : tu peux le copier, l'archiver ou le supprimer. Voight en ouvre un seul à la fois.
+Un projet est un fichier unique sur ton disque. Voight en ouvre un seul à la fois.
+
+Pour copier un projet ouvert, utilise `voight projects export COPIE.db`. Ses derniers échanges sont dans un fichier voisin, `-wal` : une copie du seul fichier `.db` les perdrait, et peut même être vide. Une fois Voight arrêté, tu peux copier, archiver ou supprimer le fichier.
 
 L'export au format HAR (`voight projects export FICHIER --har`) ouvre des échanges dans un autre outil. Il accepte les mêmes filtres que la recherche. Ce format décrit des échanges bien formés : Voight dit ce qui manque au fichier, et le note sur chaque échange. Le fichier contient des secrets en clair, et n'est lisible que par toi.
 

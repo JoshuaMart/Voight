@@ -32,7 +32,7 @@ Connections, sends, responses, and messages are facts. A request is a range of t
 | A refused request | An exchange without a send, with its bytes and the reason |
 | A replay | A link to the exchange it replays, on the sequence and on its exchanges |
 | A message of HTTP/2 | Its [listing](http2.md#a-message), on a `send` for each stream of a sequence and on the request itself for the browser: the frames mix the streams, and their blocks need all those before. `exchange.protocol` says it, and `exchange.stream` and `exchange.reset` go with it. What was written byte for byte (`Send`, `Frames`) is kept as such |
-| A send with [placeholders](identities.md#placeholders) | The bytes sent, and the template beside them |
+| A send with [placeholders](identities.md#placeholders) | The bytes sent, and the template beside them, only to say which names were replaced |
 
 The schema and its comments are in `internal/store/schema.go`. A send has its offset in the bytes of its connection, so that one request is found without reading the others.
 
@@ -70,9 +70,9 @@ Results without room stay in memory, and the sequence reads as `unwritten`. They
 | Facts are never updated once complete. Tags and notes live apart | A replay and a report cite them |
 | A send is recorded before its first byte leaves | A crash must not leave traffic without a trace |
 | If the record fails, the send does not happen | Same reason. The browser's traffic [goes on](#full-disk) |
-| Method, host, path, status, and type are derived columns, rebuilt by a command | A better parser must be able to run on old projects |
+| Method, path, status, and type are derived columns, rebuilt by a command. The host is that of the connection | A better parser must be able to run on old projects |
 | Bodies and sends are stored once, by SHA-256 of the bytes on the wire | The same bundle is downloaded a hundred times |
-| A body is kept whole up to 10 MB, then cut. A cut body keeps its full size, its hash, and a flag | A comparison must not say that two cut bodies are equal |
+| A body is kept whole up to 10 MB, then cut. A cut body keeps its full size and its hash, and a size larger than what is stored says that it is cut | A comparison must not say that two cut bodies are equal |
 | An identifier (`e412`) is per project and never reused | The agent and the owner quote it |
 
 ## SQLite
@@ -110,6 +110,6 @@ Every exchange has one: `owner`, `proxy`, or `agent:<name>`. The transport sets 
 | A call goes on when its row cannot be written | A full disk must not keep an agent from reading. What it sends has its own record |
 | `asked` is one line, made by `Asks` of the request. It has names and no value of an identity | The settings have the values, and this text is only there to be read |
 | A value that is too long is described, never cut | Half a secret would not be recognized by the mask |
-| Opening a project is not followed | It waits for the calls of the current one, and would wait for itself |
+| Opening a project is written once done, in the project then open (`service.Opener`) | It waits for the calls of the current one, and would wait for itself |
 
 A call that ran when the process died is closed at the opening, with an error.

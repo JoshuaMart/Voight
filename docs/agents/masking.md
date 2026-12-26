@@ -5,20 +5,20 @@ What an agent reads in place of a secret. Owner page: [Identités](../briques/id
 Every byte that goes to an agent passes one function, on the service's way out: tool answers, excerpts, diffs, errors, search results.
 
 - Before any identity exists, the known values are those of `Cookie`, `Set-Cookie`, `Authorization`, and `Proxy-Authorization` in the project's exchanges, written `[secret:cookie.session]`: the name stays readable. No identity is needed.
-- An identity adds the values it declares. A token in another header or in a body is masked only then, in what was recorded before too. The name counts for anybody: a header or a parameter of this name hides its value, whoever sent it.
+- An identity adds the values it declares. A token in another header or in a body is masked only then, in what was recorded before too. The name counts for anybody: a header of this name hides its value, whoever sent it, and so does a parameter when the value looks random (`looksRandom`).
 - An identity gives its name to the label, `[secret:bob.cookie.session]`, even of a value known before. The first one that has a value names it.
 - The owner secret of the hooks and the key of Hookd are secrets.
 - Replace known values with their label, in raw, URL-encoded, JSON-escaped, and base64 form. In base64, a value inside a longer text has three possible alignments. Escapes are undone up to four times over: JSON holds JSON, and a URL holds another one.
 - Mask new values too: a `Set-Cookie` that renews a declared cookie, a login response read to create an identity.
 - Search runs on real bytes, so a search for a guessed secret would confirm it. Refuse a match that falls inside a masked value.
-- Masking shifts offsets. Those given to an agent refer to the masked text, and the read operation translates them.
+- Masking shifts offsets. Those given to an agent refer to the masked text, and those that it gives back are taken the same way.
 - Values under 6 bytes are not masked: they would match everywhere.
 - A cookie may hold a common word or a small number: `theme=default`, `uid=100002`. From 6 to 11 bytes, letters only or digits only, it is hidden in the lines of `Cookie` and `Set-Cookie` and nowhere else (`internal/mask/common.go`). Hidden everywhere, it would take away the identifier that a test of access control needs. It is a secret like the others when the name of the cookie is that of a session or a key, when an identity declares a cookie of that name, or when the same value is one elsewhere.
-- Two values of one name have two labels, `[secret:cookie.session]` and `[secret:cookie.session#2]`: an agent has to tell two sessions apart. The numbers hold while the daemon runs, and may change when it starts again. So does the name of an identity on a value that renewed its cookie.
+- Two values of one name have two labels, `[secret:cookie.session]` and `[secret:cookie.session#2]`: an agent has to tell two sessions apart. The numbers hold while the project stays open, and may change when it opens again. So does the name of an identity on a value that renewed its cookie.
 
 ## An agent in clear
 
-The owner may let an agent read the secrets: `voight agents create NAME --clear`, or `unmask` and `mask` later. The word `clear` follows the token in the file of the agent, which is read for each answer, so the change needs no restart. Its [reader](#in-the-code) has no index, like that of the owner: every way out follows, exports included. It stays an agent for the rest: its calls are recorded, and it has no breakpoint.
+The owner may let an agent read the secrets: `voight agents create NAME --clear`, or `unmask` and `mask` later. The word `clear` follows the token in the file of the agent, which is read for each answer, so the change needs no restart. Its [reader](#in-the-code) has no index, like that of the owner: every way out follows, exports included. The two refusals that keep a secret on its site go with the mask: a replay to another host with a secret in it, and an identity for hosts of another site. It could copy the value anyway. A name such as `{{bob.cookie}}` stays bound to its hosts, for the owner too. It stays an agent for the rest: its calls are recorded, and it has no breakpoint.
 
 The commands refuse this when `VOIGHT_AGENT` is set. That stops an accident, not an agent with a shell. `voight mcp` gives other instructions to such an agent, chosen when it starts.
 

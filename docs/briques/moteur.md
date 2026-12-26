@@ -38,8 +38,9 @@ Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne conna
 
 | Réglage | Par défaut |
 | --- | --- |
-| Délai maximum d'une lecture ou d'une attente | Celui de la séquence |
-| Délai maximum de la séquence, ouverture comprise | 30 secondes |
+| Réponse à un envoi simple ou à un rejeu | 10 secondes, puis Voight rend ce qu'il a reçu. `--timeout` le change |
+| Lecture ou attente dans une séquence | Le délai de la séquence |
+| Séquence entière, ouverture comprise | 30 secondes |
 | Octets gardés par connexion | 64 Mo, puis la lecture s'arrête et le dit |
 | En-têtes détaillés | 2 000 par message. Le reste est compté, et ses octets sont gardés |
 | TLS | Tout est accepté, même un certificat invalide. Il est dans le résultat |
@@ -56,7 +57,7 @@ Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne conna
 
 | Règle | Raison |
 | --- | --- |
-| Une course est refusée si la cible n'accepte pas autant de requêtes à la fois | Une partie serait rejetée sans que tu le saches |
+| Une course HTTP/2 est refusée si la cible n'accepte pas autant de requêtes à la fois | Une partie serait rejetée sans que tu le saches |
 | Rien n'est corrigé en silence | Tu sais toujours ce qui est parti |
 | Aucun renvoi automatique | Un doublon fausse un test, et peut agir deux fois sur la cible |
 | Les connexions ne sont pas partagées entre séquences | Un test ne pollue pas le suivant |

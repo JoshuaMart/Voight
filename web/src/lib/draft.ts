@@ -57,11 +57,15 @@ function isValue(text: string) {
 	}
 }
 
+// The names that the daemon knows, as "placeholder" in internal/edit/names.go. Any other
+// text between braces is a test of template injection.
+const name = /\{\{(?:oob(?:\.(?:https?|smtp))?(?:\.\d{1,4}[mhd])?|[\w-]+\.(?:(?:cookie|set-cookie|authorization|proxy-authorization)(?:\.[^{}\r\n]+)?|(?:header|token)\.[^{}\r\n]+))\}\}/;
+
 /** The value of an edit, for what is typed in the place of a field. */
 export function valueFor(part: string, text: string, multipart = false): Pick<Edit, 'value' | 'raw'> {
 	// The daemon encodes the value of a name such as {{bob.token.csrf}} for its place, and
 	// only in a value that it encodes.
-	const named = text.includes('{{');
+	const named = name.test(text);
 	if (part === 'query' || (part === 'form' && !multipart)) return named ? { value: text } : { value: loose(text, '&#'), raw: true };
 	if (part === 'json') {
 		if (!isValue(text)) return { value: text };

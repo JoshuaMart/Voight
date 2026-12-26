@@ -296,7 +296,8 @@ func (s *surface) accounts(fields []edit.Field, asked string) []string {
 		if len(of) == 0 {
 			header := f.Part == sitemap.PartHeader || f.Part == sitemap.PartCookie
 			suspect = suspect || place || header && f.Suspect()
-			long = long || f.Part == sitemap.PartCookie && len(f.Value) >= longValue
+			forgery := edit.Credential{Kind: store.CredentialCookie, Name: f.Name}.Forgery()
+			long = long || f.Part == sitemap.PartCookie && len(f.Value) >= longValue && !forgery
 			continue
 		}
 		var names []string

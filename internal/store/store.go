@@ -138,8 +138,8 @@ func connect(path string, pragmas ...string) (*sql.DB, error) {
 
 var errForeign = errors.New("not a Voight project")
 
-// inspect refuses the file of another program before SQLite opens it for writing,
-// which would already change its journal mode.
+// inspect refuses the file of another program, and that of a newer version, before SQLite
+// opens it for writing, which would already change its journal mode.
 func inspect(path string) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -158,7 +158,7 @@ func inspect(path string) error {
 	}
 	version, application := binary.BigEndian.Uint32(header[60:]), binary.BigEndian.Uint32(header[68:])
 	if application == applicationID {
-		return nil
+		return tooNew(int(version), len(migrations))
 	}
 	if recent, err := os.Stat(path + "-wal"); err != nil || recent.Size() == 0 {
 		const leaf = 0x0d
@@ -190,15 +190,23 @@ func readFormat(db *sql.DB) (version int, err error) {
 	return version, nil
 }
 
+func tooNew(version, known int) error {
+	if version > known {
+		return fmt.Errorf("made by a newer version of Voight (format %d, this one knows %d): update Voight", version, known)
+	}
+	return nil
+}
+
 // migrate checks that the file is a project this version can read, and runs the
 // migrations it lacks, all or none.
 func migrate(db *sql.DB, migrations []string) error {
 	version, err := readFormat(db)
+	if err == nil {
+		err = tooNew(version, len(migrations))
+	}
 	switch {
 	case err != nil:
 		return err
-	case version > len(migrations):
-		return fmt.Errorf("made by a newer version of Voight (format %d, this one knows %d): update Voight", version, len(migrations))
 	case version == len(migrations):
 		return nil
 	}

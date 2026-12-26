@@ -21,6 +21,13 @@ type Asker interface {
 	Asks() (about, what string)
 }
 
+// An Opener is a call that changes the open project. It cannot hold the one that it closes,
+// so it is recorded once done, in the project that is then open.
+type Opener interface {
+	Asker
+	Opens()
+}
+
 type callKey struct{}
 
 // A journaled is a call in the journal of its project.
@@ -44,6 +51,12 @@ func Follow[Answer any](ctx context.Context, s *Service, actor, name string, req
 	if !kept || actor == Owner {
 		return do(ctx)
 	}
+	if _, opens := request.(Opener); opens {
+		answer, err := do(ctx)
+		about, what := asker.Asks()
+		Follow(context.WithoutCancel(ctx), s, actor, name, line{about, what}, func(context.Context) (struct{}, error) { return struct{}{}, err })
+		return answer, err
+	}
 	_, p, release, err := s.use(ctx)
 	if err != nil {
 		return do(ctx)
@@ -64,6 +77,11 @@ func Follow[Answer any](ctx context.Context, s *Service, actor, name string, req
 	p.store.EndCall(id, found, failure)
 	return answer, err
 }
+
+// A line is what an [Opener] asked, to record it like any other.
+type line struct{ about, what string }
+
+func (l line) Asks() (about, what string) { return l.about, l.what }
 
 // Misread records a call of an agent that could not be read.
 func (s *Service) Misread(ctx context.Context, actor, name string, why error) {
@@ -507,10 +525,10 @@ type ActivityRequest struct {
 // kinds are the calls of each kind. The others are sorted by something else than their
 // names.
 var kinds = map[string][]string{
-	"read":      {"search", "sequences", "read", "raw", "compare", "draft", "oob", "activity", "sitemap", "projects/export", "projects/export-har"},
+	"read":      {"search", "sequences", "read", "raw", "compare", "draft", "oob", "activity", "sitemap", "proxy", "proxy/certificate", "projects", "projects/export", "projects/export-har"},
 	"send":      {"send", "replay", "sequence"},
 	"note":      {"note"},
-	"configure": {"configure"},
+	"configure": {"configure", "projects/open", "rebuild"},
 	"failed":    nil,
 	"callback":  nil,
 }
