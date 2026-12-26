@@ -62,6 +62,8 @@ type Route struct {
 	OutOfScope, Hidden bool
 	// Rules returns those in force. It is asked for each message.
 	Rules func() *Ruleset
+	// Break returns what holds a request, or nil when none has to wait. It may be nil.
+	Break func(method, path string) Pause
 	// Open starts the record of a connection.
 	Open func(Connection) Record
 	// Unsent records a request that could not go to its target.
@@ -92,6 +94,8 @@ type Record interface {
 	// what the browser sent when a rule changed it: the head, and the body when that
 	// changed. notes says what the rules did.
 	Request(r *engine.Request, data, original []byte, notes []string)
+	// Exchange is the number of the last request started, 0 when it is not recorded.
+	Exchange() int64
 	// Sending is the next bytes about to leave, of this request or of a tunnel.
 	Sending(data []byte)
 	// Sent ends the request.

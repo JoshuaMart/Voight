@@ -829,6 +829,14 @@ var problems = map[string]string{
 	string(proxy.ReportRule):        "a rule failed",
 }
 
+// Left describes a request that a breakpoint let go.
+func Left(l *service.Left) string {
+	if l.Exchange == "" {
+		return l.ID + " left, and is not recorded\n"
+	}
+	return l.ID + " left as " + l.Exchange + "\n"
+}
+
 // ProxyStatus writes what goes on in the live proxy.
 func ProxyStatus(s *service.ProxyStatus) string {
 	w := newWriter()
@@ -836,6 +844,9 @@ func ProxyStatus(s *service.ProxyStatus) string {
 		w.line("the live proxy does not run: start Voight without --proxy off")
 	} else {
 		w.line("the live proxy listens on %s, %d connections of the browser are open", s.Address, s.Connections)
+	}
+	if s.Held > 0 {
+		w.line("%d of its requests wait at a breakpoint of the owner, in the web interface: their pages wait too", s.Held)
 	}
 	w.recording(&s.Recording)
 	w.kept(s.KeptConnections)

@@ -13,6 +13,7 @@ Pour les agents : [Web interface](../agents/web.md).
 | Écran | Contenu |
 | --- | --- |
 | Historique | Le trafic en direct, filtrable par auteur, hôte, statut ou texte |
+| Requêtes retenues | Ce que le navigateur envoie, arrêté avant la cible |
 | Repeater | Requête et réponse côte à côte, en onglets, modes structuré et brut, conversions, diff |
 | Séquences | Les étapes, puis une frise de ce qui est parti et revenu |
 | Sitemap | Les routes et leur couverture |
@@ -21,9 +22,9 @@ Pour les agents : [Web interface](../agents/web.md).
 
 ## L'historique
 
-Une ligne par échange, avec son auteur. Un rejeu dit de quel échange il vient et ce qu'il a changé, par exemple `path → 1040`. Les échanges d'une même séquence sont repliés en une ligne.
+Une ligne par échange, avec son auteur. Un rejeu dit ce qu'il a changé, par exemple `path → 1040`. Une séquence est repliée en une ligne.
 
-Un clic ouvre l'échange sous la liste : requête et réponse, différences avec l'original, callbacks, messages WebSocket, notes et tags. « Pretty » indente le JSON sans toucher aux valeurs, « Raw » montre les octets reçus.
+Un clic ouvre l'échange sous la liste. « Pretty » indente le JSON sans toucher aux valeurs, « Raw » montre les octets reçus.
 
 | Touche | Effet |
 | --- | --- |
@@ -35,13 +36,19 @@ Un clic ouvre l'échange sous la liste : requête et réponse, différences avec
 
 ## Le repeater {#le-repeater}
 
-« Open in Repeater », ou `r`, ouvre l'échange dans un onglet. Tu modifies la requête à gauche, champ par champ ou en [octets bruts](repeater.md#dans-l-interface), et tu lis le résultat à droite. ⌘Entrée ou Ctrl+Entrée envoie.
+« Open in Repeater », ou `r`, ouvre l'échange dans un onglet. Tu modifies la requête champ par champ ou en [octets bruts](repeater.md#dans-l-interface). ⌘Entrée ou Ctrl+Entrée envoie.
 
 Les onglets restent quand tu recharges la page, pas quand tu la fermes.
 
+## Les requêtes retenues {#les-requetes-retenues}
+
+« Hold requests », dans « Held », arrête les requêtes du navigateur avant leur départ, selon leur méthode, leur hôte ou leur chemin. Tu envoies chacune modifiée ou telle quelle. Passé le délai, ou si tu fermes ou recharges la page, elle part telle quelle.
+
+Pour changer une réponse, ajoute une [règle](proxy.md#modifier-le-trafic).
+
 ## Le suivi d'un agent
 
-La barre de gauche a une entrée par agent. Sa page montre l'appel en cours, puis tous les autres : lectures, envois, notes, réglages, échecs avec leur raison, et les callbacks à leur heure. Un clic ouvre l'échange sous la liste.
+La barre de gauche a une entrée par agent. Sa page montre l'appel en cours, puis tous les autres, avec la raison des échecs et les callbacks à leur heure.
 
 ## Principes
 

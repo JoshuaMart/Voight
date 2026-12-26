@@ -76,8 +76,11 @@ export async function raw(id: string, side: 'request' | 'response', signal?: Abo
 }
 
 /** Calls back at once, then each time the project changes, until the daemon stops. */
-export async function watch(changed: (project: string) => void, signal: AbortSignal) {
-	const answer = await post('events', {}, signal);
+export const watch = (changed: (project: string) => void, signal: AbortSignal) => stream<{ project: string }>('events', {}, (e) => changed(e.project), signal);
+
+/** Makes a call that answers with events, until the daemon ends it. */
+export async function stream<Event>(name: string, request: unknown, each: (event: Event) => void, signal: AbortSignal) {
+	const answer = await post(name, request, signal);
 	const reader = answer.body!.pipeThrough(new TextDecoderStream()).getReader();
 	let pending = '';
 	for (;;) {
@@ -85,6 +88,6 @@ export async function watch(changed: (project: string) => void, signal: AbortSig
 		if (done) return;
 		const events = (pending + value).split('\n\n');
 		pending = events.pop()!;
-		if (events.length > 0) changed(JSON.parse(events.at(-1)!.replace(/^data: /, '')).project);
+		for (const event of events) each(JSON.parse(event.replace(/^data: /, '')));
 	}
 }

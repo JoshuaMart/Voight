@@ -36,7 +36,7 @@ Au premier lancement, Voight crée une autorité de certification, à faire acce
 | Moyen | Pour qui | Effet |
 | --- | --- | --- |
 | Règle | Toi et l'agent | Remplace, ajoute ou retire un élément de chaque requête ou réponse qui correspond |
-| Point d'arrêt | Toi, dans l'UI | Retient un échange le temps de le modifier. Il repart seul après un délai |
+| [Point d'arrêt](ui.md#les-requetes-retenues) | Toi, dans l'UI | Retient une requête le temps de la lire et de la modifier. Elle part seule après un délai |
 
 Une règle vise la première ligne, un en-tête ou le corps. Elle peut se limiter à un hôte, une méthode, un chemin, un statut ou un type. Par exemple, pour ajouter un en-tête :
 
@@ -46,7 +46,7 @@ voight configure --add-rule '{"on":"request","part":"header","action":"add","nam
 
 `voight configure --remove-rule r1` la retire. Une règle sur un corps retient le message jusqu'à ce qu'il soit entier.
 
-L'agent n'a pas de point d'arrêt : une requête retenue bloque la page, et l'agent attend une page qui l'attend. S'il veut modifier une requête, il la rejoue avec le [Repeater](repeater.md).
+L'agent n'a pas de point d'arrêt : une requête retenue bloque la page, et l'agent attend une page qui l'attend. Pour modifier une requête, il la rejoue avec le [Repeater](repeater.md).
 
 ## Réglages
 
@@ -54,7 +54,7 @@ L'agent n'a pas de point d'arrêt : une requête retenue bloque la page, et l'ag
 | --- | --- |
 | Adresse d'écoute | `127.0.0.1:8080`. `voight serve --proxy off` s'en passe |
 | Hôtes jamais déchiffrés | Aucun. Utile pour une application qui vérifie son certificat |
-| Délai d'un point d'arrêt | 60 secondes |
+| Délai d'un point d'arrêt | 1 minute, réglable à 2 ou 5 |
 
 ## Garde-fous
 

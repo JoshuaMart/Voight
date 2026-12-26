@@ -53,6 +53,7 @@
 						<button class={['hover:text-foreground', raw && 'text-foreground']} aria-pressed={raw} onclick={() => (raw = true)}>Raw</button>
 						{#if reading.secrets}<span class="ml-auto truncate" title="Names replaced by their values">{reading.secrets.join(', ')}</span>{/if}
 					</div>
+					{#each e.rules as rule, i (i)}<p class="text-muted-foreground mb-2">{rule}</p>{/each}
 					{#if reading.request}<Side id={e.id} side="request" read={shown.request} {raw} marks={shown.marks} />{:else}<p class="text-muted-foreground">No request was read here.</p>{/if}
 				</div>
 				<div class="overflow-auto border-l px-4 py-3"><Response {shown} {raw} /></div>

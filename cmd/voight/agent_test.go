@@ -549,6 +549,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	for _, kind := range []string{"read", "send", "configure", "failed", "callback"} {
 		add("activity", `{"kind":%q,"agent":"bob","limit":10}`, kind)
 	}
+	add("release", `{"id":"b1","raw":%s}`, quote(session))
 	add("proxy", `{}`)
 	add("proxy/certificate", `{}`)
 	add("projects", `{}`)
@@ -571,8 +572,8 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	}
 	routes := regexp.MustCompile(`"POST /api/([^"]+)"`).FindAllSubmatch(source, -1)
 	for _, r := range routes {
-		if string(r[1]) == "events" {
-			continue // it never ends, and TestEvents reads all of it
+		if route := string(r[1]); route == "events" || route == "hold" {
+			continue // they never end. TestEvents reads all of the first, and an agent is refused the second
 		}
 		if !slices.ContainsFunc(calls, func(c call) bool { return c.route == string(r[1]) }) {
 			t.Errorf("%s is not called", r[1])

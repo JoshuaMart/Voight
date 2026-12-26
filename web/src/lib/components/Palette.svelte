@@ -5,6 +5,7 @@
 	import { activity } from '#lib/activity.svelte.js';
 	import { call } from '#lib/api.js';
 	import { goto } from '$app/navigation';
+	import { held } from '#lib/held.svelte.js';
 	import { history } from '#lib/history.svelte.js';
 	import { repeater } from '#lib/repeater.svelte.js';
 	import type { Exchange, Project, Reading, SearchResult } from '#lib/types.js';
@@ -47,6 +48,7 @@
 		{ name: 'Show what was not sent', set: { status: 'not-sent' } },
 		{ name: 'Show all', set: { actor: '', host: '', status: '', text: '' } }
 	];
+	const hold = $derived(held.on ? { name: 'Stop holding requests', run: () => held.stop() } : { name: 'Hold the requests of the browser', run: () => void held.start() });
 	const agents = $derived(activity.agents.filter((a) => has('show what ' + a.name + ' does')));
 	const others = $derived(projects.filter((p) => !p.open && has('open the project ' + p.name)));
 
@@ -89,6 +91,9 @@
 			<Command.Group heading="History">
 				{#each filters.filter((f) => has(f.name)) as f (f.name)}<Command.Item value={f.name} onSelect={() => run(() => (history.set(f.set), goto('/')))}>{f.name}</Command.Item>{/each}
 			</Command.Group>
+		{/if}
+		{#if has(hold.name)}
+			<Command.Group heading="Held"><Command.Item value={hold.name} onSelect={() => run(() => (hold.run(), goto('/held')))}>{hold.name}</Command.Item></Command.Group>
 		{/if}
 		{#if agents.length > 0}
 			<Command.Group heading="Agents">

@@ -81,6 +81,16 @@ export class Tab {
 		this.dirty = true;
 	}
 
+	/** Waits for the changes asked so far. */
+	async settled() {
+		if (this.#typing) {
+			clearTimeout(this.#typing);
+			this.#typing = undefined;
+			this.load();
+		}
+		await this.#last;
+	}
+
 	/** Reads the request again, and the original the first time. */
 	load() {
 		return this.#queue(async () => {
@@ -289,6 +299,12 @@ class Repeater {
 		tab.target = new URL(url({ ...e, path: '/' })).origin;
 		tab.as = as;
 		return this.#add(tab);
+	}
+
+	/** Takes a request written elsewhere, for the exchange that left in its place. */
+	take(tab: Tab, id = '') {
+		tab.from = tab.shown = id;
+		this.#add(tab);
 	}
 
 	async openID(id: string, as = '') {

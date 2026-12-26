@@ -74,6 +74,7 @@ type project struct {
 	lastRule int            // the number of the last one made
 
 	traffic traffic
+	breaks  breaks
 	secrets secrets
 
 	hookd      *connector

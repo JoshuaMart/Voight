@@ -263,6 +263,8 @@ type stream struct {
 type StreamRecord interface {
 	// Sending is a piece of the body about to leave, or the trailers.
 	Sending(data []byte, trailers []engine.Field)
+	// Exchange is its number, 0 when it is not recorded.
+	Exchange() int64
 	Sent(complete bool)
 	// Response is a head received, interim or not. changed is the listing of what the
 	// browser gets instead.
@@ -289,13 +291,18 @@ func (x *stream) serve() {
 	req := engine.ParseListedRequest(engine.List(head.Fields, nil, nil), head.End)
 	x.asked = asked{x.to.host, req.Method.String(), pathOf(req)}
 	first, body := x.route.Rules().matching(onRequest, x.asked, &req.Message, 0)
-	if len(body) > 0 && !m.end {
+	pause := x.route.pause(x.asked)
+	var problem error
+	if (len(body) > 0 || pause != nil) && !m.end {
 		place()
-		held := x.hold(&m, x.near, body, onRequest, "")
+		var held int
+		held, problem = x.hold(&m, x.near, body, onRequest, "")
 		defer x.proxy.held.give(held)
 		if x.near.Err() != nil {
 			return
 		}
+	} else if pause != nil {
+		place()
 	} else {
 		select {
 		case <-x.before:
@@ -305,9 +312,25 @@ func (x *stream) serve() {
 	}
 	x.heads(&m, first, onRequest)
 	x.proxy.tell(x.to.host, m.notes)
+	told := func(int64, string) {}
+	switch {
+	case pause != nil && problem != nil:
+		m.notes = append(m.notes, noteNotHeld(problem))
+	case pause != nil:
+		var here bool
+		if told, here = x.pause(pause, &m, head.Fields); !here {
+			return
+		}
+	}
 	if !x.open(&m, place) {
+		problem := "the target takes no more requests on this connection"
+		if x.record != nil {
+			problem = "the request could not start: " + x.outcome
+		}
+		told(0, problem)
 		return
 	}
+	told(x.record.Exchange(), "")
 	defer x.forget()
 
 	done := make(chan struct{})
@@ -547,7 +570,7 @@ func (x *stream) respond(m *message, head engine.StreamHead, resp *engine.Respon
 	defer release()
 	var received []byte
 	if len(body) > 0 && !m.end {
-		reserved = x.hold(m, x.far, body, onResponse, x.asked.method)
+		reserved, _ = x.hold(m, x.far, body, onResponse, x.asked.method)
 		received = m.held
 	}
 	came := m.trailers
@@ -618,9 +641,9 @@ type message struct {
 	notes    []string
 }
 
-// hold reads a body whole and applies rules to it. It returns what it takes from
-// the budget.
-func (x *stream) hold(m *message, from *engine.Stream, rules []compiled, on, method string) (reserved int) {
+// hold reads a body whole and applies rules to it, if any. It returns what it takes
+// from the budget, and why the body is not whole.
+func (x *stream) hold(m *message, from *engine.Stream, rules []compiled, on, method string) (reserved int, problem error) {
 	from.SetReadDeadline(time.Now().Add(ruleTimeout))
 	held, problem := hold(from, from.Ended, &x.proxy.held)
 	from.SetReadDeadline(time.Time{})
@@ -635,7 +658,10 @@ func (x *stream) hold(m *message, from *engine.Stream, rules []compiled, on, met
 		for i := range rules {
 			m.notes = append(m.notes, rules[i].noteFailed(problem))
 		}
-		return cap(held)
+		return cap(held), problem
+	}
+	if len(rules) == 0 {
+		return cap(held), nil
 	}
 	before := engine.List(m.fields, m.trailers, held)
 	changed, notes := applyBody(rules, before, method, true)
@@ -643,14 +669,14 @@ func (x *stream) hold(m *message, from *engine.Stream, rules []compiled, on, met
 	if !bytes.Equal(changed, before) {
 		fields, trailers, body, err := engine.ReadListing(changed)
 		if err != nil {
-			return cap(held) // what a listing writes, it reads
+			return cap(held), nil // what a listing writes, it reads
 		}
 		m.fields, m.trailers, m.body = fields, trailers, body
 		if m.original = before; on == onResponse {
 			m.original = changed
 		}
 	}
-	return cap(held)
+	return cap(held), nil
 }
 
 // heads applies the rules on the first line and the headers.

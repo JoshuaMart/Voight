@@ -59,7 +59,12 @@ func New(s *service.Service, port int, actors Actors, site http.Handler) http.Ha
 	routes.Handle("POST /api/projects/export", handle(s, export(s), text.Export))
 	routes.Handle("POST /api/projects/export-har", handle(s, s.ExportHAR, text.HAR))
 	routes.Handle("POST /api/rebuild", handle(s, rebuild(s), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
-	routes.Handle("POST /api/events", events(s))
+	routes.Handle("POST /api/release", handle(s, s.Release, text.Left))
+	// Those that never end.
+	routes.Handle("POST /api/hold", stream(s, s.Hold))
+	routes.Handle("POST /api/events", stream(s, func(ctx context.Context, _ string, _ struct{}, yield func(service.Event) error) error {
+		return s.Watch(ctx, yield)
+	}))
 	routes.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, &service.Error{Kind: service.KindNotFound, Message: "no such call: " + r.Method + " " + r.URL.Path})
 	})
@@ -214,29 +219,32 @@ func raw(s *service.Service) http.Handler {
 	})
 }
 
-// events sends an event each time the project changes, until the caller leaves or
-// the project closes.
-func events(s *service.Service) http.Handler {
+// stream serves an operation that sends events, until the caller leaves or the project
+// closes.
+func stream[Request, Event any](s *service.Service, do func(context.Context, string, Request, func(Event) error) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct{}
+		var request Request
+		actor, name := r.Context().Value(actorKey{}).(string), strings.TrimPrefix(r.URL.Path, "/api/")
 		if err := decode(r, &request); err != nil {
 			writeError(w, r, err)
 			return
 		}
 		started, out := false, http.NewResponseController(w)
-		err := s.Watch(r.Context(), func(e service.Event) error {
-			if !started {
-				w.Header().Set("Content-Type", "text/event-stream")
-				started = true
-			}
-			data, err := json.Marshal(e)
-			if err != nil {
-				return err
-			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-				return err
-			}
-			return out.Flush()
+		_, err := service.Follow(r.Context(), s, actor, name, request, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, do(ctx, actor, request, func(e Event) error {
+				if !started {
+					w.Header().Set("Content-Type", "text/event-stream")
+					started = true
+				}
+				data, err := json.Marshal(e, jsontext.AllowInvalidUTF8(true))
+				if err != nil {
+					return err
+				}
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+					return err
+				}
+				return out.Flush()
+			})
 		})
 		if err != nil && !started {
 			writeError(w, r, err)

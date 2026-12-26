@@ -4,12 +4,14 @@
 	import { page } from '$app/state';
 	import Diamond from '@lucide/svelte/icons/diamond';
 	import List from '@lucide/svelte/icons/list';
+	import Hand from '@lucide/svelte/icons/hand';
 	import Repeat from '@lucide/svelte/icons/repeat-2';
 	import Search from '@lucide/svelte/icons/search';
 	import { onMount, untrack } from 'svelte';
 	import Palette from '#lib/components/Palette.svelte';
 	import { activity } from '#lib/activity.svelte.js';
 	import { actor, span } from '#lib/format.js';
+	import { held } from '#lib/held.svelte.js';
 	import { history } from '#lib/history.svelte.js';
 	import { repeater } from '#lib/repeater.svelte.js';
 	import type { LayoutProps } from './$types';
@@ -22,6 +24,7 @@
 	onMount(() => {
 		const over = new AbortController();
 		history.follow(over.signal);
+		held.follow(over.signal);
 		const tick = setInterval(() => (now = Date.now()), 1000);
 		return () => (over.abort(), clearInterval(tick));
 	});
@@ -52,6 +55,7 @@
 
 	const screens = [
 		{ path: '/', name: 'History', icon: List },
+		{ path: '/held', name: 'Held', icon: Hand },
 		{ path: '/repeater', name: 'Repeater', icon: Repeat }
 	];
 
@@ -65,7 +69,7 @@
 	const entry = 'hover:bg-muted/50 flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left';
 </script>
 
-<svelte:head><title>{history.project ? history.project + ', Voight' : 'Voight'}</title></svelte:head>
+<svelte:head><title>{held.waiting.length > 0 ? held.waiting.length + ' held, ' : ''}{history.project ? history.project + ', Voight' : 'Voight'}</title></svelte:head>
 <svelte:window onkeydown={key} />
 
 {#if history.trouble === 'refused'}
@@ -84,7 +88,7 @@
 			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Traffic</h2>
 			{#each screens as s (s.path)}
 				{const here = $derived(page.url.pathname === s.path)}
-				<a href={s.path} class={[entry, here && 'bg-muted hover:bg-muted']} aria-current={here ? 'page' : undefined}><s.icon class="size-4" />{s.name}{#if s.path === '/repeater' && repeater.tabs.length > 0}<span class="text-muted-foreground ml-auto">{repeater.tabs.length}</span>{/if}</a>
+				<a href={s.path} class={[entry, here && 'bg-muted hover:bg-muted']} aria-current={here ? 'page' : undefined}><s.icon class="size-4" />{s.name}{#if s.path === '/repeater' && repeater.tabs.length > 0}<span class="text-muted-foreground ml-auto">{repeater.tabs.length}</span>{:else if s.path === '/held' && held.first}<span class="text-wait ml-auto tabular-nums">{held.waiting.length > 1 ? held.waiting.length + ' held, ' : ''}{Math.ceil(Math.min(held.first.wait, Math.max(0, held.first.until - now)) / 1000)} s</span>{:else if s.path === '/held' && held.on}<span class="text-muted-foreground ml-auto">on</span>{/if}</a>
 			{/each}
 			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Agents</h2>
 			{#each agents as name (name)}

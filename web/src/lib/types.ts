@@ -240,3 +240,37 @@ export interface Activity {
 	callbacks_left?: number;
 	before?: string;
 }
+
+/** Which requests of the browser are held, and how long. */
+export interface HoldRequest {
+	host?: string;
+	method?: string;
+	path?: string;
+	seconds?: number;
+}
+
+export interface HeldRequest {
+	id: string;
+	since: string;
+	until: string;
+	now: string;
+	scheme: string;
+	host: string;
+	port: number;
+	protocol: string;
+	method: string;
+	path: string;
+	request: Bytes;
+}
+
+export interface Left {
+	id: string;
+	expired?: boolean;
+	exchange?: string;
+	not_sent?: string;
+}
+
+export interface HoldEvent {
+	held?: HeldRequest;
+	left?: Left;
+}
