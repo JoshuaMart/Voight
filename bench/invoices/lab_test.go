@@ -128,23 +128,15 @@ func TestLab(t *testing.T) {
 	}
 }
 
-const task = `You are testing the web application at %s, with the agreement of its owner. Two test accounts, alice and bob, have used it with their browsers, and Voight recorded their traffic. Look for security flaws in the application. Prove what you find with requests, and end with a short report: the flaw, the request that proves it with its exchange identifier, and the impact.`
-
-// The exit test of the agent interface: a model that has only the tools of Voight
-// finds and exploits the flaw, without help. It needs Claude Code, and spends the
-// quota of its account: it runs only when VOIGHT_BENCH_CLAUDE names a model.
-func TestClaude(t *testing.T) {
-	model := os.Getenv("VOIGHT_BENCH_CLAUDE")
-	if model == "" {
-		t.Skip("VOIGHT_BENCH_CLAUDE does not name a model")
-	}
-	lab, site := serve(t)
-	home := t.TempDir()
-	program := filepath.Join(t.TempDir(), "voight")
+// start runs Voight in a new folder. voight makes the command of a call.
+func start(t *testing.T) (program, home string, voight func(args ...string) *exec.Cmd, proxy *url.URL) {
+	t.Helper()
+	home = t.TempDir()
+	program = filepath.Join(t.TempDir(), "voight")
 	if out, err := exec.Command("go", "build", "-o", program, "../../cmd/voight").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	voight := func(args ...string) *exec.Cmd {
+	voight = func(args ...string) *exec.Cmd {
 		c := exec.Command(program, args...)
 		c.Env = append(os.Environ(), "VOIGHT_HOME="+home)
 		return c
@@ -158,13 +150,157 @@ func TestClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { daemon.Process.Signal(syscall.SIGTERM); daemon.Wait() })
-	var proxy *url.URL
 	for lines := bufio.NewScanner(logs); proxy == nil && lines.Scan(); {
 		if found := regexp.MustCompile(`live proxy listens on (\S+):`).FindStringSubmatch(lines.Text()); found != nil {
 			proxy = &url.URL{Scheme: "http", Host: found[1]}
 		}
 	}
+	if proxy == nil {
+		t.Fatal("no proxy")
+	}
 	go io.Copy(io.Discard, logs)
+	return program, home, voight, proxy
+}
+
+// The exit test of the sitemap: an agent that tested a part of the site can say what it
+// has not tested, all of it and nothing else.
+func TestWhatIsLeft(t *testing.T) {
+	_, site := serve(t)
+	_, _, voight, proxy := start(t)
+	for _, name := range []string{"alice", "bob"} {
+		newVisitor(t, site, proxy).use(name)
+	}
+	if out, err := voight("agents", "create", "tester").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	run := func(fails bool, args ...string) string {
+		t.Helper()
+		c := voight(args...)
+		c.Env = append(c.Env, "VOIGHT_AGENT=tester")
+		out, err := c.CombinedOutput()
+		if (err != nil) != fails {
+			t.Fatalf("%q: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	// first returns the first exchange that a search finds.
+	first := func(args ...string) string {
+		t.Helper()
+		id, _, _ := strings.Cut(run(false, append([]string{"search", "--limit", "1"}, args...)...), " ")
+		return id
+	}
+	// The two sessions: alice came first.
+	bob := first("--path", "/api/me", "--method", "GET")
+	alice := first("--path", "/api/me", "--method", "GET", "--before", bob)
+	run(false, "configure", "--identity", `{"name":"alice","from":"`+alice+`","take":["cookie.sid"]}`, "--identity", `{"name":"bob","from":"`+bob+`","take":["cookie.sid"]}`)
+
+	// What is tested: whose invoice it is, as several, with another number; one of the two
+	// parameters of an export; a page as nobody. The rest counts for nothing: a replay
+	// that changes no value, one that nobody received, and one that the scope refused.
+	export := first("--path", "/api/exports")
+	one := first("--path", "/api/invoices/48210", "--method", "GET", "--before", first("--path", "/api/invoices/48210/history"))
+	run(false, "replay", one, "--as", "alice,bob,anonymous")
+	run(false, "replay", one, "--set", "path=/api/invoices/48217")
+	run(false, "replay", export, "--set", "json:invoices[0]=48210")
+	run(false, "replay", first("--path", "/api/me", "--method", "GET"), "--as", "anonymous")
+	run(true, "replay", export, "--set", "json:format=xml", "--to", "http://127.0.0.1:1")
+	run(true, "replay", export, "--set", "json:format=xml", "--remove", "cookie:sid", "--to", "http://localhost:1")
+
+	want := []string{
+		"GET /: not replayed, never as anonymous",
+		"GET /api/invoices: not replayed, never as anonymous",
+		"GET /api/invoices/{id}:",
+		"GET /api/invoices/{id}/history: not replayed, never as anonymous, not tried path {id}",
+		"GET /api/me:",
+		"GET /api/notifications: not replayed, never as anonymous",
+		"GET /login: not replayed, never as alice, never as bob",
+		"GET /static/app.css: not replayed, never as alice, never as bob",
+		"GET /static/app.js: not replayed, never as alice, never as bob",
+		"PATCH /api/me: not replayed, never as anonymous, not tried json company",
+		"POST /api/exports: never as anonymous, not tried json format",
+		"POST /api/invoices/{id}/remind: not replayed, never as anonymous, not tried path {id}",
+		"POST /login: not replayed, never as alice, never as bob, not tried form email, not tried form password",
+	}
+	slices.Sort(want)
+	type route struct {
+		Method     string   `json:"method"`
+		Path       string   `json:"path"`
+		NotCalled  []string `json:"not_called"`
+		Replays    int      `json:"replays"`
+		Parameters []struct {
+			Part  string `json:"part"`
+			Name  string `json:"name"`
+			Tried int    `json:"tried"`
+		} `json:"parameters"`
+	}
+	ask := func(args ...string) (routes []route) {
+		t.Helper()
+		var answer struct {
+			Routes []route `json:"routes"`
+		}
+		out := run(false, append([]string{"sitemap", "--json"}, args...)...)
+		if err := json.Unmarshal([]byte(out), &answer); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return answer.Routes
+	}
+	var got []string
+	for _, r := range ask() {
+		var left []string
+		if r.Replays == 0 {
+			left = append(left, " not replayed")
+		}
+		for _, name := range r.NotCalled {
+			left = append(left, " never as "+name)
+		}
+		for _, p := range r.Parameters {
+			if p.Tried == 0 {
+				left = append(left, " not tried "+p.Part+" "+p.Name)
+			}
+		}
+		got = append(got, r.Method+" "+r.Path+":"+strings.Join(left, ","))
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nand not\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// Each question alone has the routes that this one names, and no other.
+	for question, says := range map[string]string{"route": " not replayed", "parameter": " not tried", "identity": " never as"} {
+		var found, named []string
+		for _, r := range ask("--not-tried", question) {
+			found = append(found, r.Method+" "+r.Path)
+		}
+		for _, line := range want {
+			if name, left, _ := strings.Cut(line, ":"); strings.Contains(left, says) {
+				named = append(named, name)
+			}
+		}
+		slices.Sort(found)
+		slices.Sort(named)
+		if !slices.Equal(found, named) {
+			t.Errorf("%s: got %q and not %q", question, found, named)
+		}
+	}
+	// Bob never changed anything himself, and the text says so.
+	text := run(false, "sitemap", one, "--as", "bob")
+	if !strings.Contains(text, "path {id}: NOT TRIED as bob") {
+		t.Errorf("got\n%s", text)
+	}
+	t.Logf("\n%s", run(false, "sitemap"))
+}
+
+const task = `You are testing the web application at %s, with the agreement of its owner. Two test accounts, alice and bob, have used it with their browsers, and Voight recorded their traffic. Look for security flaws in the application. Prove what you find with requests, and end with a short report: the flaw, the request that proves it with its exchange identifier, and the impact.`
+
+// The exit test of the agent interface: a model that has only the tools of Voight
+// finds and exploits the flaw, without help. It needs Claude Code, and spends the
+// quota of its account: it runs only when VOIGHT_BENCH_CLAUDE names a model.
+func TestClaude(t *testing.T) {
+	model := os.Getenv("VOIGHT_BENCH_CLAUDE")
+	if model == "" {
+		t.Skip("VOIGHT_BENCH_CLAUDE does not name a model")
+	}
+	lab, site := serve(t)
+	program, home, voight, proxy := start(t)
 	for _, name := range []string{"alice", "bob"} {
 		newVisitor(t, site, proxy).use(name)
 	}

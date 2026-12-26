@@ -2,7 +2,9 @@
 
 Le plus difficile d'abord : si le moteur n'est pas fidèle, le reste ne sert à rien.
 
-Les étapes 1, 2, 4, 5 et 6 sont terminées. Le code des étapes 3 et 7 est là, et il leur reste leur critère de fin, à faire par toi : une heure de navigation, et le suivi d'une session d'agent dans l'interface.
+Les étapes 1, 2 et 4 à 8 sont terminées. Le code de l'étape 3 est là, et il lui reste son critère de fin, à faire par toi : une heure de navigation.
+
+Le critère de l'étape 8 est vérifié par un test automatique sur un labo, pas encore par une session avec un vrai agent.
 
 | Étape | Contenu | Terminée quand |
 | --- | --- | --- |
@@ -17,7 +19,7 @@ Les étapes 1, 2, 4, 5 et 6 sont terminées. Le code des étapes 3 et 7 est là,
 
 Chaque étape livre du code définitif, avec ses tests. L'étape 1 n'a pas de commande à elle : une commande sans scope ni historique serait à refaire à l'étape 2.
 
-L'ordre des étapes 7 et 8 peut changer selon ce qui te manque le plus. La version 1 est prête quand les huit étapes sont terminées.
+La version 1 est prête quand les huit étapes sont terminées.
 
 ## Après la version 1 {#apres-la-version-1}
 

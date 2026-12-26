@@ -4,7 +4,7 @@ A small site of our own, with two accounts and one IDOR. It is the exit test of 
 
 `lab.go` is the site, written for this test and listening on localhost only. Its flaw is in one of the ways to read an invoice. The others check the owner, so that trying a single one is not enough. A server that knows whose invoices were read is the judge, not the report of the model.
 
-`TestLab` runs with the check command. `TestClaude` does not: it needs Claude Code, signed in, and spends the quota of its account.
+`TestLab` and `TestWhatIsLeft` run with the check command. The second is the exit test of the sitemap: a part of the site is tested, and Voight has to name the rest. `TestClaude` does not: it needs Claude Code, signed in, and spends the quota of its account.
 
 ```bash
 VOIGHT_BENCH_CLAUDE=sonnet go test ./bench/invoices -run TestClaude -count=1 -v -timeout 30m
