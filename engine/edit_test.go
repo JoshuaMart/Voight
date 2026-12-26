@@ -53,6 +53,8 @@ func TestPatch(t *testing.T) {
 			"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n00\r\nT: 1\r\n\r\n"},
 		{"no header at all", "GET / HTTP/1.1\r\n\r\n", func(r *engine.Request) *engine.Patch { return r.Patch().AddHeader("A", "b") },
 			"GET / HTTP/1.1\r\nA: b\r\n\r\n"},
+		{"a head left open", "GET / HTTP/1.1\r\nHost: a", func(r *engine.Request) *engine.Patch { return r.Patch().AddHeader("A", "b").AddHeader("C", "d") },
+			"GET / HTTP/1.1\r\nHost: a\r\nA: b\r\nC: d\r\n"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

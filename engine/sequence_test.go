@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -409,6 +410,10 @@ func TestDeadConnectionReleasesOthers(t *testing.T) {
 	equal(t, "wait", alive.Steps[1].Outcome, engine.OutcomeComplete)
 	equal(t, "barrier", alive.Steps[2].Outcome, engine.OutcomeComplete)
 	equal(t, "sent", alive.Sent, "ab")
+	// Their order is that of the openings.
+	if got := p.received(2); !slices.Contains(got, "d") || !slices.Contains(got, "ab") {
+		t.Errorf("the peer received %q", got)
+	}
 }
 
 func TestStepDeadlines(t *testing.T) {

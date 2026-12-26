@@ -67,13 +67,19 @@ func (p *Patch) Replace(part Part, with []byte) *Patch {
 	return p
 }
 
-// AddHeader adds a header after the others, with its line ending.
+// AddHeader adds a header after the others, with its line ending. It ends the line
+// before it when a head that was cut left it open.
 func (p *Patch) AddHeader(name, value string) *Patch {
 	if p.message.Framing == FramingStream {
 		p.added = append(p.added, Field{name, value})
 	} else {
 		end := p.message.headersTo
-		p.edits = append(p.edits, edit{start: end, end: end, with: []byte(name + ": " + value + "\r\n")})
+		line := name + ": " + value + "\r\n"
+		added := slices.ContainsFunc(p.edits, func(e edit) bool { return e.start == end && bytes.HasSuffix(e.with, []byte("\n")) })
+		if end > 0 && end <= len(p.message.Raw) && p.message.Raw[end-1] != '\n' && !added {
+			line = "\r\n" + line
+		}
+		p.edits = append(p.edits, edit{start: end, end: end, with: []byte(line)})
 	}
 	p.framing = p.framing || isFramingName([]byte(name))
 	return p
