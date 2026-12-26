@@ -34,6 +34,8 @@ export interface SearchRequest {
 	actor?: string;
 	not_sent?: boolean;
 	callback?: boolean;
+	/** An exchange: those of its route. */
+	route?: string;
 	text?: string;
 	before?: string;
 	limit?: number;
@@ -399,4 +401,48 @@ export interface Step {
 	early?: number;
 	packets?: number;
 	bytes?: number;
+}
+
+export interface Sitemap {
+	route?: Route;
+	routes: Route[];
+	count: number;
+	/** Where to read on, absent at the end. */
+	next?: number;
+	coverage: { routes: number; not_replayed: number; not_called: number; parameters: number; not_tried: number };
+	not_sent?: number;
+}
+
+/** One method on the paths that look alike. */
+export interface Route {
+	/** Any exchange of it names it. */
+	example: string;
+	scheme: string;
+	host: string;
+	port: number;
+	method: string;
+	path: string;
+	corrected?: boolean;
+	exchanges: number;
+	called: { as: string; statuses: Record<string, number> }[];
+	not_called?: string[];
+	replays: number;
+	parameters: Parameter[];
+	parameter_count: number;
+	not_tried: number;
+	// Only for the one asked for.
+	formats?: string[];
+	types?: string[];
+	methods?: { method: string; example: string }[];
+	replayed?: { actor: string; count: number; changed?: { part: string; name?: string; count: number }[]; same?: number }[];
+	written?: { actor: string; count: number }[];
+	exchange?: Exchange;
+}
+
+export interface Parameter {
+	part: string;
+	name?: string;
+	tried: number;
+	as?: Record<string, number>;
+	added?: boolean;
 }

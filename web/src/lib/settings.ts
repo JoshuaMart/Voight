@@ -62,6 +62,7 @@ export function changeWords(c: Change): string {
 	const [kind, name] = c.name.split(/ (.*)/s);
 	if (kind === 'rule') return c.value ? `Rule ${name}: ${ruleWords(c.value as Rule)}` : `Rule ${name} removed`;
 	if (kind === 'identity') return c.value ? `Account ${name}: ${accountWords(c.value as Identity)}` : `Account ${name} removed`;
+	if (kind === 'route') return c.value ? `Route corrected: ${(c.value as { template?: { path: string } }).template?.path ?? name}` : `Correction ${name} of a route removed`;
 	return `${c.name}: ${JSON.stringify(c.value)}`;
 }
 

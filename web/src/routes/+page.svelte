@@ -1,9 +1,11 @@
 <script lang="ts">
 	import SearchIcon from '@lucide/svelte/icons/search';
+	import X from '@lucide/svelte/icons/x';
 	import type { Pane } from 'paneforge';
 	import ActorMark from '#lib/components/ActorMark.svelte';
 	import ExchangeList from '#lib/components/ExchangeList.svelte';
 	import ExchangePanel from '#lib/components/ExchangePanel.svelte';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import * as InputGroup from '#lib/components/ui/input-group/index.js';
 	import * as Resizable from '#lib/components/ui/resizable/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
@@ -78,6 +80,9 @@
 		{/each}
 		{#if history.recording?.failing}<span class="text-fail truncate" title={history.recording.failing}>Recording stopped: {history.recording.failing}</span>{/if}
 		{#if history.unwritten.length > 0}<span class="text-wait truncate">{history.unwritten.join(', ')} not written yet</span>{/if}
+		{#if history.filter.route}
+			<span class="bg-muted flex h-8 items-center gap-1 rounded-lg pl-2.5"><a href="/sitemap/{history.filter.route}" class="hover:underline">Route of {history.filter.route}</a><Button variant="ghost" size="icon-sm" class="text-muted-foreground" onclick={() => history.set({ route: '' })} aria-label="Show all the routes"><X /></Button></span>
+		{/if}
 		<span class="ml-auto"></span>
 		<Select.Root type="single" value={history.filter.host} onValueChange={(host) => history.set({ host })}>
 			<Select.Trigger aria-label="Host">{history.filter.host || 'All hosts'}</Select.Trigger>

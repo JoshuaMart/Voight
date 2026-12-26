@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import Diamond from '@lucide/svelte/icons/diamond';
 	import List from '@lucide/svelte/icons/list';
+	import Network from '@lucide/svelte/icons/network';
 	import Hand from '@lucide/svelte/icons/hand';
 	import Repeat from '@lucide/svelte/icons/repeat-2';
 	import Timeline from '@lucide/svelte/icons/chart-gantt';
@@ -59,7 +60,8 @@
 		{ path: '/', name: 'History', icon: List },
 		{ path: '/held', name: 'Held', icon: Hand },
 		{ path: '/repeater', name: 'Repeater', icon: Repeat },
-		{ path: '/sequences', name: 'Sequences', icon: Timeline }
+		{ path: '/sequences', name: 'Sequences', icon: Timeline },
+		{ path: '/sitemap', name: 'Sitemap', icon: Network }
 	];
 
 	function key(event: KeyboardEvent) {

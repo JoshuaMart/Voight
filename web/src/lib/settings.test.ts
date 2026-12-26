@@ -27,6 +27,8 @@ test('changes say what they did', () => {
 	expect(words('scope', { allowed: ['a.test'], excluded: ['b.a.test'] })).toBe('Scope: a.test, except b.a.test');
 	expect(words('scope', {})).toBe('Scope: every host');
 	expect(words('rate', 0)).toBe('Rate: no limit');
+	expect(words('route 3', { id: 3, host: 'a.test', template: { path: '/users/{id}', values: { 2: 'id' } } })).toBe('Route corrected: /users/{id}');
+	expect(words('route 3', null)).toBe('Correction 3 of a route removed');
 	expect(words('rule r2', null)).toBe('Rule r2 removed');
 	expect(words('identity bob', { name: 'bob', hosts: ['a.test'], cookies: ['session'], from: ['e12'] })).toBe('Account bob: cookie session, from e12');
 });

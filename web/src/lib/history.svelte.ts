@@ -7,6 +7,8 @@ export interface Filter {
 	host: string;
 	status: string;
 	text: string;
+	/** An exchange whose route is shown. */
+	route: string;
 }
 
 /** A line of the list: an exchange, or a sequence of several. */
@@ -16,13 +18,14 @@ export type Row =
 
 const page = 200;
 const most = 1000; // of what the API gives at once
-const none: Filter = { actor: '', host: '', status: '', text: '' };
+export const none: Filter = { actor: '', host: '', status: '', text: '', route: '' };
 
 function request(f: Filter): SearchRequest {
 	const r: SearchRequest = {};
 	if (f.actor) r.actor = f.actor;
 	if (f.host) r.host = f.host;
 	if (f.text) r.text = f.text;
+	if (f.route) r.route = f.route;
 	if (f.status === 'not-sent') r.not_sent = true;
 	else if (f.status === 'callback') r.callback = true;
 	else if (f.status) r.status = [f.status];

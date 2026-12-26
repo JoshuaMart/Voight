@@ -6,8 +6,9 @@
 	import { call } from '#lib/api.js';
 	import { goto } from '$app/navigation';
 	import { held } from '#lib/held.svelte.js';
-	import { history } from '#lib/history.svelte.js';
+	import { history, none } from '#lib/history.svelte.js';
 	import { repeater } from '#lib/repeater.svelte.js';
+	import { sitemap } from '#lib/sitemap.svelte.js';
 	import type { Exchange, Project, Reading, SearchResult } from '#lib/types.js';
 
 	let { open = $bindable(), show }: { open: boolean; show: (id: string) => void } = $props();
@@ -46,7 +47,11 @@
 	const filters = [
 		{ name: 'Show what called back', set: { status: 'callback' } },
 		{ name: 'Show what was not sent', set: { status: 'not-sent' } },
-		{ name: 'Show all', set: { actor: '', host: '', status: '', text: '' } }
+		{ name: 'Show all', set: none }
+	];
+	const routes = [
+		{ name: 'Show the routes never replayed', left: 'route' },
+		{ name: 'Show the parameters never tried', left: 'parameter' }
 	];
 	const sequence = $derived(/^s\d+$/.test(text.trim()) ? text.trim() : '');
 	const hold = $derived(held.on ? { name: 'Stop holding requests', run: () => held.stop() } : { name: 'Hold the requests of the browser', run: () => void held.start() });
@@ -94,6 +99,11 @@
 		{#if filters.some((f) => has(f.name))}
 			<Command.Group heading="History">
 				{#each filters.filter((f) => has(f.name)) as f (f.name)}<Command.Item value={f.name} onSelect={() => run(() => (history.set(f.set), goto('/')))}>{f.name}</Command.Item>{/each}
+			</Command.Group>
+		{/if}
+		{#if routes.some((r) => has(r.name))}
+			<Command.Group heading="Sitemap">
+				{#each routes.filter((r) => has(r.name)) as r (r.name)}<Command.Item value={r.name} onSelect={() => run(() => (sitemap.set({ left: r.left }), goto('/sitemap')))}>{r.name}</Command.Item>{/each}
 			</Command.Group>
 		{/if}
 		{#if has(hold.name)}

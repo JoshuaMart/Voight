@@ -150,7 +150,8 @@
 				{#each accountsOf(history.identities, e.host) as name (name)}<ContextMenu.Item onSelect={() => repeat(e.id, name)}>Replay as {name}</ContextMenu.Item>{/each}
 				<ContextMenu.Item onSelect={() => repeat(e.id, 'anonymous')}>Replay as anonymous</ContextMenu.Item>
 				<ContextMenu.Item onSelect={() => goto('/settings?account=' + e.id)}>Save its account</ContextMenu.Item>
-				{#if e.base || e.callbacks || e.sequence}<ContextMenu.Separator />{/if}
+				{#if !e.not_sent || e.base || e.callbacks || e.sequence}<ContextMenu.Separator />{/if}
+				{#if !e.not_sent}<ContextMenu.Item onSelect={() => goto('/sitemap/' + e.id)}>View its route</ContextMenu.Item>{/if}
 				{#if e.sequence}<ContextMenu.Item onSelect={() => goto('/sequences/' + e.sequence)}>View its sequence {e.sequence}</ContextMenu.Item>{/if}
 				{#if e.base}<ContextMenu.Item onSelect={() => show(e.base!)}>Go to the original {e.base}</ContextMenu.Item>{/if}
 				{#if e.callbacks}<ContextMenu.Item onSelect={() => show(e.id, 'callbacks')}>View callbacks</ContextMenu.Item>{/if}

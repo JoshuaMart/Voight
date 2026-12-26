@@ -16,7 +16,7 @@ Pour les agents : [Web interface](../agents/web.md).
 | Requêtes retenues | Ce que le navigateur envoie, arrêté avant la cible |
 | Repeater | Requête et réponse côte à côte, en onglets, modes structuré et brut, conversions, diff |
 | Séquences | Pour chacune, ses étapes et ses réponses sur une même frise. Celles d'une course se comparent d'un coup d'œil |
-| Sitemap | Les routes et leur couverture |
+| Sitemap | Les [routes](sitemap.md), qui les a appelées, et ce qui reste à essayer |
 | Agents | Ce que fait chaque agent en ce moment, et tout ce qu'il a demandé |
 | Réglages | Scope, débit, comptes, règles et certificat du proxy, état de Hookd, derniers changements |
 

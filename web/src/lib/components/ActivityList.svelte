@@ -10,9 +10,9 @@
 	let list = $state<HTMLElement>();
 	let room = $state(0);
 
-	const looks = ['search', 'read', 'raw', 'compare', 'draft', 'activity'];
+	const looks = ['search', 'read', 'raw', 'compare', 'draft', 'activity', 'sitemap'];
 	// What a call that names nothing is about.
-	const all: Record<string, string> = { search: 'everything', configure: 'the settings in force', oob: 'all the hooks', activity: 'all the agents' };
+	const all: Record<string, string> = { search: 'everything', configure: 'the settings in force', oob: 'all the hooks', activity: 'all the agents', sitemap: 'all the routes' };
 	const shown = 3; // exchanges of a call, one by one
 
 	function scrolled() {
