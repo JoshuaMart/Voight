@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -164,10 +165,14 @@ func TestSitemapCorrections(t *testing.T) {
 		t.Errorf("got %+v", last)
 	}
 
-	copied := t.TempDir() + "/copy.db"
-	if _, err := s.Export(t.Context(), Owner, copied); err != nil {
+	// A copy next to the projects is one of them.
+	if _, err := s.Export(t.Context(), Owner, filepath.Join(s.projectsDir(), "copy.db")); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.Open("copy", MustExist); err != nil {
+		t.Fatal(err)
+	}
+	expect(s, "/pages/{slug} /users/2 /users/{id}")
 	if _, err := s.Open("other", MayCreate); err != nil {
 		t.Fatal(err)
 	}
