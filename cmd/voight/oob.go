@@ -25,7 +25,7 @@ In a request, a name becomes the address of a new hook, one for each place:
 func (c *cli) oob(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	var r service.OOBRequest
 	flags.BoolVar(&r.Wait, "wait", false, "wait for the first callback")
-	timeout := flags.Duration("timeout", 0, "how `long` to wait, 30s by default")
+	timeout := flags.Duration("timeout", 0, "how long to wait, 30s by default")
 	flags.StringVar(&r.After, "after", "", "only the callbacks after this `one`, such as i5")
 	flags.StringVar(&r.Before, "before", "", "only the hooks, or the callbacks, before this `one`, to read on")
 	flags.IntVar(&r.Create, "create", 0, "`number` of hooks to make")

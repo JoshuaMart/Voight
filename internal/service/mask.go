@@ -49,20 +49,15 @@ const (
 // clear.
 type reader struct {
 	*project
+	actor   string
 	secrets *mask.Index
 }
 
 // readFor returns how an actor reads the project, with all that was recorded so
 // far known.
 func (p *project) readFor(ctx context.Context, actor string) (*reader, error) {
-	if p.clear(actor) {
-		return &reader{project: p}, nil
-	}
-	index, err := p.learned(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &reader{project: p, secrets: index}, nil
+	v := &reader{project: p, actor: actor}
+	return v, v.learn(ctx)
 }
 
 // learned returns the secrets of the project, those recorded a moment ago included.
@@ -80,13 +75,19 @@ func (p *project) learned(ctx context.Context) (*mask.Index, error) {
 	return s.index, nil
 }
 
-// learn brings the secrets up to date with what was recorded during the call.
+// learn brings the secrets up to date with what was recorded during the call. The owner
+// may have taken the clear reading back meanwhile: the reader then hides them from here
+// on. One that hides them does so until its end.
 func (v *reader) learn(ctx context.Context) error {
-	if v.secrets == nil {
+	if v.secrets == nil && v.clear(v.actor) {
 		return nil
 	}
-	_, err := v.learned(ctx)
-	return err
+	index, err := v.learned(ctx)
+	if err != nil {
+		return err
+	}
+	v.secrets = index
+	return nil
 }
 
 func (p *project) clear(actor string) bool {
@@ -336,7 +337,7 @@ func (v *reader) raw(m *message) (data []byte, note string) {
 //
 // Each operation has it from [enter].
 func show[Answer any](v *reader, answer *Answer, err *error) {
-	if v == nil || v.secrets == nil {
+	if v == nil {
 		return
 	}
 	// The operation may have recorded new secrets. An answer is masked even for a
@@ -344,6 +345,9 @@ func show[Answer any](v *reader, answer *Answer, err *error) {
 	if failed := v.learn(context.Background()); failed != nil {
 		var none Answer
 		*answer, *err = none, failed
+		return
+	}
+	if v.secrets == nil {
 		return
 	}
 	if *err != nil {

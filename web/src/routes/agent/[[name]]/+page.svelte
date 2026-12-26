@@ -114,7 +114,7 @@
 		</div>
 	{:else}
 		<Resizable.PaneGroup direction="vertical" autoSaveId="voight-agent" storage={sizes} class="min-h-0 flex-1">
-			<Resizable.Pane bind:this={split.pane} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ActivityList {line} {open} {now} /></Resizable.Pane>
+			<Resizable.Pane bind:this={split.pane} onCollapse={split.hidden} onExpand={split.shown} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ActivityList {line} {open} {now} /></Resizable.Pane>
 			{#if selected}
 				<Resizable.Handle class="bg-input" />
 				<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={selected} bind:tab wide={split.wide} show={(id) => (id ? (selected = id) : close())} resize={split.resize} {repeat} /></Resizable.Pane>

@@ -2,7 +2,7 @@
 	import { activity, exchangeOf, type Line } from '#lib/activity.svelte.js';
 	import { date, span, time } from '#lib/format.js';
 	import { countsOf } from '#lib/sequence.js';
-	import type { Exchange, Interaction } from '#lib/types.js';
+	import type { Call, Exchange, Interaction } from '#lib/types.js';
 	import StatusText from './StatusText.svelte';
 
 	let { line: chosen, open, now }: { line: string; open: (line: Line, id?: string) => void; now: number } = $props();
@@ -27,6 +27,8 @@
 		if (chosen) list?.querySelector(`[data-line="${chosen}"]`)?.scrollIntoView({ block: 'nearest' });
 	});
 
+	// A call for the callbacks may also make hooks, so it stays as bright as a send.
+	const looks = (c: Call) => c.kind === 'read' && c.name !== 'oob';
 	const first = (i: Interaction) => (i.content?.content?.text ?? i.content?.binary ?? '').split('\n')[0];
 
 	const columns = 'grid grid-cols-[64px_84px_minmax(0,1fr)_240px] min-[1700px]:grid-cols-[68px_92px_minmax(0,1fr)_320px] gap-x-3 px-4';
@@ -57,7 +59,7 @@
 					{const c = $derived(l.call)}
 					<span class={['truncate', c.error ? 'text-fail' : 'text-muted-foreground']}>{c.name.replace('projects/', '')}</span>
 					<div class="min-w-0">
-						<p class={['break-words whitespace-pre-line', c.kind === 'read' && 'text-muted-foreground']}>{#if c.about}{c.about}&ensp;{/if}{c.asked ?? ''}{#if !c.about && !c.asked && !c.error}<span class="text-muted-foreground">{all[c.name] ?? ''}</span>{/if}</p>
+						<p class={['break-words whitespace-pre-line', looks(c) && 'text-muted-foreground']}>{#if c.about}{c.about}&ensp;{/if}{c.asked ?? ''}{#if !c.about && !c.asked && !c.error}<span class="text-muted-foreground">{all[c.name] ?? ''}</span>{/if}</p>
 						{#if c.error}<p class="text-fail break-words whitespace-pre-line">{c.error}</p>{/if}
 					</div>
 					<div class="min-w-0">

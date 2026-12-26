@@ -95,7 +95,7 @@
 		</InputGroup.Root>
 	</header>
 	<Resizable.PaneGroup direction="vertical" autoSaveId="voight-history" storage={sizes} class="min-h-0 flex-1">
-		<Resizable.Pane bind:this={split.pane} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ExchangeList {show} {repeat} /></Resizable.Pane>
+		<Resizable.Pane bind:this={split.pane} onCollapse={split.hidden} onExpand={split.shown} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ExchangeList {show} {repeat} /></Resizable.Pane>
 		{#if history.selected}
 			<Resizable.Handle class="bg-input" />
 			<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={history.selected} bind:tab wide={split.wide} {show} resize={split.resize} {repeat} /></Resizable.Pane>

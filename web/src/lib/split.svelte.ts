@@ -23,4 +23,12 @@ export class Split {
 	resize = () => {
 		this.wide = !this.wide;
 	};
+
+	/** The list was hidden or shown, by a drag too: the next resize does the opposite. */
+	hidden = () => {
+		this.wide = true;
+	};
+	shown = () => {
+		this.wide = false;
+	};
 }

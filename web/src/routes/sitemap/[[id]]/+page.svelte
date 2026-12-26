@@ -101,7 +101,7 @@
 		</InputGroup.Root>
 	</header>
 	<Resizable.PaneGroup direction="vertical" autoSaveId="voight-sitemap" storage={sizes} class="min-h-0 flex-1">
-		<Resizable.Pane bind:this={split.pane} order={1} defaultSize={55} minSize={15} collapsible collapsedSize={0}><RouteList chosen={at} {show} {repeat} /></Resizable.Pane>
+		<Resizable.Pane bind:this={split.pane} onCollapse={split.hidden} onExpand={split.shown} order={1} defaultSize={55} minSize={15} collapsible collapsedSize={0}><RouteList chosen={at} {show} {repeat} /></Resizable.Pane>
 		{#if id}
 			<Resizable.Handle class="bg-input" />
 			<Resizable.Pane order={2} defaultSize={45} minSize={20}><RoutePanel {id} wide={split.wide} {show} resize={split.resize} {repeat} {exchanges} /></Resizable.Pane>

@@ -1,8 +1,13 @@
 package service
 
 import (
+	"bufio"
+	"encoding/json"
+	"net"
+	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -117,4 +122,47 @@ func TestAgentInClear(t *testing.T) {
 	if _, err := s.Release(t.Context(), agent, ReleaseRequest{}); err == nil {
 		t.Error("a breakpoint is the owner's")
 	}
+}
+
+// The owner takes the clear reading back while a call runs: its answer hides the secrets.
+func TestAgentMaskedDuringCall(t *testing.T) {
+	const session = "0123456789abcdef"
+	var clear atomic.Bool
+	reads := func(actor string) bool { return actor == agent && clear.Load() }
+	s, err := New(Options{Dir: t.TempDir(), InClear: func(actor string) bool { return reads(actor) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Stop() })
+	if _, err := s.Open("test", MayCreate); err != nil {
+		t.Fatal(err)
+	}
+	target := server(t, func(conn net.Conn) {
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		clear.Store(false) // while the target thinks
+		conn.Write([]byte(response("Set-Cookie: session="+session+"\r\n", "you are "+session)))
+	})
+	hidden := func(what string, answer any, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if text, err := json.Marshal(answer); err != nil || strings.Contains(string(text), session) || !strings.Contains(string(text), "[secret:cookie.session]") {
+			t.Errorf("%s: got %s, %v", what, text, err)
+		}
+	}
+	clear.Store(true)
+	sent, err := s.Send(t.Context(), agent, rawRequest(target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	hidden("send", sent, err)
+	clear.Store(true)
+	replay, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1"})
+	hidden("replay", replay, err)
+
+	// In clear when the call starts, and no more when it answers.
+	asked := 0
+	reads = func(actor string) bool { asked++; return asked == 1 }
+	read, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1"})
+	hidden("read", read, err)
 }

@@ -87,7 +87,7 @@
 				{/each}
 			</nav>
 			<Resizable.PaneGroup direction="vertical" autoSaveId="voight-sequence" storage={sizes} class="min-h-0">
-				<Resizable.Pane bind:this={split.pane} order={1} defaultSize={50} minSize={15} collapsible collapsedSize={0}>
+				<Resizable.Pane bind:this={split.pane} onCollapse={split.hidden} onExpand={split.shown} order={1} defaultSize={50} minSize={15} collapsible collapsedSize={0}>
 					{#if sequences.missing}<p class="text-muted-foreground px-4 py-3">{sequences.missing}</p>
 					{:else if sequences.shown}<Timeline sequence={sequences.shown} chosen={selected} {open} />{/if}
 				</Resizable.Pane>

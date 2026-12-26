@@ -79,3 +79,24 @@ test('an exchange of another project does not stay enlarged', async () => {
 	expect([list.shown, split.wide]).toEqual([true, false]);
 	leave();
 });
+
+test('after a drag, the next resize does the opposite of what is seen', async () => {
+	const { list, split, leave } = await page(() => true);
+	list.shown = false; // dragged shut
+	split.hidden();
+	await turn();
+	expect([list.shown, split.wide]).toEqual([false, true]);
+	split.resize();
+	await turn();
+	expect([list.shown, split.wide]).toEqual([true, false]);
+	split.resize();
+	await turn();
+	list.shown = true; // dragged open
+	split.shown();
+	await turn();
+	expect([list.shown, split.wide]).toEqual([true, false]);
+	split.resize();
+	await turn();
+	expect([list.shown, split.wide]).toEqual([false, true]);
+	leave();
+});

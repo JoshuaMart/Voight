@@ -18,7 +18,7 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 
 ## An agent in clear
 
-The owner may let an agent read the secrets: `voight agents create NAME --clear`, or `unmask` and `mask` later. The word `clear` follows the token in the file of the agent, which is read for each answer, so the change needs no restart. Its [reader](#in-the-code) has no index, like that of the owner: every way out follows, exports included. The two refusals that keep a secret on its site go with the mask: a replay to another host with a secret in it, and an identity for hosts of another site. It could copy the value anyway. A name such as `{{bob.cookie}}` stays bound to its hosts, for the owner too. It stays an agent for the rest: its calls are recorded, and it has no breakpoint.
+The owner may let an agent read the secrets: `voight agents create NAME --clear`, or `unmask` and `mask` later. The word `clear` follows the token in the file of the agent, which is read when a call starts and again when it answers: the change needs no restart, and `mask` holds for the calls that run. An export that started in clear stays so. Its [reader](#in-the-code) has no index, like that of the owner: every way out follows, exports included. The two refusals that keep a secret on its site go with the mask: a replay to another host with a secret in it, and an identity for hosts of another site. It could copy the value anyway. A name such as `{{bob.cookie}}` stays bound to its hosts, for the owner too. It stays an agent for the rest: its calls are recorded, and it has no breakpoint.
 
 The commands refuse this when `VOIGHT_AGENT` is set. That stops an accident, not an agent with a shell. `voight mcp` gives other instructions to such an agent, chosen when it starts.
 

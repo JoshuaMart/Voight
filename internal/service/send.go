@@ -472,8 +472,6 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	return answer, nil
 }
 
-// notSent is the error for a sequence that sent nothing, with the exchanges
-// recorded for it.
 // refusal is why the scope refuses a host, or empty.
 func (p *project) refusal(host string) string {
 	if hosts := p.currentSettings().scope(); !hosts.Contains(host) {
@@ -482,6 +480,8 @@ func (p *project) refusal(host string) string {
 	return ""
 }
 
+// notSent is the error for a sequence that sent nothing, with the exchanges
+// recorded for it.
 func (p *project) notSent(sequence int64, reason string) error {
 	e := &Error{Kind: KindNotSent, Message: "not sent: " + reason, Exchanges: []string{}}
 	recorded, err := p.store.Sequence(context.Background(), sequence)
