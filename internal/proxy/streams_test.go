@@ -373,6 +373,19 @@ func TestStreamsCut(t *testing.T) {
 	}
 }
 
+// A target that ends a stream without a head leaves no browser waiting.
+func TestStreamWithoutAHead(t *testing.T) {
+	l := newLab(t)
+	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) { st.End(nil) })
+	st := openStream(t, l.session(), true, asking("GET", "/"))
+	if _, err := st.ReadHead(); !isReset(err, 1) {
+		t.Errorf("got %v", err)
+	}
+	if got := l.stream(1, 1).outcome; got != "failed an end without a head" {
+		t.Errorf("got %q", got)
+	}
+}
+
 // The end of the target is that of the browser, once all that was said has come.
 func TestTargetEndsStreams(t *testing.T) {
 	l := newLab(t)

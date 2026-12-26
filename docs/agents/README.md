@@ -10,6 +10,7 @@ How to build Voight. The owner's pages, in French, say what each brick does and 
 | | [HTTP/2](http2.md) | Malformed frames, the single-packet attack in Go |
 | | [Scope](scope.md) | The optional host filter, what it must not check, dialing, rate |
 | Service | [Proxy](proxy.md) | TLS interception, protocol choice, streaming, rules |
+| | [HTTP/2 through the proxy](http2-proxy.md) | Streams, limits, resets, the end of a connection |
 | | [Store](store.md) | What is recorded, what is derived, the sitemap |
 | | [Conversions](conversions.md) | Structured edits and body conversions, what each loses |
 | | [Identities](identities.md) | Placeholders, masking |

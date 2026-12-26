@@ -21,7 +21,7 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `internal/text` | The answers as text, for the CLI and the agent | `service` |
 | `internal/api`, `internal/mcp`, `cmd/voight` | Transport only: decode, call the service, encode | `service`, `text` |
 | `internal/daemon` | The life of the process: folder, lock, token, authority, start, stop | `service`, `api`, `proxy` |
-| `bench/` | Vulnerable labs that the tests attack, each with its license | `engine`, from its test |
+| `bench/` | Vulnerable labs that the tests attack, each with its license | `engine` and `service`, from its test |
 | `web/` | The interface, embedded with `go:embed` | The API, over HTTP |
 
 `engine` is the only package outside `internal/`, since another module cannot import what is under it. An imports test keeps it free of the rest.

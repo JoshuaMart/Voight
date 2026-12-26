@@ -41,9 +41,9 @@ A connection with `"protocol": "h2"` speaks [HTTP/2](http2.md), and has three mo
 
 | Step | Effect |
 | --- | --- |
-| `request` | Opens a stream with its fields, body and trailers as given. `hold` keeps its end back, and `ignore_window` sends the body whatever the peer allows |
-| `release` | Sends the ends of the streams held, in one packet |
-| `frames` | Writes frames as given, in one write |
+| `request` | Opens a stream, with the fields of a `raw` listing as given, or with `method`, `path`, `headers` and `body`. `hold` keeps its end back, `ignore_window` sends the body whatever the peer allows, and `times` repeats the step |
+| `release` | Sends the ends of the streams held, in one packet. `true`, or `settle_ms` for the wait before it |
+| `frames` | Writes frames as given, in one write: `type`, `flags`, `stream`, `payload`, `headers`, and `length` for one that lies |
 
 ## Execution
 

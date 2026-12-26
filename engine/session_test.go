@@ -383,3 +383,73 @@ func TestSessionReserve(t *testing.T) {
 		t.Error("another one came")
 	}
 }
+
+// Whatever a peer sends, both ends of a session stop when it does, and nothing else
+// happens.
+func FuzzPeer(f *testing.F) {
+	frames := func(all ...engine.Frame) (raw []byte) {
+		for _, frame := range all {
+			raw = frame.Append(raw)
+		}
+		return raw
+	}
+	settings := engine.Frame{Type: engine.FrameSettings}
+	head := engine.Frame{Type: engine.FrameHeaders, Flags: engine.FlagEndHeaders, Stream: 1, Fields: status("200")}
+	f.Add(frames(settings, head, engine.Frame{Type: engine.FrameData, Flags: engine.FlagEndStream, Stream: 1, Payload: []byte("hello")}))
+	f.Add(frames(settings, engine.Frame{Type: engine.FrameHeaders, Stream: 1, Fields: status("100")}, engine.Frame{Type: engine.FrameContinuation, Flags: engine.FlagEndHeaders, Stream: 1}, engine.Frame{Type: engine.FrameRSTStream, Stream: 1, Payload: []byte{0, 0, 0, 8}}))
+	f.Add(frames(settings, engine.Frame{Type: engine.FrameGoAway, Payload: []byte{0, 0, 0, 0, 0, 0, 0, 11, 'x'}}, engine.Frame{Type: engine.FramePing, Payload: make([]byte, 8)}, engine.Frame{Type: engine.FrameWindowUpdate, Payload: []byte{127, 255, 255, 255}}))
+	f.Add([]byte(engine.Preface + "\x00\x00\x06\x04\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00"))
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		for _, client := range []bool{true, false} {
+			ours, theirs := net.Pipe()
+			read := make(chan struct{})
+			go func() {
+				defer close(read)
+				io.Copy(io.Discard, theirs)
+			}()
+			s := engine.NewSession(ours, engine.SessionOptions{Client: client})
+			said := make(chan struct{})
+			go func() {
+				defer close(said)
+				if !client {
+					io.WriteString(theirs, engine.Preface)
+				}
+				theirs.Write(raw)
+				theirs.Close()
+			}()
+			drain := func(st *engine.Stream) {
+				for {
+					if _, err := st.ReadHead(); err != nil {
+						break
+					}
+				}
+				for range 1000 {
+					if _, err := st.Read(make([]byte, 4096)); err != nil {
+						break
+					}
+				}
+				st.Trailers()
+			}
+			if client {
+				if st, err := s.Open(nil, engine.RequestFields("GET", "https", "a", "/", nil, nil), true); err == nil {
+					st.SetReadDeadline(time.Now().Add(20 * time.Second))
+					drain(st)
+				}
+			} else {
+				for {
+					st, err := s.Accept()
+					if err != nil {
+						break
+					}
+					go drain(st)
+				}
+			}
+			<-said
+			s.Close()
+			<-read
+			if s.Err() == nil {
+				t.Fatal("the session goes on without a peer")
+			}
+		}
+	})
+}

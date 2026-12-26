@@ -231,6 +231,19 @@ func TestStreamResponses(t *testing.T) {
 	}
 }
 
+// A response without a head is one, and nobody waits for more.
+func TestStreamWithoutAHead(t *testing.T) {
+	p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+		p.next()
+		p.framer.WriteData(1, true, nil)
+		p.drain()
+	})
+	c := streams(t, p.target, engine.Submit{Fields: fieldsOf("GET", "/")}, engine.Read{Responses: 1, Timeout: 10 * time.Second})
+	if c.Steps[1].Outcome != engine.OutcomeComplete || c.Exchanges[0].Response == nil || c.Exchanges[0].Response.Status != 0 || len(c.Exchanges[0].Response.Notices) != 1 {
+		t.Errorf("got %+v, %+v", c.Steps[1], c.Exchanges[0].Response)
+	}
+}
+
 func TestStreamGoAway(t *testing.T) {
 	p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
 		p.next()

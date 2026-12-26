@@ -33,14 +33,14 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Reads | Each end of a read: complete, timeout, closed, reset, limit, leftover |
 | Ends | A deadline, a cancelled context, and a peer that dies or stops reading leave no goroutine and no connection |
 | Single packet | The endings leave in one `Write` and one TLS record: wrap the connection and count. `TestOnePacket` captures the packet itself, on Linux as root |
-| HTTP/2 | A scripted peer reads and writes frames one by one. The other implementation, that of `golang.org/x/net`, is on the other side in `TestSessionWith*`. `FuzzListing`, `FuzzReadStreams` |
+| HTTP/2 | A scripted peer reads and writes frames one by one. The other implementation, that of `golang.org/x/net`, is on the other side in `TestSessionWith*`. `FuzzListing`, `FuzzReadStreams`, and `FuzzPeer` for whatever a peer sends |
 | Record | The target never holds a byte that the store does not have. Kill the process in the middle of a sequence: what was sent, what came back, and what may have left are all found (`TestKill`) |
 | Full disk | `LimitSize` bounds the file, which SQLite treats like a full disk, on any system. Each change gets a true answer, and results wait instead of being lost |
 | Memory and time | An answer made of tiny headers, ten thousand messages before a long body: assert what is kept, and a bound far above linear work |
 | Daemon | A second start, a clean stop during a sequence, files private to the user, a file of an older and of a newer format |
 | Scope | Without a list, everything goes and is recorded. With one, a refused sequence opens no connection, and a `Host` header out of scope is still sent |
 | Proxy | What the browser sent reaches the target byte for byte. A piece is in the record when it comes out. Closing, reset, silence, and a cancel leave nothing open, and each route is released once |
-| Proxy killed | `TestKillDuringTraffic`: all that a target received and that a browser read is in the file, whenever the process dies |
+| Proxy killed | `TestKillDuringTraffic`, and `TestKillDuringStreams` in HTTP/2: all that a target received and that a browser read is in the file, whenever the process dies |
 | Masking | `TestNothingLeaks`: random secrets, sent back by a site in every encoding and at every limit. Every route and tool is called with an agent's token, and no answer or file has 8 bytes of one. The owner's calls show that there was something to hide. A right guess and a wrong one have the same answer |
 | Edits and conversions | The bytes around an edit are the same, on heads and bodies a parser would tidy up. `FuzzApply` and `FuzzPath` for the parsers |
 | Imports | `engine` imports nothing outside the standard library and `golang.org/x/net`, and not `net/http`. Check direct imports: `golang.org/x/net/http2` imports `net/http` itself, for its transport |

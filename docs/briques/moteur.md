@@ -30,6 +30,8 @@ Une requête simple tient en deux étapes : envoyer, lire. Le même mécanisme c
 | Race condition HTTP/1.1 | Plusieurs connexions, dernier octet retenu, puis envoyé partout en même temps |
 | Race condition HTTP/2 | Une connexion, toutes les fins de requête dans un seul paquet |
 
+En HTTP/2, une étape ouvre une requête et peut retenir sa fin, une autre libère toutes les fins retenues, une troisième envoie des trames mal formées. Voight dit si les fins n'ont pas tenu dans un seul paquet, ou si la cible a répondu avant elles : la course n'a alors rien prouvé.
+
 Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne connaît pas à l'avance ce que le navigateur va envoyer.
 
 ## Ce qui se règle
@@ -54,6 +56,7 @@ Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne conna
 
 | Règle | Raison |
 | --- | --- |
+| Une course est refusée si la cible n'accepte pas autant de requêtes à la fois | Une partie serait rejetée sans que tu le saches |
 | Rien n'est corrigé en silence | Tu sais toujours ce qui est parti |
 | Aucun renvoi automatique | Un doublon fausse un test, et peut agir deux fois sur la cible |
 | Les connexions ne sont pas partagées entre séquences | Un test ne pollue pas le suivant |

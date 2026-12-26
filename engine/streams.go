@@ -137,7 +137,7 @@ func (t *StreamTranscript) Read() Reading {
 			resp.Start, resp.End = p.Start, p.At
 			e.Interim = append(e.Interim, resp)
 		}
-		if a := &s.received; a.answers > 0 || a.body != nil {
+		if a := &s.received; a.answers > 0 || a.body != nil || a.complete {
 			l := newListing(first(a.heads), a.trailers, a.body)
 			e.Response = l.response(method, a.complete)
 			e.Response.Start, e.Response.End = a.start, a.end
@@ -688,9 +688,10 @@ func (in *streamInbox) headers(stream uint32, fields []Field, end, truncated boo
 	})
 }
 
-// wholeAt notes the end of a response. The caller holds the lock.
+// wholeAt notes the end of a response, even of one without a head. The caller holds
+// the lock.
 func (in *streamInbox) wholeAt(stream uint32, end bool) {
-	if end && in.final[stream] && in.lost[stream] == "" {
+	if end && in.lost[stream] == "" {
 		in.whole[stream] = true
 	}
 }

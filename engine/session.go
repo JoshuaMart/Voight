@@ -534,12 +534,16 @@ func (st *Stream) await(ready func() bool) error {
 
 // ReadHead waits for the next head: that of the request for a server, an interim
 // response or the final one for a client. The trailers are not one. The error is a
-// [*StreamError] when the stream was reset, else why the connection ended.
+// [*StreamError] when the stream was reset or ended without it, else why the
+// connection ended.
 func (st *Stream) ReadHead() (StreamHead, error) {
-	err := st.await(func() bool { return len(st.heads) > 0 })
+	err := st.await(func() bool { return len(st.heads) > 0 || st.ended })
 	defer st.mu.Unlock()
 	if err != nil {
 		return StreamHead{}, err
+	}
+	if len(st.heads) == 0 {
+		return StreamHead{}, &StreamError{Reason: "an end without a head", Code: uint32(http2.ErrCodeProtocol), Local: true}
 	}
 	head := st.heads[0]
 	st.heads = st.heads[1:]
