@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/JoshuaMart/voight/internal/hookd"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/scope"
 	"github.com/JoshuaMart/voight/internal/store"
@@ -41,11 +42,15 @@ type Options struct {
 	// the certificates that it shows.
 	Proxy     string
 	Authority *proxy.Authority
+	// Hookd gives the server of the callbacks, empty when none is set. It is asked each
+	// time: the owner may change it meanwhile.
+	Hookd func() (hookd.Config, error)
 }
 
 // A Service runs the operations on the open project, one at a time.
 type Service struct {
 	options Options
+	hookd   *connector
 
 	// changing is held while the project changes, and mu while the pointer does.
 	changing sync.Mutex
@@ -70,11 +75,15 @@ type project struct {
 
 	traffic traffic
 	secrets secrets
+
+	hookd      *connector
+	gatherer   gatherer
+	identities sync.Mutex // held while they change
 }
 
 // New prepares a service. [Service.Open] opens its first project.
 func New(options Options) (*Service, error) {
-	s := &Service{options: options}
+	s := &Service{options: options, hookd: &connector{config: options.Hookd}}
 	// A process killed during the export of an agent leaves a copy in clear.
 	left, err := filepath.Glob(filepath.Join(options.Dir, exportPrefix+"*"))
 	for _, path := range left {
@@ -273,7 +282,7 @@ func (s *Service) Open(name string, creation Creation) (*Project, error) {
 			return nil, &Error{Kind: KindInternal, Message: fmt.Sprintf("the project %s stays open: %s", current.name, err)}
 		}
 	}
-	p, err := openProject(name, path, creation != MustExist)
+	p, err := s.openProject(name, path, creation != MustExist)
 	if err != nil {
 		return nil, err
 	}
@@ -307,16 +316,18 @@ func (s *Service) Open(name string, creation Creation) (*Project, error) {
 	return &d, nil
 }
 
-func openProject(name, path string, create bool) (*project, error) {
+func (s *Service) openProject(name, path string, create bool) (*project, error) {
 	file, err := store.Open(path, create)
 	if err != nil {
 		return nil, wrap(err, "")
 	}
-	p := &project{name: name, store: file}
+	p := &project{name: name, store: file, hookd: s.hookd, gatherer: newGatherer()}
 	p.ctx, p.cancel = context.WithCancelCause(context.Background())
 	if err := p.loadSettings(); err != nil {
 		return nil, errors.Join(wrap(err, ""), file.Close())
 	}
+	p.running.Add(1)
+	go p.gather()
 	return p, nil
 }
 

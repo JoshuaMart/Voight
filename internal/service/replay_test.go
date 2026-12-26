@@ -264,7 +264,7 @@ func TestReplayErrors(t *testing.T) {
 		"sequence":         {ReplayRequest{ID: "s1"}, "a sequence"},
 		"another host":     {ReplayRequest{ID: "e1", Target: other}, "not sent: the request has secrets of 127.0.0.1"},
 		"label":            {ReplayRequest{ID: "e1", Edits: cookie("[secret:cookie.session]")}, "stands for a value that you cannot read"},
-		"no exchange":      {ReplayRequest{ID: "e1", Edits: cookie("{{bob.cookie}}")}, "not sent: {{bob.cookie}}: a secret is taken from an exchange"},
+		"no exchange":      {ReplayRequest{ID: "e1", Edits: cookie("{{bob.cookie}}")}, "not sent: {{bob.cookie}}: no identity is named \"bob\""},
 		"no such one":      {ReplayRequest{ID: "e1", Edits: cookie("{{e7.cookie}}")}, "e7 does not exist"},
 		"no cookie":        {ReplayRequest{ID: "e1", Edits: cookie("{{e1.cookie.nope}}")}, `there are ["session"]`},
 		"no header":        {ReplayRequest{ID: "e1", Edits: cookie("{{e1.authorization}}")}, "e1 has no header authorization"},
@@ -337,7 +337,7 @@ func TestPlaceholders(t *testing.T) {
 		t.Errorf("sent %q, %v", l.last(), err)
 	}
 	sent := raw.Exchanges[0].ID
-	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: sent, Edits: edits(t, `{"op":"set","part":"header","name":"Content-Length","value":"18"},{"op":"set","part":"form","name":"t","value":"{{e1.authorization}}&"}`)}); err != nil || !strings.HasSuffix(l.last(), "Content-Length: 18\r\n\r\nt=Bearer the-long-token%26") {
+	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: sent, Edits: edits(t, `{"op":"set","part":"header","name":"Content-Length","value":"18"},{"op":"set","part":"form","name":"t","value":"{{e1.authorization}}&"}`)}); err != nil || !strings.HasSuffix(l.last(), "Content-Length: 18\r\n\r\nt=Bearer%20the-long-token%26") {
 		t.Errorf("sent %q, %v", l.last(), err)
 	}
 	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"method","value":"PUT"},{"op":"set","part":"body","value":"{{e1.set-cookie.session}}"}`)}); err != nil || !strings.HasSuffix(l.last(), "Content-Length: 17\r\n\r\nnew-session-value") {

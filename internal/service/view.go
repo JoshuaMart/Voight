@@ -76,6 +76,8 @@ type Exchange struct {
 	Tags   []string `json:"tags,omitempty"`
 	// Rules is what those of the proxy did, one sentence each.
 	Rules []string `json:"rules,omitempty"`
+	// Callbacks counts by type what the hooks of the request received so far.
+	Callbacks map[string]int `json:"callbacks,omitempty" mask:"-"`
 }
 
 func newExchange(e store.Exchange) Exchange {
@@ -83,7 +85,7 @@ func newExchange(e store.Exchange) Exchange {
 		ID: exchangeID(e.ID), Actor: e.Actor, At: e.At, Scheme: e.Scheme, Host: e.Host, Port: e.Port,
 		Method: e.Method, Path: e.Path, Status: e.Status, Type: e.Type, Outcome: e.Outcome, Assumed: e.Assumed, NotSent: e.Unsent,
 		RequestSize: e.RequestSize, ResponseSize: e.ResponseSize, Tags: e.Tags,
-		Open: e.Outcome == "" && e.Unsent == "", Rules: e.Rules, Stream: e.Stream, Reset: e.Reset,
+		Open: e.Outcome == "" && e.Unsent == "", Rules: e.Rules, Stream: e.Stream, Reset: e.Reset, Callbacks: e.Callbacks,
 	}
 	if e.Streams() {
 		v.Protocol = e.Protocol
@@ -316,6 +318,10 @@ type Answer struct {
 	// {{e412.cookie}}. RequestBodySize is then the real one, to check a length.
 	Secrets         []string `json:"secrets,omitempty"`
 	RequestBodySize int64    `json:"request_body_size,omitzero"`
+	// Hooks are those whose addresses are in the request, and MoreHooks how many are
+	// left out.
+	Hooks     []Hook `json:"hooks,omitempty"`
+	MoreHooks int    `json:"more_hooks,omitzero"`
 	// Reflections are the places, out of the excerpt, where a value sent comes
 	// back.
 	Reflections []Reflection `json:"reflections,omitempty"`
@@ -349,6 +355,10 @@ type Sequence struct {
 	// NotDetailed is how many of the exchanges, the last ones, come without their
 	// notices and their body.
 	NotDetailed int `json:"not_detailed,omitzero"`
+	// Hooks are those sent in no request that could be read, and MoreHooks how many
+	// are left out.
+	Hooks     []Hook `json:"hooks,omitempty"`
+	MoreHooks int    `json:"more_hooks,omitzero"`
 }
 
 // A Connection is a connection with what became of its steps.
@@ -403,6 +413,8 @@ const (
 	// what is around them.
 	maxReflections = 20
 	maxAround      = 3
+	// maxHooksShown bounds the hooks that come with an exchange.
+	maxHooksShown = 10
 	// maxValues bounds the values looked for in a page.
 	maxValues = 200
 )
@@ -435,6 +447,9 @@ func (p *reader) sequence(ctx context.Context, id int64) (*Sequence, error) {
 			}
 		}
 		v.Connections = append(v.Connections, connection)
+	}
+	if v.Hooks, v.MoreHooks, err = p.hooksOf(ctx, store.HookFilter{Sequence: id, Loose: true}); err != nil {
+		return nil, wrap(err, "")
 	}
 	v.NotDetailed = max(0, len(stored.Exchanges)-maxDetailed)
 	budget := max(answerBudget/max(1, len(stored.Exchanges)), minExcerpt)
@@ -498,10 +513,14 @@ func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from i
 	req, err := p.request(ctx, id, resp)
 	if err == nil {
 		a.RequestNotices = p.notices(req)
-		if a.Secrets, err = p.named(ctx, id); err != nil {
+		var replaced bool
+		if a.Secrets, replaced, err = p.named(ctx, id); err != nil {
 			return err
 		}
-		if len(a.Secrets) > 0 {
+		if a.Hooks, a.MoreHooks, err = p.hooksOf(ctx, store.HookFilter{Exchange: id}); err != nil {
+			return err
+		}
+		if replaced {
 			a.RequestBodySize = req.size - int64(len(req.head()))
 		}
 	} else if !errors.Is(err, store.ErrNotFound) {

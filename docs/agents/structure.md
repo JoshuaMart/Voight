@@ -61,7 +61,7 @@ A caller that must survive its own crash gives an `Observer`: the engine reports
 
 Any page open in the owner's browser can reach `127.0.0.1`. The API therefore needs all three:
 
-1. A bearer token. The owner's is made at first start, in a file only the owner can read; each agent gets its own, in `agents/NAME`. Any valid token makes any call, and an agent's reads through the [mask](identities.md#masking).
+1. A bearer token. The owner's is made at first start, in a file only the owner can read; each agent gets its own, in `agents/NAME`. Any valid token makes any call, and an agent's reads through the [mask](masking.md).
 2. A `Host` header check against the listening address, which stops DNS rebinding.
 3. No permissive CORS header.
 
@@ -81,7 +81,7 @@ The proxy port and the API port are distinct. A request through the proxy to eit
 | Stopping | The service first: it cancels the sequences and the connections of the browser, and records them. Then the servers |
 | Changing project | The new file opens before the old one closes, so that a failure changes nothing. Refused while [results wait](store.md#full-disk). Once it has changed, a problem is a warning in the answer, never an error |
 
-No route creates, lists, or gives a token: `voight agents` works on the files. The daemon reads them at each call, so an agent removed is out at once.
+No route creates, lists, or gives a token, nor the address and the key of Hookd: `voight agents` and `voight hookd` work on the files. The daemon reads them at each call, so a change needs no restart.
 
 ## Web interface
 

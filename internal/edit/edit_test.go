@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -413,7 +414,9 @@ func FuzzApply(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if at := bytes.Index(out, []byte("X-Added: 1\r\n")); at < 0 || !bytes.Equal(append(bytes.Clone(out[:at]), out[at+12:]...), request) && !bytes.Contains(request, []byte("X-Added")) {
+		// A head left open gets the end of its last line too.
+		if at := bytes.Index(out, []byte("X-Added: 1\r\n")); at < 0 || !bytes.Contains(request, []byte("X-Added")) &&
+			!bytes.Equal(slices.Concat(out[:at], out[at+12:]), request) && !bytes.Equal(slices.Concat(bytes.TrimSuffix(out[:at], []byte("\r\n")), out[at+12:]), request) {
 			t.Fatalf("%q gives %q", request, out)
 		}
 		for _, name := range []string{"a", "a.b", "[0]"} {

@@ -18,6 +18,9 @@ const (
 	// KindNotSent is a send that did not leave: a refusal by the scope, or a
 	// target that could not be reached. It is recorded.
 	KindNotSent Kind = "not-sent"
+	// KindOOB is a call that needs Hookd, which is not set, does not answer, or
+	// refuses. Nothing was sent to the target.
+	KindOOB Kind = "oob"
 	// KindStopped is a call cut by the end of Voight or a change of project.
 	KindStopped Kind = "stopped"
 	// KindInternal is a failure of Voight, such as a full disk.

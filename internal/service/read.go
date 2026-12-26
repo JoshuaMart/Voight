@@ -74,12 +74,15 @@ type Reading struct {
 	// Chain is what the exchange replays, the closest first, up to the original.
 	Chain []Exchange `json:"chain,omitempty"`
 	// Secrets are the names replaced by their values in the request.
-	Secrets  []string `json:"secrets,omitempty"`
-	Notes    []Note   `json:"notes,omitempty"`
-	Request  *Message `json:"request,omitzero"`
-	Interim  *Interim `json:"interim,omitzero"`
-	Response *Message `json:"response,omitzero"`
-	Leftover *Excerpt `json:"leftover,omitzero"`
+	Secrets []string `json:"secrets,omitempty"`
+	// Hooks are those whose addresses are in the request.
+	Hooks     []Hook   `json:"hooks,omitempty"`
+	MoreHooks int      `json:"more_hooks,omitzero"`
+	Notes     []Note   `json:"notes,omitempty"`
+	Request   *Message `json:"request,omitzero"`
+	Interim   *Interim `json:"interim,omitzero"`
+	Response  *Message `json:"response,omitzero"`
+	Leftover  *Excerpt `json:"leftover,omitzero"`
 	// Connection is that of an exchange of the browser. That of a sequence is read
 	// with it.
 	Connection *BrowserConnection `json:"connection,omitzero"`
@@ -380,7 +383,10 @@ func (p *reader) read(ctx context.Context, id int64, r ReadRequest) (*Reading, e
 		return v, nil
 	}
 
-	if v.Secrets, err = p.named(ctx, id); err != nil {
+	if v.Hooks, v.MoreHooks, err = p.hooksOf(ctx, store.HookFilter{Exchange: id}); err != nil {
+		return nil, err
+	}
+	if v.Secrets, _, err = p.named(ctx, id); err != nil {
 		return nil, err
 	}
 	for base := exchange.Base; base != 0 && len(v.Chain) < maxChain; {

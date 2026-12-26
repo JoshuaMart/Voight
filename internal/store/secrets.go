@@ -290,6 +290,9 @@ var blanked = []struct{ table, key, column, cut string }{
 	{"note", "id", "text", "0"},
 	{"setting", "id", "value", "0"},
 	{"gap", "id", "reason", "0"},
+	{"interaction", "id", "data", "0"},
+	{"identity", "id", "hosts", "0"},
+	{"credential", "id", "name", "0"},
 }
 
 func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {
@@ -317,13 +320,17 @@ func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {
 			if c.table == "blob" {
 				set = "hash = NULL, " + set // that of bytes that are no longer there
 			}
-			if c.table == "blob" || c.column == "head" {
+			if c.table == "blob" || c.column == "head" || c.table == "interaction" {
 				value = clean
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE "+c.table+" SET "+set+" WHERE "+c.key+" = ?", value, last); err != nil {
 				return err
 			}
 		}
+	}
+	// The values of the identities, the short ones too: a mask leaves those out.
+	if _, err := tx.ExecContext(ctx, "UPDATE credential SET value = CAST(replace(hex(zeroblob(length(value))), '00', '*') AS BLOB)"); err != nil {
+		return err
 	}
 	for _, rest := range []func(context.Context, *sql.Tx) error{b.tags, b.steps, b.responses, b.messages, b.arriving} {
 		if err := rest(ctx, tx); err != nil {

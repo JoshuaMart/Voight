@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/JoshuaMart/voight/internal/api"
+	"github.com/JoshuaMart/voight/internal/hookd"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 )
@@ -70,7 +71,7 @@ func Run(ctx context.Context, o Options) (err error) {
 	}
 	defer listener.Close()
 
-	options := service.Options{Dir: string(o.Home), Own: []netip.AddrPort{address}}
+	options := service.Options{Dir: string(o.Home), Own: []netip.AddrPort{address}, Hookd: o.Home.Hookd}
 	if options.Authority, err = o.Home.authority(); err != nil {
 		return err
 	}
@@ -127,6 +128,14 @@ func Run(ctx context.Context, o Options) (err error) {
 	}
 	if project.RecoveredBrowser > 0 {
 		fmt.Fprintf(o.Log, "connections of the browser that a crash cut: %d\n", project.RecoveredBrowser)
+	}
+	switch hooks, err := o.Home.Hookd(); {
+	case err != nil:
+		fmt.Fprintf(o.Log, "warning: OOB is off: %s\n", err)
+	case hooks == (hookd.Config{}):
+		fmt.Fprintln(o.Log, "OOB is off: \"voight hookd set ADDRESS\" sets the Hookd server that receives the callbacks")
+	default:
+		fmt.Fprintln(o.Log, "OOB is on: a Hookd server is set")
 	}
 	for _, warning := range project.Warnings {
 		fmt.Fprintf(o.Log, "warning: %s\n", warning)

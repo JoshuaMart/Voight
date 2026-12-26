@@ -34,6 +34,8 @@ type secrets struct {
 	open    []int64 // those seen before their end
 	setting int64
 	sent    int64 // the last send seen
+	// The last credential of an identity and the last callback seen.
+	credential, interaction int64
 }
 
 const (
@@ -60,6 +62,7 @@ func (p *project) readFor(ctx context.Context, actor string) (*reader, error) {
 	if s.index == nil {
 		s.index = mask.New()
 	}
+	s.index.Add("hookd.key", p.hookd.key())
 	if err := s.refresh(ctx, p.store); err != nil {
 		return nil, p.failure(ctx, fmt.Errorf("the secrets of the project cannot be read, so nothing is shown: %w", err))
 	}
@@ -67,6 +70,34 @@ func (p *project) readFor(ctx context.Context, actor string) (*reader, error) {
 }
 
 func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
+	hidden, err := from.HookSecrets(ctx)
+	if err != nil {
+		return err
+	}
+	for _, secret := range hidden {
+		s.index.Add("hookd.secret", secret)
+	}
+	credentials, err := from.CredentialsSince(ctx, s.credential)
+	if err != nil {
+		return err
+	}
+	for _, c := range credentials {
+		if s.index.Own(c.Identity, c.Kind, c.Name, string(c.Value)) {
+			// What was read before this name was known may have other values of it.
+			s.last, s.sent, s.interaction, s.open = 0, 0, 0, nil
+		}
+		s.credential = c.ID
+	}
+	s.interaction, err = from.EachInteraction(ctx, s.interaction, func(i *store.Interaction) {
+		content, _ := received(i)
+		if i.Type == "http" {
+			s.index.Head(headOf(content))
+		}
+		s.index.Content(content)
+	})
+	if err != nil {
+		return err
+	}
 	rules, last, err := from.SettingsSince(ctx, settingRule, s.setting)
 	if err != nil {
 		return err
@@ -275,7 +306,8 @@ func (v *reader) raw(m *message) (data []byte, note string) {
 // show ends every answer: it masks what is left in its texts, or in those of the
 // error. The contents were masked before they were cut, so this pass is for the
 // rest, and for what a new field forgets. A field with the tag mask:"-" has words
-// of Voight only.
+// of Voight only. Nothing is learned here: these texts may be cut, in the middle of a
+// label too.
 //
 // It is deferred by each operation, right after [Service.useFor].
 func show[Answer any](v *reader, answer *Answer, err *error) {
@@ -311,7 +343,7 @@ func rewrite(value reflect.Value, v *reader) reflect.Value {
 			return value
 		}
 		out := reflect.New(value.Type()).Elem()
-		out.SetString(string(v.text([]byte(value.String()), false)))
+		out.SetString(string(v.secrets.Mask([]byte(value.String()), false).Bytes))
 		return out
 	case reflect.Pointer:
 		if value.IsNil() {
@@ -332,7 +364,7 @@ func rewrite(value reflect.Value, v *reader) reflect.Value {
 			return value
 		}
 		if value.Type().Elem().Kind() == reflect.Uint8 {
-			return reflect.ValueOf(v.text(bytes.Clone(value.Bytes()), false)).Convert(value.Type())
+			return reflect.ValueOf(v.secrets.Mask(bytes.Clone(value.Bytes()), false).Bytes).Convert(value.Type())
 		}
 		out := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
 		for i := range value.Len() {

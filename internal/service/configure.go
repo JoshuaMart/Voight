@@ -119,6 +119,10 @@ type ConfigureRequest struct {
 	// has the identifiers of rules, such as r1.
 	AddRules    []proxy.Rule `json:"add_rules,omitempty"`
 	RemoveRules []string     `json:"remove_rules,omitempty"`
+	// Identities makes or changes accounts of the target, and RemoveIdentities forgets
+	// some, by their names. What they hid stays hidden.
+	Identities       []IdentityRequest `json:"identities,omitempty"`
+	RemoveIdentities []string          `json:"remove_identities,omitempty"`
 	// History asks for the last changes too, and Before for those older than this
 	// one, to read on.
 	History bool  `json:"history,omitzero"`
@@ -129,6 +133,8 @@ type ConfigureRequest struct {
 type Configuration struct {
 	Project string `json:"project" mask:"-"`
 	Settings
+	// Identities are the accounts of the target, without their values.
+	Identities []Identity `json:"identities,omitempty"`
 	// KeptConnections is how many connections of the browser, opened before a
 	// change, are still treated as they were then.
 	KeptConnections int      `json:"kept_connections,omitzero"`
@@ -161,10 +167,14 @@ func (s *Service) Configure(ctx context.Context, actor string, r ConfigureReques
 	if r.Before < 0 || r.Before > 0 && !r.History {
 		return nil, invalid("\"before\" is the identifier of a change, and goes with the history")
 	}
-	if err := p.configure(actor, r); err != nil {
+	err = p.changeIdentities(ctx, actor, r.Identities, r.RemoveIdentities, func() error { return p.configure(actor, r) })
+	if err != nil {
 		return nil, err
 	}
 	c := &Configuration{Project: p.name, Settings: p.currentSettings(), KeptConnections: p.keptConnections()}
+	if c.Identities, err = p.listIdentities(ctx); err != nil {
+		return nil, wrap(err, "")
+	}
 	if r.History {
 		changes, left, err := p.store.Changes(ctx, r.Before, maxChanges)
 		if err != nil {

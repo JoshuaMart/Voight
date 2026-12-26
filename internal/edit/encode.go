@@ -1,7 +1,6 @@
 package edit
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -24,15 +23,11 @@ func isPlain(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~", c) >= 0
 }
 
-// Placeholder is the name of a secret, such as {{e412.cookie.session}}. Its value
-// takes its place at the last moment, as it is.
-var Placeholder = regexp.MustCompile(`\{\{([A-Za-z0-9_-]+)\.(cookie|set-cookie|authorization|proxy-authorization)(?:\.([^{}\r\n]+))?\}\}`)
-
 // encodeQuery writes a name or a value of a query or a form.
 func encodeQuery(text []byte) []byte {
 	var out []byte
 	at := 0
-	for _, p := range Placeholder.FindAllIndex(text, -1) {
+	for _, p := range placeholder.FindAllIndex(text, -1) {
 		out = append(append(out, percent(text[at:p[0]], isPlain)...), text[p[0]:p[1]]...)
 		at = p[1]
 	}

@@ -11,7 +11,7 @@ An edit is a list of operations on a base exchange, applied in order: set, add, 
 | Patch the bytes, do not rebuild the request | [Wire format](wire.md#bytes-first) |
 | `set` on a name present several times fails and asks for an index | Guessing which `id` to change makes a parameter pollution test meaningless |
 | A JSON edit replaces the value's bytes in place | Decoding then encoding loses key order, duplicate keys, spacing, and integers above 2^53 |
-| A value is encoded for its place, with an option to send it as given | `'` or `%00` must be possible unencoded |
+| A value is encoded for its place, that of a [name](identities.md#placeholders) included, with an option to send it as given | `'` or `%00` must be possible unencoded |
 | An operation that matches nothing is an error | A silent no-op makes the agent believe the target ignored its change |
 | The lengths follow the body, unless an edit names them. Those edits run last | A wrong length would hide a part of the body from the other edits |
 | A chunked body that changes becomes one chunk. A compressed one is only changed as a whole | There is no neutral way to compress again |

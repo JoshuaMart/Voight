@@ -51,6 +51,9 @@ type Index struct {
 	patterns map[uint64]pattern // by hash
 	labels   []label
 	numbers  map[string]int // how many labels each name has
+	// headers and tokens are the names, in lower case, that an identity declares: what
+	// they hold is a secret everywhere, whoever it belongs to.
+	headers, tokens []string
 }
 
 type length struct {
@@ -68,6 +71,7 @@ type pattern struct {
 type label struct {
 	name   string
 	number int
+	owned  bool // it is that of an identity
 }
 
 func (l label) String() string {
@@ -118,6 +122,10 @@ func (x *Index) lines(data []byte, strict bool) {
 	if x == nil {
 		return
 	}
+	x.mu.RLock()
+	watched, tokens := x.headers, x.tokens
+	x.mu.RUnlock()
+	x.parameters(data, tokens)
 	for len(data) > 0 {
 		end := bytes.IndexAny(data, "\r\n")
 		if end < 0 {
@@ -125,15 +133,15 @@ func (x *Index) lines(data []byte, strict bool) {
 		}
 		line := bytes.TrimLeft(data[:end], " \t")
 		data = data[min(end+1, len(data)):]
-		if len(line) < len(Cookie) || !strings.ContainsRune("csapCSAP", rune(line[0])) {
+		if len(line) == 0 || len(watched) == 0 && (len(line) < len(Cookie) || !strings.ContainsRune("csapCSAP", rune(line[0]))) {
 			continue
 		}
 		name, value, found := bytes.Cut(line[:min(len(line), 64<<10)], []byte(":"))
-		if !found || len(name) > 40 {
+		if !found || len(name) > maxName {
 			continue
 		}
 		lower := strings.ToLower(string(bytes.TrimSpace(name)))
-		if !slices.Contains(headers, lower) {
+		if !slices.Contains(headers, lower) && !slices.Contains(watched, lower) {
 			continue
 		}
 		// A folded header goes on with the next lines.
@@ -157,10 +165,13 @@ func (x *Index) lines(data []byte, strict bool) {
 }
 
 func looksReal(name string, value []byte) bool {
-	if name == Cookie || name == SetCookie {
+	switch name {
+	case Cookie, SetCookie:
 		return bytes.IndexByte(value, '=') > 0
+	case Authorization, ProxyAuthorization:
+		return len(bytes.Fields(value)) == 2
 	}
-	return len(bytes.Fields(value)) == 2
+	return len(bytes.Fields(value)) == 1
 }
 
 // Header learns the secrets of a header, if its name says that it has some.
@@ -168,39 +179,57 @@ func (x *Index) Header(name, value string) {
 	if x == nil {
 		return
 	}
+	x.mu.RLock()
+	watched := slices.Contains(x.headers, strings.ToLower(name))
+	x.mu.RUnlock()
+	header(name, value, watched, x.Add)
+}
+
+// header gives to add the secrets of a header with their labels. One that no standard
+// makes secret has some when it is watched.
+func header(name, value string, watched bool, add func(name, value string, others ...string)) {
 	value = strings.TrimSpace(value)
 	switch name = strings.ToLower(name); name {
 	case Cookie:
 		for pair := range strings.SplitSeq(value, ";") {
-			x.cookie(pair)
+			cookie(pair, add)
 		}
 	case SetCookie:
 		pair, _, _ := strings.Cut(value, ";")
-		x.cookie(pair)
+		cookie(pair, add)
 	case Authorization, ProxyAuthorization:
 		scheme, credentials, found := strings.Cut(value, " ")
 		if credentials = strings.TrimSpace(credentials); !found || credentials == "" {
-			x.Add(name, value)
+			add(name, value)
 			return
 		}
 		pair, err := base64.StdEncoding.DecodeString(credentials)
 		if !strings.EqualFold(scheme, "Basic") || err != nil {
-			x.Add(name, credentials)
+			add(name, credentials)
 			return
 		}
-		x.Add(name, credentials, string(pair))
+		add(name, credentials, string(pair))
 		_, password, _ := strings.Cut(string(pair), ":")
-		x.Add(name+".password", password)
+		add(name+".password", password)
+	default:
+		if !watched {
+			return
+		}
+		// "Token abc" has a scheme too, which is no secret.
+		if fields := strings.Fields(value); len(fields) == 2 {
+			value = fields[1]
+		}
+		add("header."+readable(name), value)
 	}
 }
 
-func (x *Index) cookie(pair string) {
+func cookie(pair string, add func(name, value string, others ...string)) {
 	name, value, found := strings.Cut(strings.TrimSpace(pair), "=")
 	if !found {
-		x.Add(Cookie, name)
+		add(Cookie, name)
 		return
 	}
-	x.Add(Cookie+"."+readable(strings.TrimSpace(name)), strings.TrimSpace(value))
+	add(Cookie+"."+readable(strings.TrimSpace(name)), strings.TrimSpace(value))
 }
 
 // readable writes the name of a cookie, which the target chose, in a label.
@@ -219,16 +248,28 @@ func readable(name string) string {
 // that a page gives them. The
 // second value of a name gets the number 2, and so on: two sessions can be told
 // apart without being read.
-func (x *Index) Add(name, value string, others ...string) {
+func (x *Index) Add(name, value string, others ...string) { x.add(name, value, others, false) }
+
+func (x *Index) add(name, value string, others []string, owned bool) {
 	named := strings.HasPrefix(value, "{{") && strings.HasSuffix(value, "}}") // the name of a secret, to replace
-	if x == nil || len(value) < MinLength || strings.Contains(value, labelStart) || named {
+	if x == nil || len(value) < MinLength || strings.Contains(value, labelStart[:MinLength]) || named {
 		return
 	}
 	first := x.hash([]byte(value))
 	x.mu.RLock()
-	_, known := x.patterns[first]
+	p, known := x.patterns[first]
+	settled := known && (!owned || x.labels[p.label].owned)
 	x.mu.RUnlock()
+	if settled {
+		return
+	}
 	if known {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if l := &x.labels[p.label]; !l.owned {
+			x.numbers[name]++
+			*l = label{name: name, number: x.numbers[name], owned: true}
+		}
 		return
 	}
 	forms := []string{value}
@@ -264,7 +305,7 @@ func (x *Index) Add(name, value string, others ...string) {
 		return
 	}
 	x.numbers[name]++
-	x.labels = append(x.labels, label{name: name, number: x.numbers[name]})
+	x.labels = append(x.labels, label{name: name, number: x.numbers[name], owned: owned})
 	id := int32(len(x.labels) - 1)
 	for _, form := range forms {
 		x.put([]byte(form), pattern{label: id})

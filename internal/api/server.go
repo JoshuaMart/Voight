@@ -45,6 +45,7 @@ func New(s *service.Service, port int, actors Actors) http.Handler {
 	routes.Handle("POST /api/search", handle(s.Search, text.Search))
 	routes.Handle("POST /api/read", handle(s.Read, text.Reading))
 	routes.Handle("POST /api/raw", raw(s))
+	routes.Handle("POST /api/oob", handle(s.OOB, text.OOB))
 	routes.Handle("POST /api/note", handle(s.Note, func(e *service.Exchange) string { return text.Exchange(e) + "\n" }))
 	routes.Handle("POST /api/configure", handle(s.Configure, text.Configuration))
 	routes.Handle("POST /api/proxy", handle(s.ProxyStatus, text.ProxyStatus))
@@ -137,6 +138,7 @@ var statuses = map[service.Kind]int{
 	service.KindInvalid:  http.StatusBadRequest,
 	service.KindNotFound: http.StatusNotFound,
 	service.KindNotSent:  http.StatusConflict,
+	service.KindOOB:      http.StatusBadGateway,
 	service.KindStopped:  http.StatusServiceUnavailable,
 	service.KindInternal: http.StatusInternalServerError,
 }

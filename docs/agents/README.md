@@ -13,7 +13,8 @@ How to build Voight. The owner's pages, in French, say what each brick does and 
 | | [HTTP/2 through the proxy](http2-proxy.md) | Streams, limits, resets, the end of a connection |
 | | [Store](store.md) | What is recorded, what is derived, the sitemap |
 | | [Conversions](conversions.md) | Structured edits and body conversions, what each loses |
-| | [Identities](identities.md) | Placeholders, masking |
+| | [Identities](identities.md) | Replaying as an account, placeholders |
+| | [Masking](masking.md) | What an agent reads in place of a secret, everywhere |
 | | [Out-of-band](oob.md) | Hookd, linking a callback to a request |
 | | [Agent interface](agent-interface.md) | Tools, answer format, untrusted content |
 | Quality | [Testing](testing.md) | What must be proven, and how |

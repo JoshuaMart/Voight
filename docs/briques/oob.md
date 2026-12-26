@@ -23,7 +23,24 @@ sequenceDiagram
 
 Chaque requête reçoit son propre hook. Un callback désigne donc une seule requête, même s'il arrive des heures plus tard.
 
-L'agent écrit `{{oob}}` à l'endroit voulu. Voight crée le hook, met l'adresse et garde le lien.
+L'agent écrit un nom à l'endroit voulu. Voight crée le hook, met l'adresse et garde le lien, jusqu'au paramètre.
+
+| Nom | Devient |
+| --- | --- |
+| `{{oob}}` | Le nom d'hôte du hook |
+| `{{oob.http}}`, `{{oob.https}}` | Son URL |
+| `{{oob.smtp}}` | Son adresse e-mail |
+| `{{oob.http.7d}}` | L'URL d'un hook qui vit 7 jours |
+
+Rejouer la requête crée un nouveau hook.
+
+## Donner ton serveur
+
+```bash
+voight hookd set https://hookd.example.com
+```
+
+La commande demande la clé, l'écrit dans un fichier privé du dossier de Voight et essaie le serveur. Le démon s'en sert tout de suite, sans redémarrer. `voight hookd` dit si le serveur répond, et `voight hookd remove` l'oublie. Il faut Hookd 1.5 ou plus récent.
 
 ## Réglages
 
@@ -32,6 +49,7 @@ L'agent écrit `{{oob}}` à l'endroit voulu. Voight crée le hook, met l'adresse
 | Adresse et clé de Hookd | Aucune. Sans elles, l'OOB est désactivé et l'agent sait pourquoi |
 | Attente d'un callback | 30 secondes par appel |
 | Durée de vie d'un hook | Celle de Hookd, 24 heures. Plus longue sur demande |
+| Lecture en arrière-plan | Toutes les 5 secondes pour un hook récent, puis toutes les 30, même après un redémarrage |
 
 ## Lire un callback
 
@@ -44,4 +62,6 @@ L'agent écrit `{{oob}}` à l'endroit voulu. Voight crée le hook, met l'adresse
 ## Garde-fous
 
 - Un callback est enregistré dans le projet avant d'être effacé de Hookd : une coupure ne perd rien.
-- La clé de Hookd n'est jamais montrée à l'agent.
+- « Rien reçu », « Hookd ne répond pas » et « des callbacks ont été perdus » sont trois réponses différentes.
+- L'adresse et la clé de Hookd ne sont ni dans un projet, ni dans un journal, ni dans une réponse.
+- La copie d'un projet garde les callbacks reçus, mais ne lit plus ses hooks : ils restent au projet d'origine.

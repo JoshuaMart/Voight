@@ -163,6 +163,9 @@ func Exchange(e *service.Exchange) string {
 	if len(e.Rules) > 0 {
 		parts = append(parts, "rules applied")
 	}
+	if len(e.Callbacks) > 0 {
+		parts = append(parts, "CALLBACKS: "+service.CountCallbacks(e.Callbacks))
+	}
 	if len(e.Tags) > 0 {
 		parts = append(parts, "["+strings.Join(e.Tags, ", ")+"]")
 	}
@@ -212,6 +215,7 @@ func (w *writer) answer(a *service.Answer) {
 	if len(a.Secrets) > 0 {
 		w.line("sent with the value of %s: the request has %d bytes, its body %d", strings.Join(a.Secrets, ", "), a.RequestSize, a.RequestBodySize)
 	}
+	w.hooks(a.Hooks, a.MoreHooks, a.ID)
 	w.notices("request", a.RequestNotices)
 	w.notices("response", a.ResponseNotices)
 	if a.Location != "" {
@@ -263,6 +267,7 @@ func Send(s *service.Sequence) string {
 		w.streamFindings(&c)
 		w.connectionEnd(&c)
 	}
+	w.hooks(s.Hooks, s.MoreHooks, s.ID)
 	return w.String()
 }
 
@@ -278,6 +283,11 @@ func (w *writer) streamFindings(c *service.Connection) {
 // Replay writes the answer to a replay: what differs from the original first.
 func Replay(r *service.Replay) string {
 	w := newWriter()
+	if len(r.Accounts) > 0 {
+		w.accounts(r.Accounts)
+		return w.String()
+	}
+	w.applied(r.As)
 	w.comparison(r.Comparison, false)
 	for i, l := range r.Lost {
 		if i == maxLost {
@@ -442,6 +452,7 @@ func Sequence(s *service.Sequence) string {
 		w.connectionEnd(&c)
 	}
 	w.answers(s)
+	w.hooks(s.Hooks, s.MoreHooks, s.ID)
 	return w.String()
 }
 
@@ -584,6 +595,7 @@ func Reading(r *service.Reading) string {
 	if len(r.Secrets) > 0 {
 		w.line("sent with the value of %s", strings.Join(r.Secrets, ", "))
 	}
+	w.hooks(r.Hooks, r.MoreHooks, id)
 	if r.Times != nil {
 		for _, rule := range r.Exchange.Rules {
 			w.line("rule %s", inline(rule))
@@ -725,6 +737,9 @@ func Configuration(c *service.Configuration) string {
 	}
 	w.line("never decrypted by the proxy: %s", list(c.NeverDecrypt, "none"))
 	w.rules(c.Rules)
+	for i := range c.Identities {
+		w.identity(&c.Identities[i])
+	}
 	w.kept(c.KeptConnections)
 	for _, change := range c.Changes {
 		w.line("%s  %s = %s  by %s", change.At.Format(time.RFC3339), change.Name, change.Value, change.Actor)

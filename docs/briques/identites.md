@@ -6,7 +6,15 @@ Pour les agents : [Identities](../agents/identities.md).
 
 ## Comment ça marche
 
-Une identité a un nom et des éléments d'authentification : cookies, en-tête, jeton. Toi ou l'agent la créez à la main, ou à partir d'un échange où le compte était connecté.
+Une identité a un nom et des éléments d'authentification : cookies, en-têtes, jetons. Un jeton est un paramètre de l'URL, d'un formulaire ou d'un JSON. Toi ou l'agent la créez à la main, ou à partir d'un échange où le compte était connecté :
+
+```bash
+voight configure --identity '{"name":"bob","from":"e12","take":["set-cookie.session"]}'
+```
+
+```bash
+voight replay e412 --as bob,anonymous
+```
 
 | Action | Effet |
 | --- | --- |
@@ -16,11 +24,13 @@ Une identité a un nom et des éléments d'authentification : cookies, en-tête,
 
 La dernière action est le test d'IDOR le plus courant, en un seul appel.
 
+La réponse dit ce qui a été retiré, ajouté et gardé. Elle prévient quand un cookie gardé ressemble à une session, quand un jeton CSRF peut expliquer un refus, et quand la session semble expirée.
+
 ## Ce que voit l'agent
 
-Un nom, jamais une valeur. Dans tout ce qu'il lit, le secret est remplacé par une étiquette comme `[secret:bob.cookie]`. Dans une requête brute, il écrit `{{bob.cookie}}` et Voight met la vraie valeur au moment de l'envoi.
+Un nom, jamais une valeur. Dans tout ce qu'il lit, le secret est remplacé par une étiquette comme `[secret:bob.cookie.session]`. Dans une requête, il écrit `{{bob.cookie}}` et Voight met la vraie valeur au moment de l'envoi.
 
-Avant même que tu crées une identité, les cookies et l'en-tête `Authorization` sont masqués pour l'agent : il voit le nom du cookie, pas sa valeur. Un jeton placé ailleurs, dans un autre en-tête ou dans un corps, n'est masqué qu'une fois déclaré dans une identité.
+Avant même que tu crées une identité, les cookies et l'en-tête `Authorization` sont masqués pour l'agent : il voit le nom du cookie, pas sa valeur. Un jeton placé ailleurs, dans un autre en-tête ou dans un corps, n'est masqué qu'une fois déclaré dans une identité, y compris dans ce qui était déjà enregistré.
 
 Deux sessions différentes ont deux étiquettes, pour que l'agent les distingue. Toi, tu vois toujours tout en clair.
 
@@ -34,5 +44,7 @@ Au départ, une session expirée est signalée et tu la renouvelles. Rejouer aut
 
 | Règle | Raison |
 | --- | --- |
-| Une identité est liée à des hôtes | Son cookie ne doit pas partir vers un autre site |
+| Une identité est liée à des hôtes | Son cookie ne doit pas partir vers un autre site. L'agent ne peut pas y mettre un autre site que celui de l'échange, toi oui |
+| Une identité retirée laisse ses valeurs masquées | L'historique les contient encore |
+| Une copie du projet faite par toi contient ses valeurs, comme les cookies | Un rejeu en a besoin. Celle d'un agent a des étoiles à la place |
 | Un secret renvoyé par la cible est masqué aussi | Une page de profil affiche parfois un jeton |

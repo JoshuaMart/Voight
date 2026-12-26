@@ -29,7 +29,7 @@ Certaines conversions perdent de l'information : un formulaire n'a ni nombres, n
 
 ## Utiliser un secret sans le voir
 
-L'agent écrit `{{e412.cookie}}` ou `{{e412.authorization}}`, et Voight met la valeur de cet échange au moment de l'envoi. Elle ne part que vers le même hôte. L'historique garde les octets envoyés et le modèle écrit par l'agent.
+L'agent écrit `{{e412.cookie}}` ou `{{e412.authorization}}` pour la valeur d'un échange, `{{bob.cookie}}` pour celle d'une [identité](identites.md), et Voight la met au moment de l'envoi. Elle ne part que vers le même hôte. L'historique garde les octets envoyés et le modèle écrit par l'agent.
 
 ## Comparer
 

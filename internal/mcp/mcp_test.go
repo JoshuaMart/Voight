@@ -28,7 +28,7 @@ type schema struct {
 var requests = map[string]any{
 	"search": service.SearchRequest{}, "read": service.ReadRequest{}, "replay": service.ReplayRequest{},
 	"send": service.SendRequest{}, "sequence": service.SequenceRequest{}, "compare": service.CompareRequest{},
-	"configure": service.ConfigureRequest{}, "note": service.NoteRequest{},
+	"configure": service.ConfigureRequest{}, "note": service.NoteRequest{}, "oob": service.OOBRequest{},
 }
 
 // The schemas say what the calls take, no more and no less.
@@ -88,7 +88,7 @@ func TestDescriptionsAreShort(t *testing.T) {
 		size += len(tool.name) + len(tool.description) + len(strings.ReplaceAll(tool.schema, "\n", ""))
 	}
 	t.Logf("%d bytes, about %d tokens", size, size*2/7)
-	if size > 10_000 {
+	if size > 12_000 {
 		t.Errorf("the tools take %d bytes", size)
 	}
 }

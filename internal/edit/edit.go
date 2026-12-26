@@ -45,6 +45,10 @@ type Edit struct {
 	Nested bool `json:"nested,omitzero"`
 	// Dots writes nested values as a.b=1 in a form, and not as a[b]=1.
 	Dots bool `json:"dots,omitzero"`
+
+	// Mark, from [NewMark], makes the values of the names be encoded like the rest of
+	// the value. Without it, they go in as they are.
+	Mark string `json:"-"`
 }
 
 // A Loss is what a conversion could not keep.
@@ -377,7 +381,7 @@ func (e *Edit) pair() (name, value []byte, err error) {
 	}
 	name = []byte(e.Name)
 	if !e.Raw {
-		name, value = encodeQuery(name), encodeQuery(value)
+		name, value = encodeQuery(remark(name, e.Mark, "u", false)), encodeQuery(remark(value, e.Mark, "u", false))
 	}
 	return name, value, nil
 }
@@ -547,11 +551,7 @@ func (d *draft) cookie(r *request, e Edit) error {
 			d.addHeader(r, "Cookie", pair, false)
 			return nil
 		}
-		last := headers[len(headers)-1].Value
-		if len(bytes.TrimRight(last.Bytes, "; ")) > 0 {
-			pair = "; " + pair
-		}
-		r.patch.Replace(engine.Part{Offset: last.End()}, []byte(pair))
+		r.appendCookies(headers[len(headers)-1], pair)
 		return nil
 	}
 	type cookie struct {
@@ -627,6 +627,17 @@ func (d *draft) cookie(r *request, e Edit) error {
 		}
 	}
 	return nil
+}
+
+// appendCookies puts some at the end of a header.
+func (r *request) appendCookies(h engine.Header, pairs string) {
+	switch {
+	case len(h.Separator.Bytes) == 0: // a line without a colon
+		pairs = ": " + pairs
+	case len(bytes.TrimRight(h.Value.Bytes, "; ")) > 0:
+		pairs = "; " + pairs
+	}
+	r.patch.Replace(engine.Part{Offset: h.Value.End()}, []byte(pairs))
 }
 
 // content returns the body to edit, without its chunks.
@@ -716,7 +727,7 @@ func (e *Edit) json(content []byte) ([]byte, error) {
 			return nil, err
 		}
 	default:
-		value = bytes.TrimSpace(e.Value)
+		value = remark(bytes.TrimSpace(e.Value), e.Mark, "j", false)
 	}
 	if e.Op == opAdd {
 		return addJSON(content, steps, value)

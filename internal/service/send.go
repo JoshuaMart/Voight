@@ -46,7 +46,8 @@ type SendRequest struct {
 	Responses int `json:"responses,omitzero"`
 	// TimeoutMS bounds the read, 10 seconds by default.
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
-	// Literal sends the names of secrets, such as {{e412.cookie}}, as they are.
+	// Literal sends the names that a value replaces, such as {{e412.cookie}},
+	// {{bob.cookie}} or {{oob.http}}, as they are.
 	Literal bool `json:"literal,omitzero"`
 }
 
@@ -311,12 +312,16 @@ func (r *StepRequest) build(target Target) ([]engine.Step, error) {
 // A plan is what a sequence is for.
 type plan struct {
 	base    int64 // the exchange it replays, or 0
-	literal bool  // the names of secrets go as they are
+	literal bool  // the names that a value replaces go as they are
 	given   given // which ones do not
 	fit     bool  // the length of its one request follows the values of secrets
 	// written has the connection and the step of the requests of a sequence whose
 	// length does too: Voight wrote it.
 	written map[[2]int]bool
+	// renew are the hooks whose addresses are in the bytes replayed: each gets a new
+	// one. mark is in the names that Voight wrote there itself, for an identity.
+	renew []store.Hook
+	mark  string
 }
 
 // run checks the scope, records the sequence, plays it, and records what
@@ -337,27 +342,34 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	if err := sequence.Check(); err != nil {
 		return nil, invalid("%s", strings.TrimPrefix(err.Error(), "engine: "))
 	}
-	var templates map[[2]int][]byte
-	if !how.literal {
-		if send, ok := sequence.Connections[0].Steps[0].(engine.Send); ok && how.fit {
-			steps := slices.Clone(sequence.Connections[0].Steps)
-			if send.Data, err = p.fit(ctx, sequence.Target.Host, send.Data, how.given); err != nil {
-				return nil, err
-			}
-			steps[0] = send
-			sequence.Connections = []engine.Connection{{Steps: steps}}
+	// A send that is refused makes no hook: its record has the names of those.
+	host := scope.Host(sequence.Target.Host)
+	reason := ""
+	if hosts := p.currentSettings().scope(); !hosts.Contains(host) {
+		reason = hosts.Refusal(host)
+	}
+	f := p.filler(ctx, host, how)
+	f.counting, f.asText = true, reason != ""
+	filled, templates, err := f.fill(sequence)
+	if err != nil {
+		return nil, err
+	}
+	if len(f.places) > 0 {
+		if f.hooks, err = p.register(ctx, actor, f.places); err != nil {
+			return nil, err
 		}
-		if templates, err = p.fill(ctx, &sequence, how); err != nil {
+		f.counting = false
+		if filled, templates, err = f.fill(sequence); err != nil {
 			return nil, err
 		}
 	}
+	sequence = filled
 	plan := store.Plan{
-		Base: how.base, Templates: templates,
-		Actor: actor, Scheme: sequence.Target.Scheme, Host: scope.Host(sequence.Target.Host), Port: sequence.Target.Port,
+		Base: how.base, Templates: templates, Hooks: f.hooks,
+		Actor: actor, Scheme: sequence.Target.Scheme, Host: host, Port: sequence.Target.Port,
 		Connections: sequence.Connections,
 	}
-	if hosts := p.currentSettings().scope(); !hosts.Contains(plan.Host) {
-		reason := hosts.Refusal(plan.Host)
+	if reason != "" {
 		id, err := p.store.Refuse(plan, reason)
 		if err != nil {
 			return nil, wrap(err, "")
@@ -376,6 +388,9 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	})
 	if err != nil {
 		return nil, &Error{Kind: KindInternal, Message: "nothing was sent, the record cannot be written: " + err.Error()}
+	}
+	if len(plan.Hooks) > 0 {
+		p.gatherer.hurry()
 	}
 	sequence.Observer = recording
 	result, runErr := engine.Run(ctx, s.Dial, sequence)

@@ -263,4 +263,83 @@ ALTER TABLE step ADD COLUMN result TEXT NOT NULL DEFAULT '';
 ALTER TABLE journal ADD COLUMN stream INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE journal ADD COLUMN kind TEXT NOT NULL DEFAULT '';
 ALTER TABLE journal ADD COLUMN final INTEGER NOT NULL DEFAULT 0;
+`, `
+-- A Hookd server on which the project has hooks. Its address is not kept, only a hash
+-- to know it again. The secret makes the hooks readable, and is empty in a copy.
+CREATE TABLE collector (
+	id     INTEGER PRIMARY KEY AUTOINCREMENT,
+	server TEXT NOT NULL UNIQUE,
+	secret TEXT NOT NULL
+) STRICT;
+
+-- An address that records who calls it, written before anything leaves. One of a
+-- sequence takes the place of a name such as {{oob.http}}, and belongs to the exchange
+-- whose request has it, once that is known.
+CREATE TABLE hook (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	collector_id  INTEGER NOT NULL REFERENCES collector,
+	name          TEXT NOT NULL,    -- on the server
+	domain        TEXT NOT NULL,    -- of the server: the address is name.domain
+	form          TEXT NOT NULL,    -- "", "http", "https" or "smtp"
+	ttl           TEXT NOT NULL,    -- the life asked for, or nothing
+	actor         TEXT NOT NULL,
+	at            INTEGER NOT NULL,
+	expires_at    INTEGER NOT NULL,
+	sequence_id   INTEGER REFERENCES sequence, -- NULL for one made alone
+	connection_id INTEGER REFERENCES connection,
+	step          INTEGER,
+	exchange_id   INTEGER REFERENCES exchange,
+	-- The numbers of its interactions, on the server: the last one stored here, and the
+	-- last one that the server was told to erase.
+	last          INTEGER NOT NULL DEFAULT 0,
+	acknowledged  INTEGER NOT NULL DEFAULT 0,
+	lost          INTEGER NOT NULL DEFAULT 0, -- that the server erased before they were read
+	skipped       INTEGER NOT NULL DEFAULT 0, -- read, and not kept for lack of room
+	read_at       INTEGER, -- when the server last answered about it
+	unknown       INTEGER NOT NULL DEFAULT 0, -- it said that it does not have it
+	ended         TEXT NOT NULL DEFAULT ''    -- why it is no longer read
+) STRICT;
+CREATE UNIQUE INDEX hook_name ON hook(collector_id, name);
+CREATE INDEX hook_live ON hook(collector_id) WHERE ended = '';
+CREATE INDEX hook_exchange ON hook(exchange_id) WHERE exchange_id IS NOT NULL;
+CREATE INDEX hook_connection ON hook(connection_id) WHERE connection_id IS NOT NULL;
+CREATE INDEX hook_sequence ON hook(sequence_id) WHERE sequence_id IS NOT NULL;
+
+-- What a hook received. data is the JSON that the server gave.
+CREATE TABLE interaction (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	hook_id     INTEGER NOT NULL REFERENCES hook,
+	number      INTEGER NOT NULL, -- on the server
+	type        TEXT NOT NULL,    -- dns, http or smtp
+	at          INTEGER NOT NULL,
+	received_at INTEGER NOT NULL, -- here
+	source      TEXT NOT NULL,
+	data        BLOB NOT NULL,
+	UNIQUE (hook_id, number)
+) STRICT;
+
+-- An account of the target. A row is never removed: the values stay secret.
+CREATE TABLE identity (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	name     TEXT NOT NULL,
+	hosts    TEXT NOT NULL, -- a JSON array, in the form of the scope
+	actor    TEXT NOT NULL,
+	at       INTEGER NOT NULL,
+	ended_at INTEGER -- NULL while it is there
+) STRICT;
+CREATE UNIQUE INDEX identity_name ON identity(name) WHERE ended_at IS NULL;
+
+-- What authenticates it. Those replaced or removed stay too.
+CREATE TABLE credential (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	identity_id INTEGER NOT NULL REFERENCES identity,
+	kind        TEXT NOT NULL, -- "cookie", "header" or "token"
+	name        TEXT NOT NULL,
+	value       BLOB NOT NULL,
+	source      TEXT NOT NULL, -- the exchange it was taken from, or nothing
+	actor       TEXT NOT NULL,
+	at          INTEGER NOT NULL,
+	ended_at    INTEGER
+) STRICT;
+CREATE INDEX credential_identity ON credential(identity_id);
 `}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -68,6 +69,7 @@ const (
 	lostLeftover    = "what came after the last response asked for"
 	lostBrowser     = "what the browser sent or received before a rule changed it"
 	lostRaw         = "the bytes that followed a change of protocol"
+	lostCallbacks   = "what the hooks of the request received"
 	lostUncertainty = "the doubt on the pairing: nothing proves that the response answers this request"
 )
 
@@ -328,6 +330,9 @@ func (p *reader) harEntry(ctx context.Context, e store.Exchange) (*harEntry, err
 	} else if sent != nil || received != nil {
 		lose(lostBrowser)
 	}
+	if len(e.Callbacks) > 0 {
+		lose(lostCallbacks)
+	}
 	if e.Connection != 0 {
 		connection, err := p.store.Connection(ctx, e.Connection)
 		if err != nil {
@@ -376,6 +381,9 @@ func (p *project) harComment(ctx context.Context, e store.Exchange, lost []strin
 		parts = append(parts, "stream ended by: "+e.Reset)
 	}
 	parts = append(parts, e.Rules...)
+	if len(e.Callbacks) > 0 {
+		parts = append(parts, "callbacks: "+CountCallbacks(e.Callbacks))
+	}
 	if len(e.Tags) > 0 {
 		parts = append(parts, "tags: "+strings.Join(e.Tags, ", "))
 	}
@@ -390,6 +398,15 @@ func (p *project) harComment(ctx context.Context, e store.Exchange, lost []strin
 		parts = append(parts, "missing here: "+strings.Join(lost, "; "))
 	}
 	return strings.Join(parts, ". "), nil
+}
+
+// CountCallbacks writes how many callbacks of each type came, such as "2 dns, 1 http".
+func CountCallbacks(byType map[string]int) string {
+	var parts []string
+	for _, kind := range slices.Sorted(maps.Keys(byType)) {
+		parts = append(parts, fmt.Sprintf("%d %s", byType[kind], kind))
+	}
+	return strings.Join(parts, ", ")
 }
 
 var noMessage = harMessage{Cookies: []harCookie{}, Headers: []harField{}, HeadersSize: -1, BodySize: -1}

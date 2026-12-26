@@ -51,10 +51,13 @@ const usage = `Voight sends exact bytes, and remembers everything.
   voight search [TEXT]            find exchanges, the last ones first
   voight read ID                  read a part of an exchange (e412) or a sequence (s7)
   voight note ID [TEXT]           comment or tag an exchange
-  voight configure                show or change the scope, the rate, and the rules of the proxy
+  voight configure                show or change the scope, the rate, the rules of the proxy, and the
+                                  accounts of the target
   voight proxy                    show what goes on in the live proxy
   voight proxy certificate [FILE] show the certificate that a browser has to trust, and how
   voight projects                 list, create, open or export projects, in HAR too
+  voight oob [ID]                 read the callbacks that {{oob}} received, or wait for one
+  voight hookd                    set the Hookd server that receives them, or check it
   voight agents                   list, create or remove the agents, and tell how to connect one
   voight mcp --agent NAME         give the tools to an agent, over its input and output
   voight rebuild                  compute again what the history derives from the bytes
@@ -92,6 +95,20 @@ A rule of the proxy changes one thing in what goes through it. In JSON:
   "if"      {"host", "method", "path", "status", "type"}: all those given must match
 Example: --add-rule '{"on":"request","part":"header","action":"add","name":"X-Role","with":"admin","if":{"host":"lab.test"}}'
 
+An identity is an account of the target. A request is replayed as it with
+"voight replay ID --as bob", and no answer shows its values. In JSON:
+  "name"    a new one, or one to change: what is given replaces what has the same name
+  "hosts"   those that its values may go to; the host of the exchange by default
+  "from"    an exchange where the account was signed in, and "take" what to take:
+            "cookie.session", "set-cookie.session", "authorization", "header.X-Api-Key",
+            "response-header.X-Token", "json.access_token" in the response,
+            "request-json.csrf", "form.csrf", "query.key"
+  "cookies" and "tokens", as "name=value", and "headers", as "Name: value"
+  "remove"  what to forget, such as "cookie.session"
+A token is a parameter of the query, of a form or of a JSON body.
+Example: --identity '{"name":"bob","from":"e12","take":["set-cookie.session"]}'
+Give values that you type in a file, so that no shell keeps them: --identity @bob.json
+
 `
 
 const replayUsage = `voight replay ID [options]
@@ -104,7 +121,11 @@ What no option names keeps its bytes. The changes apply in the order given:
   --convert json                  or form, multipart, xml, GET, POST
   --edit '{"op":"set","part":"query","name":"id","index":1,"value":"2"}'
                                   any edit, as an agent writes it
-A value may name a secret of an exchange for the same host: {{e412.cookie.session}}
+A value may name a secret for the same host, of an exchange or of an identity:
+{{e412.cookie.session}}, {{bob.cookie.session}}. {{oob.http}} is the address of a new
+hook, see voight oob --help.
+  --as bob                        put the authentication of an identity first, or none
+                                  with anonymous; several with commas, side by side
 
 `
 
@@ -139,7 +160,7 @@ func usageError(format string, args ...any) error { return errUsage{fmt.Errorf(f
 func (c *cli) run(ctx context.Context, args []string) int {
 	commands := map[string]func(context.Context, *flag.FlagSet, []string) error{
 		"serve": c.serve, "send": c.send, "sequence": c.sequence, "search": c.search, "read": c.read,
-		"replay": c.replay, "compare": c.compare, "agents": c.agents, "mcp": c.mcp,
+		"replay": c.replay, "compare": c.compare, "agents": c.agents, "mcp": c.mcp, "hookd": c.hookd, "oob": c.oob,
 		"note": c.note, "configure": c.configure, "proxy": c.proxy, "projects": c.projects, "rebuild": c.rebuild,
 	}
 	if len(args) == 0 || slices.Contains([]string{"help", "-h", "-help", "--help"}, args[0]) {
@@ -363,7 +384,7 @@ func (c *cli) send(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	return c.call(ctx, "send", r, *asJSON)
 }
 
-const literalHelp = "send the names of secrets, such as {{e412.cookie}}, as they are"
+const literalHelp = "send the names that a value replaces, such as {{e412.cookie}} or {{oob}}, as they are"
 
 // changes are the edits of a replay, whatever the option that gives them.
 type changes struct {
@@ -421,6 +442,8 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 	raw := flags.String("raw", "", "`file` sent byte for byte in place of the request, - for the input")
 	to := flags.String("to", "", "another `target` to connect to, such as https://lab.test:8443")
 	flags.StringVar(&r.Protocol, "protocol", "", "`version` to send in: h2 or http/1.1; that of the original by default, and the other one converts the request")
+	as := &list{commas: true}
+	flags.Var(as, "as", "`identities` to send it as, or anonymous, separated by commas")
 	flags.BoolVar(&r.Noise, "noise", false, "send the original again first, and leave out what changes by itself")
 	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
 	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
@@ -434,7 +457,7 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 	if err != nil {
 		return err
 	}
-	r.ID, r.TimeoutMS = others[0], timeout.Milliseconds()
+	r.ID, r.TimeoutMS, r.As = others[0], timeout.Milliseconds(), as.values
 	if *to != "" {
 		target, err := service.ParseTarget(*to)
 		if err != nil {
@@ -601,6 +624,7 @@ func filters(flags *flag.FlagSet) func() service.SearchRequest {
 	flags.StringVar(&r.Protocol, "protocol", "", "`version` spoken with the target: h2 or http/1.1")
 	flags.StringVar(&r.Sequence, "sequence", "", "`sequence`, such as s7")
 	notSent := flags.Bool("not-sent", false, "only the sends that did not leave; --not-sent=false for the others")
+	callback := flags.Bool("callback", false, "only those whose {{oob}} received something; --callback=false for the others")
 	flags.StringVar(&r.In, "in", "", "look for the text in the `side` \"request\" or \"response\" only")
 	flags.BoolVar(&r.Exact, "exact", false, "respect the case of the text")
 	flags.StringVar(&r.Before, "before", "", "only exchanges older than this `ID`, to read on")
@@ -614,6 +638,8 @@ func filters(flags *flag.FlagSet) func() service.SearchRequest {
 				r.Max = high
 			case "not-sent":
 				r.NotSent = notSent
+			case "callback":
+				r.Callback = callback
 			}
 		})
 		return r
@@ -731,6 +757,9 @@ func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string)
 	added, removed := &list{}, &list{commas: true}
 	flags.Var(added, "add-rule", "`rule` of the proxy in JSON, or @file; may be repeated. See voight configure --help")
 	flags.Var(removed, "remove-rule", "`rules` to remove, such as r1")
+	identities, forgotten := &list{}, &list{commas: true}
+	flags.Var(identities, "identity", "`account` of the target in JSON, or @file; may be repeated")
+	flags.Var(forgotten, "remove-identity", "`accounts` to forget, by their names; their values stay hidden")
 	history := flags.Bool("history", false, "show the last changes, and who made them")
 	before := flags.Int64("before", 0, "with --history, only the changes older than this `one`, to read on")
 	asJSON := jsonFlag(flags)
@@ -743,8 +772,8 @@ func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string)
 	}
 	r := settings(allowed, excluded, *rate)
 	r.History, r.Before = *history, *before
-	r.NeverDecrypt, r.RemoveRules = never.optional(), removed.values
-	for _, text := range added.values {
+	r.NeverDecrypt, r.RemoveRules, r.RemoveIdentities = never.optional(), removed.values, forgotten.values
+	read := func(what, text string, into any) error {
 		content := []byte(text)
 		if name, isFile := strings.CutPrefix(text, "@"); isFile {
 			var err error
@@ -752,11 +781,24 @@ func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string)
 				return err
 			}
 		}
+		if err := json.Unmarshal(content, into, json.RejectUnknownMembers(true)); err != nil {
+			return usageError("the %s is not valid: %s", what, strings.TrimPrefix(err.Error(), "json: "))
+		}
+		return nil
+	}
+	for _, text := range added.values {
 		var rule proxy.Rule
-		if err := json.Unmarshal(content, &rule, json.RejectUnknownMembers(true)); err != nil {
-			return usageError("the rule is not valid: %s", strings.TrimPrefix(err.Error(), "json: "))
+		if err := read("rule", text, &rule); err != nil {
+			return err
 		}
 		r.AddRules = append(r.AddRules, rule)
+	}
+	for _, text := range identities.values {
+		var identity service.IdentityRequest
+		if err := read("identity", text, &identity); err != nil {
+			return err
+		}
+		r.Identities = append(r.Identities, identity)
 	}
 	return c.call(ctx, "configure", r, *asJSON)
 }

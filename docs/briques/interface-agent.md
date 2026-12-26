@@ -17,11 +17,11 @@ L'agent passe par le MCP (Claude Code, Pi) ou par la ligne de commande. Les deux
 | Séquence | Smuggling, race conditions |
 | Comparer | Voir ce qui diffère entre deux échanges |
 | Sitemap | Connaître la surface et ce qui reste à tester |
-| OOB | Créer un hook, attendre un callback |
+| OOB | Lire ou attendre un callback, créer un hook seul |
 | Régler | Scope, débit, identités, règles du proxy |
 | Noter | Étiqueter un échange, garder une observation |
 
-Sitemap, OOB et les identités arrivent avec leurs étapes : voir la [roadmap](../roadmap.md).
+Le sitemap arrive avec son étape : voir la [roadmap](../roadmap.md).
 
 ## Connecter un agent
 

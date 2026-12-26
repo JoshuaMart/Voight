@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -232,47 +231,4 @@ func converted(request []byte, protocol string, target Target) ([]byte, []edit.L
 		return edit.ToHTTP2(request, target.Scheme, target.authority())
 	}
 	return edit.ToHTTP1(request, target.Scheme)
-}
-
-// fillRequest puts the values of secrets in place of their names in each part of a
-// request of HTTP/2. With fit, a content-length that counted the body follows it.
-func (p *reader) fillRequest(ctx context.Context, host string, step engine.Submit, from given, fit bool) (filled engine.Submit, changed bool, err error) {
-	filled = step
-	fill := func(text []byte) []byte {
-		if err != nil {
-			return nil
-		}
-		out, moved, failed := p.fillText(ctx, host, text, from)
-		err, changed = failed, changed || moved != nil
-		return out
-	}
-	fields := func(all []engine.Field) []engine.Field {
-		all = slices.Clone(all)
-		for i, f := range all {
-			all[i] = engine.Field{Name: string(fill([]byte(f.Name))), Value: string(fill([]byte(f.Value)))}
-		}
-		return all
-	}
-	filled.Fields, filled.Trailers, filled.Body = fields(step.Fields), fields(step.Trailers), fill(step.Body)
-	if fit && len(filled.Body) != len(step.Body) {
-		for i, f := range filled.Fields {
-			if strings.EqualFold(f.Name, "content-length") && f.Value == strconv.Itoa(len(step.Body)) {
-				filled.Fields[i].Value = strconv.Itoa(len(filled.Body))
-			}
-		}
-	}
-	return filled, changed, err
-}
-
-// fillFrames does the same for frames.
-func (p *reader) fillFrames(ctx context.Context, host string, step engine.Frames, how plan) (engine.Frames, error) {
-	step.Frames = slices.Clone(step.Frames)
-	for i, f := range step.Frames {
-		filled, _, err := p.fillRequest(ctx, host, engine.Submit{Fields: f.Fields, Body: f.Payload}, how.given, false)
-		if err != nil {
-			return step, err
-		}
-		step.Frames[i].Fields, step.Frames[i].Payload = filled.Fields, filled.Body
-	}
-	return step, nil
 }

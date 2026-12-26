@@ -14,6 +14,9 @@ erDiagram
   REQUEST }o--o{ SEND : "read in"
   EXCHANGE }o--o| RESPONSE : pairs
   EXCHANGE }o--o| EXCHANGE : "replay of"
+  EXCHANGE |o--o{ HOOK : "has the address of"
+  HOOK ||--o{ INTERACTION : received
+  IDENTITY ||--o{ CREDENTIAL : declares
 ```
 
 Connections, sends, responses, and messages are facts. A request is a range of the bytes sent on a connection, and an exchange pairs it with a response: both are readings ([pairing](sequences.md#pairing)). One row for both would leave a desync nowhere to be recorded.
@@ -82,7 +85,15 @@ Results without room stay in memory, and the sequence reads as `unwritten`. They
 
 ## Secrets
 
-The file holds them in clear: a replay needs them. Masking is done on the way out to the agent ([Identities](identities.md#masking)), never in the store. The one exception is a copy: the export of an agent is a new file, blanked, then vacuumed twice so that no free page keeps a value.
+The file holds them in clear: a replay needs them. Masking is done on the way out to the agent ([Identities](masking.md)), never in the store. The one exception is a copy.
+
+| In a copy | Of the owner | Of an agent |
+| --- | --- | --- |
+| Traffic, values of identities | In clear: a replay needs them | [Blanked](masking.md#ways-out-that-write-a-file), then vacuumed twice so that no free page keeps one |
+| Owner secret of the hooks | Removed | Removed |
+| Callbacks received | There | There, blanked |
+
+A change of an identity is in the history of the settings, with names only.
 
 ## Actor
 

@@ -46,23 +46,32 @@ type Exchange struct {
 	Tags []string
 	// Rules is what the rules of the proxy did, one sentence each.
 	Rules []string
+	// Callbacks counts by type what its hooks received.
+	Callbacks map[string]int
 }
 
 const exchangeColumns = `e.id, coalesce(e.sequence_id, 0), coalesce(e.connection_id, 0), coalesce(e.base_id, 0), e.actor, e.at,
 	e.scheme, e.host, e.port, e.method, e.path, e.status, e.type, e.assumed, e.unsent, coalesce(e.outcome, ''),
 	e.request_size, e.response_size, coalesce(e.wait, -1),
 	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name)), e.rules,
-	e.protocol, e.stream, e.reset`
+	e.protocol, e.stream, e.reset,
+	(SELECT json_group_object(type, n) FROM (SELECT i.type, count(*) AS n FROM hook h JOIN interaction i ON i.hook_id = h.id
+		WHERE h.exchange_id = e.id GROUP BY i.type))`
 
 func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
 	var e Exchange
 	var at, wait int64
-	var tags, rules string
+	var tags, rules, callbacks string
 	err := row.Scan(&e.ID, &e.Sequence, &e.Connection, &e.Base, &e.Actor, &at, &e.Scheme, &e.Host, &e.Port, &e.Method, &e.Path,
 		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &tags, &rules,
-		&e.Protocol, &e.Stream, &e.Reset)
+		&e.Protocol, &e.Stream, &e.Reset, &callbacks)
 	if err != nil {
 		return e, err
+	}
+	if callbacks != "{}" {
+		if err := json.Unmarshal([]byte(callbacks), &e.Callbacks); err != nil {
+			return e, err
+		}
 	}
 	e.At, e.Wait = time.Unix(0, at), time.Duration(wait)
 	if rules != "" {
@@ -84,6 +93,8 @@ type Filter struct {
 	Actor  string
 	Tag    string
 	Unsent *bool
+	// Callback keeps those whose hooks received something, or the others.
+	Callback *bool
 	// Protocol is http/1.1 or h2.
 	Protocol string
 	// Sequence keeps the exchanges of one sequence.
@@ -133,6 +144,9 @@ func (f *Filter) where() (string, []any) {
 	}
 	if f.Unsent != nil {
 		add("(e.unsent <> '') = ?", *f.Unsent)
+	}
+	if f.Callback != nil {
+		add("EXISTS (SELECT 1 FROM hook h JOIN interaction i ON i.hook_id = h.id WHERE h.exchange_id = e.id) = ?", *f.Callback)
 	}
 	if f.Protocol != "" {
 		add("e.protocol = ?", f.Protocol)
@@ -751,20 +765,21 @@ type Change struct {
 
 // Set records the values of some settings, together.
 func (s *Store) Set(actor string, values map[string]any) error {
-	return s.update(func(tx *sql.Tx) error {
-		now := time.Now().UnixNano()
-		// In order: the history of the changes reads the same each time.
-		for _, name := range slices.Sorted(maps.Keys(values)) {
-			text, err := json.Marshal(values[name])
-			if err != nil {
-				return err
-			}
-			if _, err := insert(tx, "INSERT INTO setting (name, value, actor, at) VALUES (?, ?, ?, ?)", name, string(text), actor, now); err != nil {
-				return err
-			}
+	return s.update(func(tx *sql.Tx) error { return set(tx, actor, values, time.Now().UnixNano()) })
+}
+
+func set(tx *sql.Tx, actor string, values map[string]any, now int64) error {
+	// In order: the history of the changes reads the same each time.
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		text, err := json.Marshal(values[name])
+		if err != nil {
+			return err
 		}
-		return nil
-	})
+		if _, err := insert(tx, "INSERT INTO setting (name, value, actor, at) VALUES (?, ?, ?, ?)", name, string(text), actor, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Setting reads the value in force of a setting into value, which stays as it is

@@ -46,6 +46,15 @@ type Plan struct {
 	// Templates are the bytes of the sends before the names of secrets were
 	// replaced, by connection and step.
 	Templates map[[2]int][]byte
+	// Hooks are those whose addresses are in the bytes. Connection and Step say where,
+	// as places in the plan.
+	Hooks []PlannedHook
+}
+
+// A PlannedHook is a hook that a step is about to send.
+type PlannedHook struct {
+	Hook
+	Connection, Step int
 }
 
 // A StepDetail is what a step was asked to do.
@@ -191,6 +200,12 @@ func (r *Recording) begin(tx *sql.Tx) (err error) {
 				}
 				start += len(data)
 			}
+		}
+	}
+	for i := range p.Hooks {
+		h := &p.Hooks[i]
+		if _, err := insertHook(tx, &h.Hook, r.id, r.connections[h.Connection], h.Step); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -495,8 +510,10 @@ func saveUnsentRequest(tx *sql.Tx, exchange int64, connection any, data []byte, 
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("INSERT INTO request (exchange_id, connection_id, size, blob_id, complete) VALUES (?, ?, ?, ?, ?)", exchange, connection, len(data), blob, complete)
-	return err
+	if _, err := tx.Exec("INSERT INTO request (exchange_id, connection_id, size, blob_id, complete) VALUES (?, ?, ?, ?, ?)", exchange, connection, len(data), blob, complete); err != nil {
+		return err
+	}
+	return linkHooks(tx, connection, exchange, data)
 }
 
 // A write is an [engine.Write] in the column send.writes. Its offset is in the
@@ -672,11 +689,17 @@ func (r *Recording) savePair(tx *sql.Tx, connection, known int64, e engine.Excha
 			id, connection, blob, size, r.clock.at(q.Start), r.clock.at(q.End), q.Complete); err != nil {
 			return 0, err
 		}
+		if err := linkHooks(tx, connection, id, listing); err != nil {
+			return 0, err
+		}
 	} else if q != nil {
 		if _, err := tx.Exec(`INSERT INTO request (exchange_id, connection_id, start, size, started_at, ended_at, complete) VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (exchange_id) DO UPDATE SET start = excluded.start, size = excluded.size, started_at = excluded.started_at,
 			ended_at = excluded.ended_at, complete = excluded.complete`,
 			id, connection, q.Offset, int64(len(q.Raw))+cut.request, r.clock.at(q.Start), r.clock.at(q.End), q.Complete); err != nil {
+			return 0, err
+		}
+		if err := linkHooks(tx, connection, id, q.Raw); err != nil {
 			return 0, err
 		}
 	}

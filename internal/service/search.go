@@ -31,12 +31,15 @@ type SearchRequest struct {
 	// Protocol is "h2" or "http/1.1", the one spoken with the target.
 	Protocol string `json:"protocol,omitzero"`
 	// NotSent keeps the sends that did not leave when true, the others when false.
-	NotSent  *bool  `json:"not_sent,omitzero"`
+	NotSent *bool `json:"not_sent,omitzero"`
+	// Callback keeps those whose hooks received something when true, the others when
+	// false.
+	Callback *bool  `json:"callback,omitzero"`
 	Sequence string `json:"sequence,omitzero"`
 	// Text is looked for in the heads and the decoded bodies, ignoring the case of
 	// ASCII letters unless Exact is set. In keeps it to the "request" or the
 	// "response", interim ones and leftover included. So are the messages of a
-	// WebSocket each way, and what the browser had when a rule changed it.
+	// WebSocket each way, what the hooks received on the side of the response, and what the browser had when a rule changed it.
 	Text  string `json:"text,omitzero"`
 	Exact bool   `json:"exact,omitzero"`
 	In    string `json:"in,omitzero"`
@@ -66,7 +69,7 @@ type SearchResult struct {
 }
 
 func (r *SearchRequest) filter() (store.Filter, error) {
-	f := store.Filter{Path: r.Path, Method: r.Method, Type: r.Type, Actor: r.Actor, Tag: r.Tag, Protocol: r.Protocol, Unsent: r.NotSent}
+	f := store.Filter{Path: r.Path, Method: r.Method, Type: r.Type, Actor: r.Actor, Tag: r.Tag, Protocol: r.Protocol, Unsent: r.NotSent, Callback: r.Callback}
 	if r.Host != "" {
 		hosts, err := scope.New([]string{r.Host}, nil)
 		if err != nil {
@@ -311,6 +314,17 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 	}
 	if t.in == sideRequest {
 		return false, nil
+	}
+	if len(e.Callbacks) > 0 {
+		all, err := t.store.Interactions(ctx, store.InteractionFilter{Exchange: e.ID}, -1)
+		if err != nil {
+			return false, err
+		}
+		for i := range all {
+			if content, problem := received(&all[i]); t.contains(content, problem != "") || t.has([]byte(all[i].Source)) {
+				return true, nil
+			}
+		}
 	}
 	responses, err := t.store.Responses(ctx, e.ID)
 	if err != nil {

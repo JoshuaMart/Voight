@@ -13,11 +13,11 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 | `sequence` | Connections and steps ([Sequences](sequences.md)) |
 | `compare` | Two exchanges |
 | `sitemap` | Routes, filtered; detail of one route |
-| `oob` | Create a hook, wait, list |
+| `oob` | What the hooks received: list, wait, read. Make one alone ([Out-of-band](oob.md)) |
 | `configure` | Read and change the scope, the rate, the identities, the proxy rules |
 | `note` | Tag or comment an exchange |
 
-Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. A tool appears when it works: `sitemap` and `oob` are not there yet, nor the identities of `replay` and `configure`. The eight tools and the instructions take about 2,600 tokens, and a test bounds them.
+Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. A tool appears when it works: `sitemap` is not there yet. The nine tools and the instructions take about 3,400 tokens, and a test bounds them.
 
 The official SDK is `github.com/modelcontextprotocol/go-sdk`. `voight mcp --agent NAME` serves one agent over stdio and passes each call to the daemon with the agent's token. It checks nothing itself: the daemon reads the arguments strictly, and its errors name the wrong field. The schemas are written by hand in `internal/mcp`, since generated ones are several times longer, and a test compares them with the types of the service.
 
@@ -38,6 +38,7 @@ The CLI mirrors the tools with the same names and prints the same text, with `--
 | A default cap of about 500 tokens for a send, 2000 for a read | One HTML page would otherwise fill the context |
 | A cut says so, with the size left and the call that reads on | An agent takes a silent cut for the whole |
 | A replay shows its differences with the base | That is the question the agent asked |
+| With several identities, one line for each comes first, then what is particular | The same body for two accounts is the finding |
 | Binary is described, never dumped | |
 
 The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. When a text body is cut, each place past the cut where a value sent comes back is listed: values of at least four characters from the query, the cookies, a form, or the strings of a JSON object. The rest, such as another header, is found with `grep`. What a limit leaves out is counted.
@@ -53,13 +54,15 @@ not sent: host "cdn.example.com" is outside the scope (allowed: *.lab.test)
 not sent: 2 parameters are named "id"; give index 0 or 1
 ```
 
+A call that needs Hookd and cannot have it is an error too, of its own kind.
+
 The CLI exits with 0 for an answer, 1 for a call that failed, 2 for a wrong command line.
 
 A refusal by the scope says that it is Voight's rule, or the agent takes it for the target's 403.
 
 ## No permissions
 
-An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls: see [Masking](identities.md#masking). A change made with `configure` is recorded with its [actor](store.md#actor).
+An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls: see [Masking](masking.md). A change made with `configure` is recorded with its [actor](store.md#actor).
 
 An identity made from an exchange names that exchange and the fields to take, so that the agent creates it without reading the values.
 

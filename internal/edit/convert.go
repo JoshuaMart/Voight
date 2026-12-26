@@ -113,7 +113,8 @@ func (d *draft) convert(e Edit) error {
 	if err := d.setContentType(r, contentType); err != nil {
 		return err
 	}
-	d.setBody(r, body)
+	encodings := map[string]string{kindForm: "u", kindJSON: "j", kindXML: "x"}
+	d.setBody(r, remark(body, e.Mark, encodings[e.To], true))
 	return d.save(r)
 }
 
@@ -163,6 +164,7 @@ func (d *draft) toGet(r *request, content []byte, kind string, e Edit) error {
 		if fields, err = d.writeForm(all); err != nil {
 			return err
 		}
+		fields = remark(fields, e.Mark, "u", true)
 	} else if fields = encodeEnds(content); len(fields) != len(content) {
 		d.lose("", "the body has blanks, line breaks, control characters or #, which would end the URL: they are encoded")
 	}

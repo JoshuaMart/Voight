@@ -376,7 +376,8 @@ func (s *Store) LimitSize(size int64) error {
 	return err
 }
 
-// Export writes the project to a new file, complete on its own.
+// Export writes the project to a new file, complete on its own but for its hooks, which
+// stay to the project: see [EndedCopied].
 func (s *Store) Export(ctx context.Context, path string) error {
 	// VACUUM INTO accepts an empty file: this one gets the right mode, and an
 	// existing file is not overwritten.
@@ -390,11 +391,13 @@ func (s *Store) Export(ctx context.Context, path string) error {
 		return err
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
-		os.Remove(path)
-		return err
+	if _, err = db.ExecContext(ctx, "VACUUM INTO ?", path); err == nil {
+		err = detach(ctx, path)
 	}
-	return nil
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
 }
 
 // putBlob stores bytes once and returns their identifier.

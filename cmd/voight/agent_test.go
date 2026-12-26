@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/JoshuaMart/voight/internal/api"
 	"github.com/JoshuaMart/voight/internal/daemon"
+	"github.com/JoshuaMart/voight/internal/hookd/hookdtest"
 )
 
 // as returns a client of the API that calls as an agent, or as the owner.
@@ -250,9 +252,10 @@ func reflecting(t *testing.T, given string, http2 bool) string {
 		q := r.URL.Query()
 		pad, _ := strconv.Atoi(q.Get("pad"))
 		_, session, _ := strings.Cut(strings.Join(r.Header["Cookie"], "; "), "session=")
+		session, _, _ = strings.Cut(session, ";")
 		var b strings.Builder
 		b.WriteString(`{"pad":"` + strings.Repeat("-", pad) + `","n":"` + q.Get("n") + `"`)
-		for _, value := range []string{session, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")} {
+		for _, value := range []string{session, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.Header.Get("X-Api-Key"), q.Get("csrf")} {
 			if text := encodings(value)[q.Get("as")]; value != "" {
 				b.WriteString(`,"value":"` + strings.ReplaceAll(text, `"`, "'") + `"`)
 			}
@@ -304,11 +307,23 @@ func TestNothingLeaks(t *testing.T) {
 }
 
 func nothingLeaks(t *testing.T, http2 bool) {
-	d := start(t, t.TempDir())
+	server := hookdtest.NewFake(t, true)
+	home := t.TempDir()
+	if err := daemon.Home(home).SetHookd(server.Config); err != nil {
+		t.Fatal(err)
+	}
+	d := start(t, home)
 	d.voight(0, "", "agents", "create", "bob")
 	session, bearer, password, fresh, inRule := secretText(), secretText(), secretText(), secretText(), secretText()
 	basic := base64.StdEncoding.EncodeToString([]byte("alice:" + password))
 	secrets := []string{session, bearer, password, basic, fresh, inRule}
+	// Those of another account, and what no browser would show: a header and a
+	// parameter that nothing makes secret before an identity declares them.
+	carol := map[string]string{"cookie": secretText(), "key": secretText(), "token": secretText()}
+	for _, name := range slices.Sorted(maps.Keys(carol)) {
+		secrets = append(secrets, carol[name])
+	}
+	secrets = append(secrets, hookdtest.Key)
 	site := reflecting(t, fresh, http2)
 	old := site // for what only HTTP/1.1 has
 	if http2 {
@@ -377,6 +392,45 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	last := 3*len(forms) + 6
 	socket := fmt.Sprintf("e%d", last-1)
 	owner, agent := d.as(""), d.as("bob")
+	d.voight(0, "", "send", site+"/reflect?as=plain&csrf="+url.QueryEscape(carol["token"]), "-H", "Cookie: session="+carol["cookie"], "-H", "X-Api-Key: "+carol["key"])
+	signedIn := fmt.Sprintf("e%d", last+1)
+	ask := func(client *api.Client, route, request string) string {
+		t.Helper()
+		out, err := client.Call(t.Context(), route, jsontext.Value(request))
+		if err != nil {
+			t.Fatalf("%s %s: %v\n%s", route, request, err, out)
+		}
+		return string(out)
+	}
+	ask(agent, "configure", `{"identities":[{"name":"carol","from":"`+signedIn+`","take":["cookie.session","header.X-Api-Key","query.csrf"]}]}`)
+	// A callback that has them all.
+	hooked := regexp.MustCompile(`hook h1  http://([0-9a-f]{16})`).FindStringSubmatch(ask(agent, "send", `{"url":"`+site+`/reflect?as=plain&n={{oob.http}}"}`))
+	if hooked == nil {
+		t.Fatal("no hook")
+	}
+	for _, form := range slices.Sorted(maps.Keys(encodings("a"))) {
+		text := ""
+		for _, secret := range secrets {
+			text += encodings(secret)[form] + "\n"
+		}
+		server.Fire(hooked[1], "http", "192.0.2.1", map[string]any{
+			"method": "POST", "path": "/?a=" + url.QueryEscape(session), "body": text,
+			"headers": map[string]string{"Authorization": "Bearer " + bearer, "Cookie": "session=" + session, "X-Api-Key": carol["key"]},
+		})
+	}
+	server.Fire(hooked[1], "smtp", "192.0.2.1", map[string]any{"helo": "a", "mail_from": "a@b", "rcpt_to": []string{"c@d"}, "subject": session, "body": "csrf=" + carol["token"]})
+	ask(owner, "oob", `{"id":"h1","wait":true}`)
+	// The secret that makes the hooks readable.
+	db, err := sql.Open("sqlite", "file://"+filepath.Join(home, "projects", "default.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var hookSecret string
+	if err := db.QueryRow("SELECT secret FROM collector").Scan(&hookSecret); err != nil || len(hookSecret) < 32 {
+		t.Fatalf("got %d bytes, %v", len(hookSecret), err)
+	}
+	secrets = append(secrets, hookSecret)
 	waitFor(t, "the messages", func() bool {
 		out, err := owner.Call(t.Context(), "read", map[string]any{"id": socket, "side": "messages", "message": 3})
 		return err == nil && len(out) > 0
@@ -453,6 +507,27 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	for id := 1; id < 12; id++ {
 		add("read", `{"id":"s%d"}`, id)
 	}
+	add("read", `{"id":%q}`, signedIn)
+	add("raw", `{"id":%q,"side":"request"}`, signedIn)
+	for _, form := range forms {
+		add("replay", `{"id":%q,"as":["carol"],"edits":[{"op":"set","part":"query","name":"as","value":%q}]}`, signedIn, form)
+	}
+	add("replay", `{"id":%q,"as":["carol","anonymous"],"noise":true}`, signedIn)
+	add("replay", `{"id":"e5","as":["carol","anonymous"],"edits":[{"op":"add","part":"query","name":"csrf","value":"{{carol.token.csrf}}"}]}`)
+	add("replay", `{"id":"e5","as":["dave"]}`)
+	add("replay", `{"id":%q,"as":["carol"],"edits":[{"op":"set","part":"header","name":"X-Api-Key","find":"zz","value":"a"}]}`, signedIn)
+	add("send", `{"url":"%s/reflect?as=json&n={{oob.smtp}}","headers":["Cookie: {{carol.cookie}}","X-Api-Key: {{carol.header.X-Api-Key}}"]}`, site)
+	add("configure", `{"identities":[{"name":"carol","cookies":["other={{%s.cookie.session}}"]}]}`, signedIn)
+	add("configure", `{"identities":[{"name":"carol","remove":["cookie.nope"]}]}`)
+	add("oob", `{}`)
+	add("oob", `{"id":"h1","wait":true}`)
+	for id := 1; id <= len(forms)+1; id++ {
+		add("oob", `{"id":"i%d"}`, id)
+		add("oob", `{"id":"i%d","from":%d,"length":40}`, id, 7*id)
+	}
+	add("oob", `{"create":1}`)
+	add("search", `{"callback":true}`)
+	add("search", `{"text":"192.0.2.1"}`)
 	add("note", `{"id":"e1","text":"seen by bob"}`)
 	add("configure", `{}`)
 	add("configure", `{"history":true}`)
@@ -518,7 +593,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 			}
 		}
 	}
-	for _, route := range []string{"search", "read", "raw", "compare", "replay", "send", "sequence", "configure"} {
+	for _, route := range []string{"search", "read", "raw", "compare", "replay", "send", "sequence", "configure", "oob"} {
 		if hidden[route] == 0 {
 			t.Errorf("the owner saw no secret in %s: the test proves nothing there", route)
 		}
@@ -535,11 +610,15 @@ func nothingLeaks(t *testing.T, http2 bool) {
 			at := max(0, bytes.Index(content, []byte(found)))
 			t.Errorf("%s: found %q in %q", filepath.Base(file), found, content[max(0, at-300):min(at+100, len(content))])
 		}
+		// Nobody needs these two in a copy, not even the owner.
+		if found := leaks(string(content), []string{hookSecret, hookdtest.Key}); found != "" && strings.HasSuffix(file, ".db") && !strings.Contains(file, "owner") || bytes.Contains(content, []byte(hookSecret)) {
+			t.Errorf("%s has a secret of Hookd", filepath.Base(file))
+		}
 	}
 
 	// The tools, which are the same calls.
 	tools := d.connect("bob")
-	named := map[string]bool{"search": true, "read": true, "replay": true, "send": true, "sequence": true, "compare": true, "configure": true, "note": true}
+	named := map[string]bool{"search": true, "read": true, "replay": true, "send": true, "sequence": true, "compare": true, "configure": true, "note": true, "oob": true}
 	largest := map[string]int{}
 	for i, c := range calls {
 		// The text is the one checked above: a sample shows that nothing is added.
@@ -550,7 +629,11 @@ func nothingLeaks(t *testing.T, http2 bool) {
 		if leaks(out, secrets) != "" {
 			t.Errorf("the tool %s %s shows %q in\n%.1500s", c.route, c.request, leaks(out, secrets), out)
 		}
-		largest[c.route] = max(largest[c.route], len(out))
+		kind := c.route
+		if strings.Contains(c.request, `"as":["carol","anonymous"]`) {
+			kind = "replay as two"
+		}
+		largest[kind] = max(largest[kind], len(out))
 	}
 	// About 500 tokens for a send or a replay, twice that with all a replay may
 	// say, and 2000 for the others.
@@ -558,7 +641,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	for route, size := range largest {
 		most := 8000
 		if route == "send" || route == "replay" {
-			most = 3500
+			most = 3700
 		}
 		if size > most {
 			t.Errorf("an answer of %s has %d bytes", route, size)
