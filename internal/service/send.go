@@ -398,6 +398,13 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	}
 	sequence.Observer = recording
 	result, runErr := engine.Run(ctx, s.Dial, sequence)
+	// A connection that was cut while it opened only says that it was: the reason is here.
+	var cut *Error
+	if result == nil && errors.Is(runErr, context.Canceled) && errors.As(context.Cause(ctx), &cut) {
+		if failed, ok := errors.AsType[*engine.DialError](runErr); ok {
+			failed.Err = cut
+		}
+	}
 	if err := recording.Finish(result, runErr); err != nil {
 		what := "ran"
 		if result == nil {
@@ -406,6 +413,9 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 		return nil, &Error{Kind: KindInternal, Message: fmt.Sprintf(
 			"%s %s, but its results cannot be written: %s. They are kept and written as soon as possible: read %[1]s later. Nothing else is sent meanwhile",
 			sequenceID(recording.ID()), what, err)}
+	}
+	if cut != nil {
+		return nil, cut
 	}
 	if result == nil {
 		return nil, p.notSent(recording.ID(), strings.TrimPrefix(runErr.Error(), "engine: "))

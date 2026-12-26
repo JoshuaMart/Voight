@@ -35,7 +35,7 @@ func (l *Limiter) Reserve(ctx context.Context, host string, n int) (time.Duratio
 	host = Host(host)
 	wait, b := l.take(host, n, time.Now())
 	if wait <= 0 {
-		return 0, ctx.Err()
+		return 0, context.Cause(ctx)
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

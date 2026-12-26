@@ -100,3 +100,19 @@ func TestLimiter(t *testing.T) {
 		wait("a", 1000, 0)
 	})
 }
+
+// A caller that has to go learns why, whether it had to wait or not.
+func TestLimiterSaysWhy(t *testing.T) {
+	why := errors.New("the project was closed")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(why)
+	for _, rate := range []float64{0, 1} {
+		var l Limiter
+		l.SetRate(rate)
+		for range 2 {
+			if _, err := l.Reserve(ctx, "a", 1); err != why {
+				t.Errorf("at %v a second, got %v", rate, err)
+			}
+		}
+	}
+}

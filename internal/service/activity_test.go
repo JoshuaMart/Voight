@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -180,6 +181,11 @@ func TestRunningCall(t *testing.T) {
 	}
 }
 
+// saysClosed compares what the error says: that of an agent is a copy.
+func saysClosed(err error) bool {
+	return kindOf(err) == KindStopped && err.Error() == errProjectClosed.Message
+}
+
 // A call that another project overtakes sends nothing there, and nothing under the number
 // of another call.
 func TestCallOvertaken(t *testing.T) {
@@ -201,7 +207,7 @@ func TestCallOvertaken(t *testing.T) {
 		}
 		return s.Send(ctx, agent, SendRequest{Raw: &raw, Target: &l.Target})
 	})
-	if !errors.Is(err, errProjectClosed) {
+	if !saysClosed(err) {
 		t.Errorf("got %v", err)
 	}
 	if err := <-opened; err != nil {
@@ -209,6 +215,40 @@ func TestCallOvertaken(t *testing.T) {
 	}
 	if got := search(t, s, SearchRequest{}); got != "" {
 		t.Errorf("the other project has %s", got)
+	}
+}
+
+// A project that closes while a connection opens says so, in the answer and in the
+// history.
+func TestClosedWhileConnecting(t *testing.T) {
+	s := newTest(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	raw, done := NewBytes([]byte("GET / HTTP/1.1\r\nHost: a\r\n\r\n")), make(chan error, 1)
+	go func() {
+		_, err := s.Send(t.Context(), agent, SendRequest{Raw: &raw, Target: &Target{Scheme: "https", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port}})
+		done <- err
+	}()
+	conn, err := listener.Accept() // and no handshake
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := s.Open("other", MustCreate); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !saysClosed(err) {
+		t.Errorf("got %v", err)
+	}
+	if _, err := s.Open("test", MustExist); err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.project.store.Exchange(t.Context(), 1)
+	if err != nil || !strings.HasSuffix(e.Unsent, ": "+errProjectClosed.Message) {
+		t.Errorf("got %+v, %v", e, err)
 	}
 }
 
