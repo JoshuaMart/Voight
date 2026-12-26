@@ -384,24 +384,42 @@ func (b *builder) read(origin Origin, path []string) (Template, int) {
 	return t, 0
 }
 
-// A slot is a place in the paths of an origin: what comes before it.
-type slot struct {
-	origin Origin
-	before string
-}
-
 // A form is the paths of an origin that have one template so far. There are far fewer of
 // them than of paths.
 type form struct {
 	origin   Origin
 	template Template
 	answers  map[formAnswers]bool // those that one of its paths has
+
+	// before is what comes before the segment that is looked at, and after what follows each
+	// one. Two forms with the same number have the same there: a path may have as many
+	// segments as a head can hold, and their text would be written again for each.
+	before int
+	after  []int
 }
 
 type formAnswers struct{ method, seen string }
 
+// A chain numbers sequences of segments, each by its last one and the number of the rest.
+type chain map[link]int
+
+type link struct {
+	rest    int
+	origin  Origin // of the first one only
+	segment Segment
+}
+
+func (c chain) add(l link) int {
+	n, known := c[l]
+	if !known {
+		n = len(c) + 1
+		c[l] = n
+	}
+	return n
+}
+
 // forms groups the places that no fix has.
-func (b *builder) forms() (all []*form, longest int) {
+func (b *builder) forms() (all []*form) {
 	known := map[placeKey]*form{}
 	for _, p := range b.places {
 		if p.fix != 0 {
@@ -412,7 +430,7 @@ func (b *builder) forms() (all []*form, longest int) {
 		if f == nil {
 			f = &form{origin: p.origin, template: p.template, answers: map[formAnswers]bool{}}
 			known[key] = f
-			all, longest = append(all, f), max(longest, len(f.template))
+			all = append(all, f)
 		}
 		p.template = f.template // what is found for one is for all
 		for method, a := range p.answers {
@@ -421,7 +439,7 @@ func (b *builder) forms() (all []*form, longest int) {
 			}
 		}
 	}
-	return all, longest
+	return all
 }
 
 // findValues finds the segments that are values although their shape does not say so:
@@ -432,17 +450,31 @@ func (b *builder) forms() (all []*form, longest int) {
 // is, at the end of a path, one that has something after it elsewhere. Else the thirty
 // collections of an API would make one route.
 func (b *builder) findValues() {
-	forms, longest := b.forms()
-	for at := range longest {
+	forms := b.forms()
+	prefixes, suffixes := chain{}, chain{}
+	for _, f := range forms {
+		f.before = prefixes.add(link{origin: f.origin})
+		f.after = make([]int, len(f.template))
+		rest := 0
+		for i, s := range slices.Backward(f.template) {
+			f.after[i] = rest
+			rest = suffixes.add(link{rest: rest, segment: s})
+		}
+	}
+	for at := 0; ; at++ {
+		forms = slices.DeleteFunc(forms, func(f *form) bool { return at >= len(f.template) })
+		if len(forms) == 0 {
+			return
+		}
 		type name struct {
-			slot
-			text string
+			before int
+			text   string
 		}
 		const followed, identified = 1, 2
 		names := map[name]int{}
 		for _, f := range forms {
 			if at+1 < len(f.template) && f.template[at].Kind == Literal && f.template[at+1] != (Segment{}) {
-				n := name{slot{f.origin, f.template[:at].key()}, f.template[at].Text}
+				n := name{f.before, f.template[at].Text}
 				names[n] = max(names[n], followed)
 				if f.template[at+1].Kind != Literal {
 					names[n] = identified
@@ -450,23 +482,22 @@ func (b *builder) findValues() {
 			}
 		}
 		type group struct {
-			slot
+			before int
 			formAnswers
-			after string
+			after int
 		}
 		groups := map[group]map[string]bool{}
 		for _, f := range forms {
-			if at >= len(f.template) || f.template[at].Kind != Literal || f.template[at].Text == "" {
+			if f.template[at].Kind != Literal || f.template[at].Text == "" {
 				continue
 			}
-			s, text := slot{f.origin, f.template[:at].key()}, f.template[at].Text
+			text := f.template[at].Text
 			last := at == len(f.template)-1 || at == len(f.template)-2 && f.template[at+1] == (Segment{})
-			if n := names[name{s, text}]; n == identified || last && n == followed {
+			if n := names[name{f.before, text}]; n == identified || last && n == followed {
 				continue
 			}
-			after := f.template[at+1:].key()
 			for a := range f.answers {
-				g := group{s, a, after}
+				g := group{f.before, a, f.after[at]}
 				if groups[g] == nil {
 					groups[g] = map[string]bool{}
 				}
@@ -477,17 +508,15 @@ func (b *builder) findValues() {
 		for g, texts := range groups {
 			if len(texts) >= b.threshold {
 				for text := range texts {
-					values[name{g.slot, text}] = true
+					values[name{g.before, text}] = true
 				}
 			}
 		}
-		if len(values) == 0 {
-			continue
-		}
 		for _, f := range forms {
-			if at < len(f.template) && f.template[at].Kind == Literal && values[name{slot{f.origin, f.template[:at].key()}, f.template[at].Text}] {
+			if f.template[at].Kind == Literal && values[name{f.before, f.template[at].Text}] {
 				f.template[at] = Segment{Kind: Slug}
 			}
+			f.before = prefixes.add(link{rest: f.before, segment: f.template[at]})
 		}
 	}
 }
@@ -556,6 +585,12 @@ func (b *builder) route(c *Call, p *place) (Template, int) {
 // stands reports whether a path only differs from the original by the values of its
 // parameters. The one of a traversal, such as /files/../../etc/passwd, has more segments.
 func stands(path []string, o *compared) bool {
+	climbs := -1 // the last segment that is one of a traversal
+	for i, text := range path {
+		if text == "." || text == ".." {
+			climbs = i
+		}
+	}
 	for i, text := range path {
 		if i >= len(o.path) {
 			return false
@@ -566,7 +601,7 @@ func stands(path []string, o *compared) bool {
 		if o.template[i].Kind == Literal {
 			return false
 		}
-		if slices.ContainsFunc(path[i:], func(s string) bool { return s == "." || s == ".." }) {
+		if climbs >= i {
 			return true
 		}
 	}

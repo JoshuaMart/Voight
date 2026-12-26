@@ -57,6 +57,13 @@ func (f *Field) Suspect() bool {
 	return sessionName.MatchString(f.Name) && !csrfName.MatchString(f.Name) && !pseudo && !strings.HasPrefix(strings.ToLower(f.Name), "sec-")
 }
 
+// Suspect is [Field.Suspect] for the place of a credential.
+func (c Credential) Suspect() bool { return (&Field{Part: c.Kind, Name: c.Name}).Suspect() }
+
+// Forgery reports whether the name is that of a token against forged requests, which
+// anybody gets, signed in or not.
+func (c Credential) Forgery() bool { return csrfName.MatchString(c.Name) }
+
 // Holds reports whether a field is a place for a credential.
 func (f *Field) Holds(c Credential) bool {
 	switch f.Part {

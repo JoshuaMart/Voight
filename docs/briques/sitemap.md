@@ -42,7 +42,7 @@ Une requête qui n'est pas partie ne compte pas : refusée par le scope, ou cibl
 
 L'agent pose les mêmes questions avec son outil. Dans l'[interface](ui.md), l'écran « Sitemap » mène d'une route à ses échanges et au repeater.
 
-Une requête signée par un compte que tu n'as pas déclaré est notée `undeclared`. Déclare l'[identité](identites.md), et tout l'historique est recalculé.
+Une requête signée par un compte que tu n'as pas déclaré est notée `undeclared`. Déclare l'[identité](identites.md), et tout l'historique est recalculé. Une identité est reconnue à sa session ou à sa clé quand elle en a une, pas à un cookie ordinaire comme la langue.
 
 ## Corriger une route
 

@@ -53,7 +53,19 @@ Siblings counted at one place, with one method, status, and type:
 
 An array counts as one parameter, `items[].id`. The output says "tried", never "safe".
 
-An exchange belongs to the identities whose values its bytes have, past ones included, whoever sent it. A value that several identities share proves nothing, unless its name is that of a session. `undeclared` has something that looks like a session and that no identity declares: declare it, and the whole history follows. A search `as` an identity goes by the same rule, and has the requests that did not leave too (`project.madeAs`). `sequence.sent_as` keeps what a replay was asked as, for `anonymous` only: a cookie that stays may look like a session.
+An exchange belongs to the identities whose values its bytes have, past ones included, whoever sent it (`surface.accounts`):
+
+| Case | Answer |
+| --- | --- |
+| An identity has a session or a key, by its name, and ordinary cookies too | Only the first tells it: anybody may have the language of alice |
+| It has none, but a value of 16 bytes or more | That value tells it |
+| It has only short values | Any of them does, if no other identity has the same |
+| Several identities have the value that tells them | All of them, unless it is a short one: nobody then |
+| Something looks like a session, and no identity declares it | `undeclared`: declare it, and the whole history follows |
+| A token against forged requests alone, or an empty session | `anonymous`: anybody gets the first, and the second is over |
+| The identity was removed | Its requests are nobody's again |
+
+A search `as` an identity goes by the same rule, and has the requests that did not leave too (`project.madeAs`). `sequence.sent_as` keeps what a replay was asked as, for `anonymous` only: a cookie that stays may look like a session.
 
 ## Corrections
 
@@ -74,4 +86,6 @@ An agent gets a template, not a path, so the [mask](masking.md) cannot work on t
 
 On 100,000 exchanges of 143 routes, on a laptop: 1.1 s for the first answer, 0.2 s after new traffic, a few milliseconds when nothing changed, 60 MB in memory. The slowest of 800 sends during the first answer took 3.3 ms, against 2.1 ms alone. Measure again with `VOIGHT_TEST_EXCHANGES=100000 go test ./internal/service -run TestLargeSitemap -count=1 -v`.
 
-All is read again when an identity gets a new value, since who made each request may change, and after `rebuild`.
+All is read again when an identity gets a new value or goes away, since who made each request may change, and after `rebuild`.
+
+A target chooses its paths, and one may have a hundred thousand segments: nothing here may write again, for each segment, what comes before it (`chain`).

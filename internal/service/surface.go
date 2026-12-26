@@ -28,7 +28,10 @@ type surface struct {
 	kept   map[int64][]string  // who those that did not leave, or not yet, are from
 	first  map[int64]int64     // of each replay, the start of its chain
 	recent map[int64]*original // the originals of the last replays
-	known  []store.Credential
+	// known are the credentials of the identities, and tells how well those of each one say
+	// that a request is its own: see [telling].
+	known []store.Credential
+	tells map[string]int
 	// stale is true when the exchanges have to be read again.
 	stale bool
 
@@ -87,17 +90,18 @@ func (p *project) madeAs(ctx context.Context, account string) ([]int64, error) {
 }
 
 func (s *surface) refresh(ctx context.Context, from *store.Store) error {
-	after := int64(0)
-	if n := len(s.known); n > 0 {
-		after = s.known[n-1].ID
-	}
-	credentials, err := from.CredentialsSince(ctx, after)
+	credentials, err := from.CredentialsOf(ctx)
 	if err != nil {
 		return err
 	}
-	if len(credentials) > 0 || s.stale || s.first == nil {
+	same := slices.EqualFunc(credentials, s.known, func(a, b store.Credential) bool { return a.ID == b.ID })
+	if !same || s.stale || s.first == nil {
 		// Who made each request has to be told again.
-		s.known = append(s.known, credentials...)
+		s.known, s.tells = credentials, map[string]int{}
+		for i := range credentials {
+			c := &credentials[i]
+			s.tells[c.Identity] = max(s.tells[c.Identity], telling(c))
+		}
 		s.index, s.last, s.unsent, s.stale = sitemap.Index{}, 0, 0, false
 		s.open, s.first, s.recent, s.kept = map[int64]bool{}, map[int64]int64{}, map[int64]*original{}, map[int64][]string{}
 	}
@@ -125,11 +129,19 @@ func (s *surface) refresh(ctx context.Context, from *store.Store) error {
 	}
 }
 
-// put adds an exchange to the index, or completes it.
+// put adds an exchange to the index, or completes it. One that it cannot read stays among
+// those to read again.
 func (s *surface) put(ctx context.Context, from *store.Store, a *store.Asked) error {
+	if err := s.add(ctx, from, a); err != nil {
+		return err
+	}
 	if delete(s.open, a.ID); a.Open {
 		s.open[a.ID] = true
 	}
+	return nil
+}
+
+func (s *surface) add(ctx context.Context, from *store.Store, a *store.Asked) error {
 	first := a.Base
 	if known := s.first[first]; known != 0 {
 		first = known
@@ -148,7 +160,6 @@ func (s *surface) put(ctx context.Context, from *store.Store, a *store.Asked) er
 		}
 		return nil
 	}
-	delete(s.kept, a.ID)
 	c := sitemap.Call{
 		ID: a.ID, Origin: sitemap.Origin{Scheme: a.Scheme, Host: a.Host, Port: a.Port}, Method: a.Method, Target: a.Path,
 		Status: a.Status, Type: a.Type, Actor: a.Actor, As: as, Written: !a.Alone && a.Base == 0,
@@ -169,6 +180,7 @@ func (s *surface) put(ctx context.Context, from *store.Store, a *store.Asked) er
 			c.Changed = changes(s.values(fields), o.values)
 		}
 	}
+	delete(s.kept, a.ID)
 	s.index.Put(c)
 	return nil
 }
@@ -231,63 +243,96 @@ func parameters(fields []edit.Field) (params []sitemap.Param, format string) {
 	return params, format
 }
 
-// holds returns the credentials that a field may have, and whether it has the value of one.
-func (s *surface) holds(f *edit.Field) (of []store.Credential, place bool) {
-	for _, c := range s.known {
-		if !f.Holds(edit.Credential{Kind: c.Kind, Name: c.Name}) {
+// The answers of [telling].
+const (
+	tellsLittle  = iota // such as a language
+	tellsMaybe          // a long value, with any name
+	tellsSession        // the name of a session or of a key
+)
+
+// telling says how well a credential tells an identity from the others. One made from all
+// the cookies of a request has ordinary ones too, that anybody may have.
+func telling(c *store.Credential) int {
+	place := edit.Credential{Kind: c.Kind, Name: c.Name}
+	switch {
+	case place.Suspect():
+		return tellsSession
+	case len(c.Value) >= longValue && !place.Forgery():
+		return tellsMaybe
+	}
+	return tellsLittle
+}
+
+// holds returns the credentials whose value a field has. place is true when an identity is
+// known by what it has there.
+func (s *surface) holds(f *edit.Field) (of []*store.Credential, place bool) {
+	for i := range s.known {
+		c := &s.known[i]
+		at := edit.Credential{Kind: c.Kind, Name: c.Name}
+		if !f.Holds(at) {
 			continue
 		}
-		if place = true; bytes.Equal(f.Value, c.Value) || c.Kind == store.CredentialToken && plain(f).text == string(c.Value) {
+		place = place || telling(c) == s.tells[c.Identity] && !at.Forgery()
+		if bytes.Equal(f.Value, c.Value) || c.Kind == store.CredentialToken && plain(f).text == string(c.Value) {
 			of = append(of, c)
 		}
 	}
 	return of, place
 }
 
-// accounts tells who a request is from: the identities whose values it has. A value that
-// several have, such as a language, says nothing unless it seems to authenticate. asked
-// is what a replay was asked as.
+// accounts tells who a request is from: the identities whose values it has. Each one is
+// known by what tells it best: one with a session is not by its language. A value that
+// several have says nothing unless it seems to authenticate. asked is what a replay was
+// asked as.
 func (s *surface) accounts(fields []edit.Field, asked string) []string {
 	var sure, shared []string
 	suspect, long := false, false
-	add := func(list *[]string, name string) {
-		if !slices.Contains(*list, name) {
-			*list = append(*list, name)
-		}
-	}
 	for i := range fields {
 		f := &fields[i]
+		if empty(f) {
+			continue // a session that ended, or that somebody took out
+		}
 		of, place := s.holds(f)
-		one := len(of) > 0 && !slices.ContainsFunc(of, func(c store.Credential) bool { return c.Identity != of[0].Identity })
-		authenticates := (f.Part == sitemap.PartHeader || f.Part == sitemap.PartCookie) && f.Suspect()
+		if len(of) == 0 {
+			header := f.Part == sitemap.PartHeader || f.Part == sitemap.PartCookie
+			suspect = suspect || place || header && f.Suspect()
+			long = long || f.Part == sitemap.PartCookie && len(f.Value) >= longValue
+			continue
+		}
+		var names []string
+		most := tellsLittle
 		for _, c := range of {
-			if one {
-				add(&sure, c.Identity)
-			} else if authenticates {
-				add(&shared, c.Identity)
+			if one := telling(c); one == s.tells[c.Identity] && !slices.Contains(names, c.Identity) {
+				names, most = append(names, c.Identity), max(most, one)
 			}
 		}
-		if len(of) == 0 {
-			suspect = suspect || authenticates || place
-			long = long || f.Part == sitemap.PartCookie && len(f.Value) >= longCookie
+		if len(names) == 1 {
+			sure = append(sure, names...)
+		} else if most > tellsLittle {
+			shared = append(shared, names...)
 		}
 	}
-	switch {
-	case len(sure) > 0:
-		slices.Sort(sure)
-		return sure
-	case len(shared) > 0:
-		slices.Sort(shared)
-		return shared
-	case suspect, long && asked != Anonymous:
+	for _, names := range [][]string{sure, shared} {
+		if len(names) > 0 {
+			slices.Sort(names)
+			return slices.Compact(names)
+		}
+	}
+	if suspect || long && asked != Anonymous {
 		return []string{sitemap.Undeclared}
 	}
 	return []string{sitemap.Anonymous}
 }
 
-// longCookie is from what length a cookie with any name may be a session. A replay asked
+// empty reports whether a field has no value.
+func empty(f *edit.Field) bool {
+	v := plain(f)
+	return v.text == "" || f.Part == "json" && !v.quoted && v.text == "null"
+}
+
+// longValue is from what length a value with any name may be a session. A replay asked
 // as nobody keeps those that no identity declares, and its answer says so.
-const longCookie = 16
+const longValue = 16
 
 // plain decodes the value of a field.
 func plain(f *edit.Field) value {

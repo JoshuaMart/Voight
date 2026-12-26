@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -356,5 +357,25 @@ func TestMergeAndSplit(t *testing.T) {
 	v = h.View(nil)
 	if got := v.Split(me, false).String(); got != "/users/me/orders/{id}" {
 		t.Errorf("got %s from\n%s", got, list(v))
+	}
+}
+
+// A target chooses its paths, and one may have as many segments as a head can hold: the
+// work follows its length, not the square of it.
+func TestLongPath(t *testing.T) {
+	var h history
+	h.add("GET /users/12 200 json")
+	long := h.add("GET " + strings.Repeat("/a", 20_000) + " 200 json")
+	ids := h.add("GET " + strings.Repeat("/1", 20_000) + " 200 json")
+	h.replay(ids, "GET "+strings.Repeat("/2", 20_000)+" 200 json")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	v := h.View(nil)
+	runtime.ReadMemStats(&after)
+	if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 100 {
+		t.Errorf("%d MB for three paths of 40 KB", used)
+	}
+	if len(v.Routes) != 3 || len(v.Of(long).Template) != 20_001 {
+		t.Errorf("%d routes", len(v.Routes))
 	}
 }

@@ -587,12 +587,16 @@ func (m *mapped) detail(ctx context.Context, r *sitemap.Route, limit int) (*Rout
 		return nil, err
 	}
 	if limit == 0 {
-		budget := detailBudget
-		for i, p := range v.Parameters {
-			if budget -= min(len(p.Name), 200); budget < 0 {
-				v.Parameters = v.Parameters[:i]
-				break
-			}
+		size := 0
+		for _, p := range v.Parameters {
+			size += min(len(p.Name), 200)
+		}
+		if size > detailBudget { // those left to try come first in what is cut
+			slices.SortStableFunc(v.Parameters, func(a, b Parameter) int { return min(a.Tried, 1) - min(b.Tried, 1) })
+		}
+		for n := len(v.Parameters); size > detailBudget; n-- {
+			size -= min(len(v.Parameters[n-1].Name), 200)
+			v.Parameters = v.Parameters[:n-1]
 		}
 	}
 	v.Formats, v.Types = r.Formats, r.Types

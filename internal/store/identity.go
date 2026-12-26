@@ -101,9 +101,13 @@ func scanCredential(rows *sql.Rows, first any) (c Credential, err error) {
 
 // CredentialsSince returns every credential recorded after one, those that are no
 // longer in force included.
-func (s *Store) CredentialsSince(ctx context.Context, after int64) (all []Credential, err error) {
+func (s *Store) CredentialsSince(ctx context.Context, after int64) ([]Credential, error) {
+	return s.credentials(ctx, "c.id > ?", after)
+}
+
+func (s *Store) credentials(ctx context.Context, where string, args ...any) (all []Credential, err error) {
 	rows, err := s.reads.QueryContext(ctx, `SELECT c.identity_id, c.id, i.name, c.kind, c.name, c.value, c.source, c.actor, c.at
-		FROM credential c JOIN identity i ON i.id = c.identity_id WHERE c.id > ? ORDER BY c.id`, after)
+		FROM credential c JOIN identity i ON i.id = c.identity_id WHERE `+where+" ORDER BY c.id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +120,12 @@ func (s *Store) CredentialsSince(ctx context.Context, after int64) (all []Creden
 		all = append(all, c)
 	}
 	return all, rows.Err()
+}
+
+// CredentialsOf returns every credential that the identities still there ever had, those
+// that are no longer in force included.
+func (s *Store) CredentialsOf(ctx context.Context) ([]Credential, error) {
+	return s.credentials(ctx, "i.ended_at IS NULL")
 }
 
 // ChangeIdentities replaces some identities by what is given, together, and removes

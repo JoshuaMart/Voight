@@ -16,6 +16,7 @@ import (
 	"github.com/JoshuaMart/voight/internal/jsonpath"
 	"github.com/JoshuaMart/voight/internal/mask"
 	"github.com/JoshuaMart/voight/internal/scope"
+	"github.com/JoshuaMart/voight/internal/sitemap"
 	"github.com/JoshuaMart/voight/internal/store"
 )
 
@@ -62,7 +63,7 @@ var identityName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 // reserved are the names that something else has in a request, a label, or an answer.
 var reserved = []string{
-	Anonymous, "oob", "original", "secret", "cut", "header", "token", "hookd",
+	Anonymous, sitemap.Undeclared, "oob", "original", "secret", "cut", "header", "token", "hookd",
 	mask.Cookie, mask.SetCookie, mask.Authorization, mask.ProxyAuthorization,
 }
 

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/JoshuaMart/voight/internal/store"
 )
 
 func mustMap(t *testing.T, s *Service, actor string, r SitemapRequest) *Sitemap {
@@ -462,5 +464,149 @@ func TestSitemapStaysShort(t *testing.T) {
 	}
 	if r := mustMap(t, s, agent, SitemapRequest{ID: "e1", Limit: 500}).Route; len(r.Parameters) != 200 {
 		t.Errorf("%d parameters", len(r.Parameters))
+	}
+}
+
+// who returns the exchanges of each account that has some, in order.
+func who(t *testing.T, s *Service, accounts ...string) string {
+	t.Helper()
+	var all []string
+	for _, as := range accounts {
+		if found := search(t, s, SearchRequest{As: as}); found != "" {
+			all = append(all, as+": "+found)
+		}
+	}
+	return strings.Join(all, ", ")
+}
+
+// An identity made from all the cookies of a request has ordinary ones too, which others
+// may have.
+func TestOrdinaryCookieIsNobody(t *testing.T) {
+	s := newTest(t)
+	_, request := newShop(t)
+	mustSend(t, s, request("/orders/1", "Cookie: session="+aliceSession+"; lang=fr; _tour=GA1.2.123456789.987654")) // e1
+	mustSend(t, s, request("/orders/2", "Cookie: session="+bobSession+"; lang=en"))                                 // e2
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
+		{Name: "alice", From: "e1", Take: []string{"cookie"}}, {Name: "bob", From: "e2", Take: []string{"cookie"}},
+		{Name: "carol", Hosts: []string{"127.0.0.1"}, Cookies: []string{"uid=1234"}},
+	}})
+	mustSend(t, s, request("/orders/3", "Cookie: session="+aliceSession+"; lang=en"))                       // e3
+	mustSend(t, s, request("/orders/4", "Cookie: lang=fr; _tour=GA1.2.123456789.987654"))                   // e4
+	mustSend(t, s, request("/orders/5", "Cookie: session=of-somebody-else-01; lang=fr"))                    // e5
+	mustSend(t, s, request("/orders/6", "Cookie: uid=1234"))                                                // e6: she has nothing else
+	mustSend(t, s, request("/orders/7", "Cookie: lang=de"))                                                 // e7
+	mustSend(t, s, request("/orders/8", "Cookie: session="+aliceSession+"; uid=1234; tracking_session=ab")) // e8
+	const want = "alice: e8 e3 e1, bob: e2, carol: e8 e6, anonymous: e7 e4, undeclared: e5"
+	if got := who(t, s, "alice", "bob", "carol", Anonymous, "undeclared"); got != want {
+		t.Errorf("got %s\nand not %s", got, want)
+	}
+}
+
+// A token against forged requests is no session, and an empty cookie neither.
+func TestNoSessionIsAnonymous(t *testing.T) {
+	s := newTest(t)
+	_, request := newShop(t)
+	form := func(path, body string, headers ...string) SendRequest {
+		r := request(append([]string{path, "Content-Type: application/x-www-form-urlencoded"}, headers...)...)
+		data := NewBytes([]byte(body))
+		r.Method, r.Body = "POST", &data
+		return r
+	}
+	mustSend(t, s, form("/orders/1", "csrf=the-token-of-alice&note=a", "Cookie: session="+aliceSession)) // e1
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "alice", From: "e1", Take: []string{"cookie.session", "form.csrf"}}}})
+	mustSend(t, s, form("/login", "csrf=one-for-nobody-0123&email=a"))                                                     // e2
+	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"cookie","name":"session","value":""}`)}) // e3
+	mustSend(t, s, form("/orders/1", "csrf=", "Cookie: session=of-somebody-else-01"))                                      // e4
+	const want = "alice: e1, anonymous: e3 e2, undeclared: e4"
+	if got := who(t, s, "alice", Anonymous, "undeclared"); got != want {
+		t.Errorf("got %s\nand not %s", got, want)
+	}
+}
+
+// One that was removed has no request any more, and what it declared can be declared again.
+func TestRemovedIdentityHasNoRequest(t *testing.T) {
+	s := newTest(t)
+	_, request := newShop(t)
+	mustSend(t, s, request("/orders/1", "Cookie: uid=0123456789-of-alice")) // e1
+	declare := func(name string) IdentityRequest {
+		return IdentityRequest{Name: name, From: "e1", Take: []string{"cookie.uid"}}
+	}
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{declare("alcie")}})
+	if got := who(t, s, "alcie", Anonymous); got != "alcie: e1" {
+		t.Fatalf("got %s", got)
+	}
+	mustConfigure(t, s, ConfigureRequest{RemoveIdentities: []string{"alcie"}})
+	if got := routesOf(mustMap(t, s, Owner, SitemapRequest{})); strings.Contains(got, "alcie") {
+		t.Errorf("got %s", got)
+	}
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{declare("alice")}})
+	if got := who(t, s, "alice", Anonymous, "undeclared"); got != "alice: e1" {
+		t.Errorf("got %s", got)
+	}
+	// What an identity had before stays its own.
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "alice", Cookies: []string{"uid=another-one-0123456"}}}})
+	if got := who(t, s, "alice", Anonymous, "undeclared"); got != "alice: e1" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// A list that is cut has the parameters left to try, whatever cuts it.
+func TestCutParametersAreThoseTried(t *testing.T) {
+	s := newTest(t)
+	_, request := newShop(t)
+	name := func(i int) string { return fmt.Sprintf("%s-%02d", strings.Repeat("name", 19), i) }
+	var query []string
+	for i := range 50 {
+		query = append(query, name(i)+"=1")
+	}
+	mustSend(t, s, request("/echo?"+strings.Join(query, "&")))
+	var all []string
+	for i := range 35 {
+		all = append(all, fmt.Sprintf(`{"op":"set","part":"query","name":%q,"value":"2"}`, name(i)))
+	}
+	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, strings.Join(all, ","))})
+	r := mustMap(t, s, agent, SitemapRequest{ID: "e1"}).Route
+	if len(r.Parameters) >= 50 || r.NotTried != 15 {
+		t.Fatalf("%d parameters, %d not tried", len(r.Parameters), r.NotTried)
+	}
+	left := 0
+	for _, p := range r.Parameters {
+		if p.Tried == 0 {
+			left++
+		}
+	}
+	if left != 15 || r.Parameters[0].Name != name(35) {
+		t.Errorf("%d of the 15 left are there, and %s is the first", left, r.Parameters[0].Name)
+	}
+}
+
+// A caller that leaves while an exchange is read does not lose it.
+func TestSurfaceKeepsWhatItCouldNotRead(t *testing.T) {
+	s := newTest(t)
+	_, request := newShop(t)
+	mustSend(t, s, request("/orders/1"))
+	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"path","value":"/orders/2"}`)})
+	mustMap(t, s, Owner, SitemapRequest{})
+	x := &s.project.surface
+	// As if the replay had been seen on its way.
+	x.open[2], x.kept[2] = true, []string{Anonymous}
+	clear(x.recent)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	read := func(ctx context.Context) error {
+		var replay *store.Asked
+		if _, err := s.project.store.EachAsked(t.Context(), 0, 0, []int64{2}, func(a *store.Asked) error { replay = a; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return x.put(ctx, s.project.store, replay)
+	}
+	if err := read(canceled); err == nil {
+		t.Fatal("the original was read for a caller that left")
+	}
+	if !x.open[2] || x.kept[2] == nil {
+		t.Errorf("the exchange is lost: %v, %v", x.open, x.kept)
+	}
+	if err := read(t.Context()); err != nil || len(x.open)+len(x.kept) != 0 {
+		t.Errorf("got %v, %v, %v", err, x.open, x.kept)
 	}
 }

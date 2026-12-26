@@ -229,6 +229,7 @@ func TestIdentityErrors(t *testing.T) {
 	}{
 		"name":         {IdentityRequest{Name: "Bob"}, "cannot name an identity"},
 		"reserved":     {IdentityRequest{Name: "e12"}, "means something else"},
+		"an answer":    {IdentityRequest{Name: "undeclared"}, "means something else"},
 		"nothing":      {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}}, "has no cookie, no header and no token"},
 		"no host":      {IdentityRequest{Name: "eve", Cookies: []string{"a=bcdefgh"}}, "give the hosts"},
 		"empty":        {IdentityRequest{Name: "eve", From: "e1", Take: []string{"cookie.empty"}}, "is empty"},
