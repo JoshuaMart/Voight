@@ -379,3 +379,36 @@ func TestLongPath(t *testing.T) {
 		t.Errorf("%d routes", len(v.Routes))
 	}
 }
+
+// A path that only somebody's tries made up, and that is not there, is no route left to test.
+func TestProbed(t *testing.T) {
+	var h history
+	written := func(c *Call) { c.Written, c.Actor = true, "agent:x" }
+	base := h.add("GET /users/12 200 json")
+	h.replay(base, "DELETE /users/12 405 json")
+	h.replay(base, "GET /admin 404 html")
+	h.add("GET /backup 404 html", written)
+	h.add("GET /backup 0", written) // says nothing more
+	h.add("GET /secret 403 html", written)
+	h.add("GET /silent 0", written)
+	h.add("GET /gone 404 html") // a page of the target asked for it
+	h.replay(base, "GET /users/12 404 json")
+	probed := func() string {
+		var all []string
+		for _, r := range h.View(nil).Routes {
+			if r.Probed() {
+				all = append(all, r.Method+" "+r.Template.String())
+			}
+		}
+		return strings.Join(all, ", ")
+	}
+	if got := probed(); got != "GET /admin, GET /backup, DELETE /users/{id}" {
+		t.Errorf("got %s", got)
+	}
+	// It is one as soon as something is there.
+	h.add("GET /admin 200 html", written)
+	h.add("GET /backup 404 html")
+	if got := probed(); got != "DELETE /users/{id}" {
+		t.Errorf("got %s", got)
+	}
+}

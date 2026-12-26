@@ -31,6 +31,8 @@ type SitemapRequest struct {
 	// tested, "parameter" for those with a parameter that no replay changed, and
 	// "identity" for those that an identity never called.
 	NotTried string `json:"not_tried,omitzero"`
+	// Probed lists the routes set apart instead: see [Route.Probed].
+	Probed bool `json:"probed,omitzero"`
 	// As counts what was tried as this identity only, or as "anonymous".
 	As string `json:"as,omitzero"`
 	// From is the first route to show, to read on, and Limit how many. For one route, Limit
@@ -65,7 +67,8 @@ type Sitemap struct {
 	Count  int     `json:"count"`
 	From   int     `json:"from,omitzero"`
 	Next   int     `json:"next,omitzero"`
-	// Coverage is that of all the routes that the other filters keep, whatever NotTried.
+	// Coverage is that of all the routes that the other filters keep, whatever NotTried
+	// and Probed.
 	Coverage Coverage `json:"coverage"`
 	// As is the identity that the coverage is about, or empty for all together.
 	As string `json:"as,omitzero" mask:"-"`
@@ -79,6 +82,8 @@ type Sitemap struct {
 // A Coverage counts what is left.
 type Coverage struct {
 	Routes int `json:"routes"`
+	// Probed are the routes set apart, which no other number counts.
+	Probed int `json:"probed,omitzero"`
 	// NotReplayed are the routes without a replay, and NotCalled those that an identity
 	// of their host, or nobody signed in, never called.
 	NotReplayed int `json:"not_replayed"`
@@ -98,6 +103,9 @@ type Route struct {
 	Path    string `json:"path"` // /users/{id}
 	// Corrected is true when its path was given by hand.
 	Corrected bool `json:"corrected,omitzero"`
+	// Probed is true when only tries made it up, and every answer was a 404 or a 405.
+	// Nothing is left to test there, and it has no NotCalled.
+	Probed    bool `json:"probed,omitzero"`
 	Exchanges int  `json:"exchanges"`
 	// Called counts the exchanges by identity and status, and NotCalled has the
 	// identities of the host that made none. "undeclared" is somebody that no identity
@@ -150,6 +158,7 @@ type Parameter struct {
 type MethodSeen struct {
 	Method  string `json:"method"`
 	Example string `json:"example" mask:"-"`
+	Probed  bool   `json:"probed,omitzero"` // as for a [Route]
 }
 
 // Replayed is what somebody replayed.
@@ -198,6 +207,7 @@ func (r SitemapRequest) Asks() (about, what string) {
 	w.value("method", r.Method)
 	w.value("type", r.Type)
 	w.value("not tried", r.NotTried)
+	w.flag("probed", r.Probed)
 	w.value("as", r.As)
 	w.number("from", int64(r.From))
 	w.number("limit", int64(r.Limit))
@@ -228,7 +238,7 @@ func (r *SitemapRequest) correction() (c *correction, shown int64, err error) {
 		return nil, 0, nil
 	case given > 1:
 		return nil, 0, invalid(`give one of "merge", "split" and "undo"`)
-	case r.ID != "" || r.Host+r.Path+r.Method+r.Type+r.NotTried != "":
+	case r.ID != "" || r.Host+r.Path+r.Method+r.Type+r.NotTried != "" || r.Probed:
 		return nil, 0, invalid("a correction goes alone: it says itself which routes it changes")
 	case r.All && r.Split == "":
 		return nil, 0, invalid(`"all" goes with "split"`)
@@ -260,7 +270,7 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 		return nil, err
 	}
 	if r.ID != "" {
-		if r.Host+r.Path+r.Method+r.Type+r.NotTried != "" || r.From != 0 {
+		if r.Host+r.Path+r.Method+r.Type+r.NotTried != "" || r.Probed || r.From != 0 {
 			return nil, invalid("the filters are for a list, and %s is the route of one exchange", r.ID)
 		}
 		if shown, err = parseExchangeID(r.ID); err != nil {
@@ -278,6 +288,8 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 	switch {
 	case !slices.Contains([]string{"", leftRoute, leftParameter, leftIdentity}, r.NotTried):
 		return nil, invalid(`"not_tried" is "route", "parameter" or "identity"`)
+	case r.Probed && r.NotTried != "":
+		return nil, invalid(`nothing is left to try on the routes of "probed": give it without "not_tried"`)
 	case r.From < 0:
 		return nil, invalid("the first route to show is 0 or after")
 	case r.Limit < 0 || r.Limit > maxRoutes:
@@ -395,15 +407,21 @@ func (m *mapped) list(ctx context.Context, answer *Sitemap, r SitemapRequest, ho
 				uncalled = nil // its secrets do not go to this host
 			}
 		}
-		c := &answer.Coverage
-		c.Routes++
-		c.Parameters += len(route.Params)
-		c.NotTried += len(untried)
-		if replays == 0 {
-			c.NotReplayed++
+		if c := &answer.Coverage; route.Probed() {
+			c.Probed++
+		} else {
+			c.Routes++
+			c.Parameters += len(route.Params)
+			c.NotTried += len(untried)
+			if replays == 0 {
+				c.NotReplayed++
+			}
+			if len(uncalled) > 0 {
+				c.NotCalled++
+			}
 		}
-		if len(uncalled) > 0 {
-			c.NotCalled++
+		if route.Probed() != r.Probed {
+			continue
 		}
 		if r.NotTried == leftRoute && replays > 0 || r.NotTried == leftParameter && len(untried) == 0 || r.NotTried == leftIdentity && len(uncalled) == 0 {
 			continue
@@ -545,6 +563,9 @@ func (m *mapped) route(ctx context.Context, r *sitemap.Route, accounts []string,
 		Path: strings.Join(path, "/"), Corrected: r.Fix != 0, Exchanges: r.Exchanges(), NotCalled: r.Uncalled(accounts),
 		Replays: m.replays(r), Called: []Called{}, Parameters: []Parameter{}, ParameterCount: len(r.Params), NotTried: len(r.Untried(m.as)),
 	}
+	if line.Probed = r.Probed(); line.Probed {
+		line.NotCalled = nil
+	}
 	// The identities in the order that they are listed in, then the others.
 	names := slices.Clone(accounts)
 	for _, name := range slices.Sorted(maps.Keys(r.Statuses)) {
@@ -601,7 +622,7 @@ func (m *mapped) detail(ctx context.Context, r *sitemap.Route, limit int) (*Rout
 	}
 	v.Formats, v.Types = r.Formats, r.Types
 	for _, other := range m.view.Methods(r) {
-		v.Methods = append(v.Methods, MethodSeen{Method: other.Method, Example: exchangeID(other.Example)})
+		v.Methods = append(v.Methods, MethodSeen{Method: other.Method, Example: exchangeID(other.Example), Probed: other.Probed()})
 	}
 	named := places(m.path(r), r)
 	for _, actor := range r.Actors() {

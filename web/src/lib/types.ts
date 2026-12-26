@@ -411,7 +411,7 @@ export interface Sitemap {
 	count: number;
 	/** Where to read on, absent at the end. */
 	next?: number;
-	coverage: { routes: number; not_replayed: number; not_called: number; parameters: number; not_tried: number };
+	coverage: { routes: number; probed?: number; not_replayed: number; not_called: number; parameters: number; not_tried: number };
 	not_sent?: number;
 }
 
@@ -425,6 +425,8 @@ export interface Route {
 	method: string;
 	path: string;
 	corrected?: boolean;
+	/** Only tries made it up, and every answer was a 404 or a 405. */
+	probed?: boolean;
 	exchanges: number;
 	called: { as: string; statuses: Record<string, number> }[];
 	not_called?: string[];
@@ -435,7 +437,7 @@ export interface Route {
 	// Only for the one asked for.
 	formats?: string[];
 	types?: string[];
-	methods?: { method: string; example: string }[];
+	methods?: { method: string; example: string; probed?: boolean }[];
 	replayed?: { actor: string; count: number; changed?: { part: string; name?: string; count: number }[]; same?: number }[];
 	written?: { actor: string; count: number }[];
 	exchange?: Exchange;

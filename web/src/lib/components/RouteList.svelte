@@ -32,10 +32,10 @@
 		{#each r.called as who (who.as)}<span class="mr-3" title={Object.entries(who.statuses).map(([s, n]) => `${n} \u00d7 ${s === '0' ? 'no answer' : s}`).join(', ')}>{who.as} <span class="text-muted-foreground">{statusesOf(who.statuses).join(' ')}</span></span>{/each}
 		{#if r.not_called}<span class="text-muted-foreground">never {r.not_called.join(', ')}</span>{/if}
 	</span>
-	<span class={['text-right', !r.replays && 'text-muted-foreground']}>{r.replays || 'none'}</span>
+	<span class={['text-right', !r.replays && 'text-muted-foreground']}>{r.replays || (r.probed ? '' : 'none')}</span>
 	<!-- What is left stands out, and what was tried steps back. -->
 	<span class="truncate font-mono text-xs">
-		{#each p.left as x, i (i)}<span class="mr-2.5">{nameOf(x)}</span>{/each}{#if p.moreLeft}<span class="mr-2.5 font-sans">+{p.moreLeft}</span>{/if}
+		{#each p.left as x, i (i)}<span class={['mr-2.5', r.probed && 'text-muted-foreground']}>{nameOf(x)}</span>{/each}{#if p.moreLeft}<span class="mr-2.5 font-sans">+{p.moreLeft}</span>{/if}
 		{#each p.tried as x, i (i)}<span class="text-muted-foreground mr-2.5 line-through">{nameOf(x)}</span>{/each}{#if p.moreTried}<span class="text-muted-foreground font-sans">+{p.moreTried} tried</span>{/if}
 	</span>
 {/snippet}
@@ -50,7 +50,7 @@
 				{#if sitemap.error}<p class="text-muted-foreground px-4 py-3">{sitemap.error}</p>
 				{:else if sitemap.loaded && sitemap.routes.length === 0}
 					<p class="text-muted-foreground px-4 py-3">
-						{#if sitemap.asked.left && c?.routes}Nothing left here.{:else if Object.values(sitemap.asked).some(Boolean)}No route matches.{:else}No route yet. They come from what goes through Voight: it does not crawl.{/if}
+						{#if sitemap.asked.left === 'probed'}Every path tried so far has something.{:else if sitemap.asked.left && c?.routes}Nothing left here.{:else if Object.values(sitemap.asked).some(Boolean)}No route matches.{:else}No route yet. They come from what goes through Voight: it does not crawl.{/if}
 					</p>
 				{/if}
 				{#each sitemap.routes as r, i (r.scheme + r.host + r.port + r.method + r.path + r.example)}

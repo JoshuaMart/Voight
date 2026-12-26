@@ -49,20 +49,21 @@ var tools = []tool{
 "json":{"type":"string","description":"show the value at a path: user.roles[0]"},
 "message":{"type":"integer"}}}`},
 
-	{"sitemap", `List the routes seen so far, and what was not tried: routes never replayed, parameters no replay changed, identities that never called. A route has the id of any of its exchanges: give it for all the details. "Tried" says that another value was sent, never that it is safe.`, `{"type":"object","additionalProperties":false,"properties":{
+	{"sitemap", `List the routes seen, and what was not tried: routes never replayed, parameters no replay changed, identities that never called. A route has the id of any of its exchanges: give it for details. "Tried" says that another value was sent, never that it is safe.`, `{"type":"object","additionalProperties":false,"properties":{
 "id":{"type":"string"},
-"not_tried":{"enum":["route","parameter","identity"],"description":"only the routes with this left"},
-"as":{"type":"string","description":"count only its tries: an identity, or anonymous"},
+"not_tried":{"enum":["route","parameter","identity"],"description":"with this left"},
+"probed":{"type":"boolean","description":"what tries made up, all 404 or 405"},
+"as":{"type":"string","description":"count only the tries of this identity"},
 "host":{"type":"string"},
 "path":{"type":"string","description":"a part: users/{id}"},
 "method":{"type":"string"},
 "type":{"type":"string"},
 "from":{"type":"integer","description":"to read on"},
 "limit":{"type":"integer"},
-"merge":{"type":"array","items":{"type":"string"},"description":"exchanges whose routes are one"},
-"split":{"type":"string","description":"an exchange whose path is a route of its own"},
-"all":{"type":"boolean","description":"split: each path of the route"},
-"undo":{"type":"string","description":"an exchange of a corrected route"}}}`},
+"merge":{"type":"array","items":{"type":"string"},"description":"exchanges of one route"},
+"split":{"type":"string","description":"an exchange to take out of its route"},
+"all":{"type":"boolean","description":"split: each path"},
+"undo":{"type":"string","description":"a corrected route"}}}`},
 
 	{"replay", `Send a recorded request again with edits, and see what differs from the original. What no edit names keeps its bytes. Redirects are shown, not followed. Examples of edits:
 {"op":"set","part":"query","name":"id","value":"2"}

@@ -230,7 +230,14 @@ type Route struct {
 	rank   int // of the example
 	params map[Param]*Tried
 	fields map[*Fields]bool // those seen, true when something else than a replay had them
+	// real is true when something says that the route is there, and absent when an answer
+	// said that it is not.
+	real, absent bool
 }
+
+// Probed reports whether only tries made the route up, a replay or a request that somebody
+// wrote, and every answer was that the path or the method is not there.
+func (r *Route) Probed() bool { return r.absent && !r.real }
 
 // Exchanges is how many calls the route has.
 func (r *Route) Exchanges() int { return len(r.calls) }
@@ -612,6 +619,11 @@ func stands(path []string, o *compared) bool {
 func (r *Route) add(at int32, c *Call, path []string, original *compared) {
 	r.calls = append(r.calls, at)
 	replay := c.Original != nil
+	if absent := c.Status == 404 || c.Status == 405; absent && (replay || c.Written) {
+		r.absent = true
+	} else if absent || c.Status != 0 || !replay && !c.Written {
+		r.real = true
+	}
 	success := c.Status >= 200 && c.Status < 300
 	rank := 1
 	switch {

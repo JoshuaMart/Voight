@@ -203,6 +203,9 @@ func TestWhatIsLeft(t *testing.T) {
 	run(false, "replay", one, "--set", "path=/api/invoices/48217")
 	run(false, "replay", export, "--set", "json:invoices[0]=48210")
 	run(false, "replay", first("--path", "/api/me", "--method", "GET"), "--as", "anonymous")
+	// Nor does what is not there: a method, a path.
+	run(false, "replay", one, "--set", "method=DELETE")
+	run(false, "send", site+"/backup.zip")
 	run(true, "replay", export, "--set", "json:format=xml", "--to", "http://127.0.0.1:1")
 	run(true, "replay", export, "--set", "json:format=xml", "--remove", "cookie:sid", "--to", "http://localhost:1")
 

@@ -30,6 +30,8 @@ Un paramètre est essayé quand un rejeu a envoyé une autre valeur que l'origin
 
 Une requête qui n'est pas partie ne compte pas : refusée par le scope, ou cible injoignable. Une requête écrite à la main non plus, puisqu'elle n'a pas d'original. Elle est signalée à part.
 
+Un chemin ou une méthode que seuls des essais ont inventés, et qui n'a répondu que 404 ou 405, est mis à part : il ne compte pas dans ce qui reste à tester. Il revient dans la liste dès que quelque chose y répond.
+
 ## Demander ce qui reste
 
 | Question | Commande |
@@ -38,6 +40,7 @@ Une requête qui n'est pas partie ne compte pas : refusée par le scope, ou cibl
 | Où reste-t-il un paramètre jamais modifié ? | `voight sitemap --not-tried parameter` |
 | Quelles routes une identité n'a-t-elle jamais appelées ? | `voight sitemap --not-tried identity` |
 | Qu'est-ce que bob n'a pas essayé ? | `voight sitemap --not-tried parameter --as bob` |
+| Qu'est-ce que les essais ont cherché sans rien trouver ? | `voight sitemap --probed` |
 | Que sait-on de la route de `e412` ? | `voight sitemap e412` |
 
 L'agent pose les mêmes questions avec son outil. Dans l'[interface](ui.md), l'écran « Sitemap » mène d'une route à ses échanges et au repeater.

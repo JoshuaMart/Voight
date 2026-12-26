@@ -46,6 +46,9 @@ func (w *writer) routes(m *service.Sitemap) {
 	case left > 0:
 		w.line("cut: %d of %d routes left, read on with the same filters and --from %d", left, m.Count, m.Next)
 	}
+	if c.Probed > 0 && (len(m.Routes) == 0 || !m.Routes[0].Probed) {
+		w.line("set apart: %d that only tries made up, all answered 404 or 405. List them with: sitemap --probed", c.Probed)
+	}
 }
 
 func routeName(r *service.Route) string {
@@ -70,6 +73,9 @@ func parameter(p *service.Parameter) string {
 
 func routeLine(r *service.Route) string {
 	parts := []string{r.Example, routeName(r), calls(r.Called)}
+	if r.Probed {
+		return strings.Join(parts, "  ")
+	}
 	if len(r.NotCalled) > 0 {
 		parts = append(parts, "never as "+strings.Join(r.NotCalled, ", "))
 	}
@@ -118,8 +124,15 @@ func (w *writer) route(r *service.Route, as string) {
 		corrected = "  path corrected by hand"
 	}
 	w.line("%s  %s%s", routeName(r), plural(r.Exchanges, "exchange"), corrected)
+	if r.Probed {
+		w.line("set apart: only tries made it up, all answered 404 or 405. Nothing is left to test there")
+	}
 	for _, m := range r.Methods {
-		w.line("other method: %s  %s", inline(m.Method), m.Example)
+		apart := ""
+		if m.Probed {
+			apart = "  only tries, all 404 or 405"
+		}
+		w.line("other method: %s  %s%s", inline(m.Method), m.Example, apart)
 	}
 	for _, c := range r.Called {
 		w.line("called as %s: %s", c.As, statuses(c.Statuses))
@@ -143,6 +156,9 @@ func (w *writer) route(r *service.Route, as string) {
 	for i := range r.Parameters {
 		p := &r.Parameters[i]
 		line := parameter(p) + ": NOT TRIED" + by
+		if r.Probed {
+			line = parameter(p)
+		}
 		if p.Tried > 0 {
 			line = fmt.Sprintf("%s: tried by %s%s", parameter(p), plural(p.Tried, "replay"), by)
 		}
@@ -161,7 +177,7 @@ func (w *writer) route(r *service.Route, as string) {
 	if left := r.ParameterCount - len(r.Parameters); left > 0 {
 		w.line("cut: %d more parameters, and those not tried come first. Read them with: sitemap %s --limit %d", left, r.Example, r.ParameterCount)
 	}
-	if r.Replays == 0 {
+	if r.Replays == 0 && !r.Probed {
 		w.line("NOT REPLAYED%s", by)
 	}
 	for _, one := range r.Replayed {

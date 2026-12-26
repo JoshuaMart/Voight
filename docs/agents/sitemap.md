@@ -51,6 +51,8 @@ Siblings counted at one place, with one method, status, and type:
 | A request without a base | No try: nothing says what it differs from. It is counted apart, as written |
 | A request that did not leave | Nothing, only counted. After a crash, one that may not have left is not known to have |
 
+A route that only tries made up, and that answered nothing but 404 or 405, is set apart (`Route.Probed`): a `DELETE` on an invoice, a guessed path. Else each guess would add to what is left to test. No number of the coverage has it but `probed`, no question lists it, and `--probed` does. It goes back among the others by itself once the browser asks for it or once something else answers, a 403 included. A try without an answer says nothing either way.
+
 An array counts as one parameter, `items[].id`. The output says "tried", never "safe".
 
 An exchange belongs to the identities whose values its bytes have, past ones included, whoever sent it (`surface.accounts`):

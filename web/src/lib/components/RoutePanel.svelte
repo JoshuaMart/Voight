@@ -45,6 +45,7 @@
 		{#if r}
 			<span class="mr-3 truncate font-mono text-xs" title={r.path}><span class="text-muted-foreground">{r.method}</span>&ensp;{r.path}</span>
 			{#if r.corrected}<span class="text-muted-foreground mr-2">corrected</span>{/if}
+			{#if r.probed}<span class="text-muted-foreground mr-2" title="Only tries made it up, and every answer was a 404 or a 405">nothing there</span>{/if}
 		{/if}
 		<span class="ml-auto"></span>
 		{#if r}
@@ -84,7 +85,7 @@
 						<div class={[table, 'h-7 border-t border-border/60']} style={across}>
 							<span class="text-muted-foreground">{p.part}</span>
 							<span class="truncate font-mono text-xs" title={p.name}>{nameOf(p)}{#if p.added}<span class="text-muted-foreground font-sans">&ensp;only in replays</span>{/if}</span>
-							<span class={['text-right', p.tried ? 'text-muted-foreground' : '']}>{p.tried || 'not tried'}</span>
+							<span class={['text-right', p.tried ? 'text-muted-foreground' : '']}>{p.tried || (r.probed ? '' : 'not tried')}</span>
 							{#each accounts as name (name)}<span class="text-muted-foreground text-right">{p.as?.[name] ?? '\u00b7'}</span>{/each}
 						</div>
 					{/each}
@@ -112,7 +113,7 @@
 						<button class="flex max-w-full items-center gap-2 leading-6 hover:underline" onclick={() => (history.select(r.example), goto('/'))}><span class="text-muted-foreground">{r.example}</span><span class="truncate font-mono text-xs">{r.exchange.path}</span><StatusText exchange={r.exchange} /></button>
 					{/if}
 					{#if r.formats || r.types}<p class="text-muted-foreground truncate leading-6">{[r.formats && 'sends ' + r.formats.join(', '), r.types && 'answers ' + r.types.join(', ')].filter(Boolean).join('; ')}</p>{/if}
-					{#if r.methods}<p class="leading-6"><span class="text-muted-foreground">Also seen:</span>{#each r.methods as m (m.method)}<button class="ml-2 font-mono text-xs hover:underline" onclick={() => show(m.example)}>{m.method}</button>{/each}</p>{/if}
+					{#if r.methods}<p class="leading-6"><span class="text-muted-foreground">Also seen:</span>{#each r.methods as m (m.method)}<button class="ml-2 font-mono text-xs hover:underline" onclick={() => show(m.example)} title={m.probed ? 'Only tries, all answered 404 or 405' : undefined}><span class={[m.probed && 'text-muted-foreground']}>{m.method}</span></button>{/each}</p>{/if}
 				</div>
 			</section>
 		</div>

@@ -3,7 +3,7 @@ import { joined } from './sitemap.js';
 import type { Route, Sitemap } from './types.js';
 
 export interface Asked {
-	/** What is left: a route never replayed, a parameter, an identity, or all. */
+	/** What is left: a route never replayed, a parameter, an identity, or all. "probed" has those set apart. */
 	left: string;
 	as: string;
 	host: string;
@@ -69,7 +69,7 @@ class Routes {
 
 	#request() {
 		const { left, as, host, path } = this.asked;
-		return { ...(left && { not_tried: left }), ...(as && { as }), ...(host && { host }), ...(path && { path }) };
+		return { ...(left === 'probed' ? { probed: true } : left && { not_tried: left }), ...(as && { as }), ...(host && { host }), ...(path && { path }) };
 	}
 
 	/** Reads after a change of the project, not at each one: a browser makes many. */

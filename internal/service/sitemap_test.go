@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -608,5 +610,61 @@ func TestSurfaceKeepsWhatItCouldNotRead(t *testing.T) {
 	}
 	if err := read(t.Context()); err != nil || len(x.open)+len(x.kept) != 0 {
 		t.Errorf("got %v, %v, %v", err, x.open, x.kept)
+	}
+}
+
+// What tries made up and that is not there stays apart from what is left to test.
+func TestSitemapSetsProbesApart(t *testing.T) {
+	s := newTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case !strings.HasPrefix(r.URL.Path, "/orders/"):
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method != "GET":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/orders/1?q=a"}) // e1
+	before := mustMap(t, s, agent, SitemapRequest{}).Coverage
+	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"method","value":"DELETE"}`)})              // e2
+	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"path","value":"/static/../etc/passwd"}`)}) // e3
+	mustSend(t, s, SendRequest{URL: server.URL + "/admin?debug=1"})                                                          // e4
+	m := mustMap(t, s, agent, SitemapRequest{})
+	compareText(t, "the routes", routesOf(m), "e1 GET /orders/{id} | anonymous:[200] | never [] | 0 replays | path {id}=0 query q=0\n")
+	if before.Probed != 0 || m.Coverage.Probed != 3 || m.Count != 1 {
+		t.Errorf("got %+v, then %+v", before, m)
+	}
+	if m.Coverage.Probed = 0; m.Coverage != before {
+		t.Errorf("got %+v, and not %+v", m.Coverage, before)
+	}
+	for _, left := range []string{leftRoute, leftParameter, leftIdentity} {
+		if m := mustMap(t, s, agent, SitemapRequest{NotTried: left}); strings.Contains(routesOf(m), "admin") || strings.Contains(routesOf(m), "DELETE") {
+			t.Errorf("%s: got %s", left, routesOf(m))
+		}
+	}
+	m = mustMap(t, s, agent, SitemapRequest{Probed: true})
+	var got []string
+	for _, r := range m.Routes {
+		got = append(got, fmt.Sprintf("%s %s %s %t %v", r.Example, r.Method, r.Path, r.Probed, r.NotCalled))
+	}
+	compareText(t, "those apart", strings.Join(got, "\n"), "e4 GET /admin true []\ne2 DELETE /orders/{id} true []\ne3 GET /static/../etc/passwd true []")
+	if m.Count != 3 || m.Coverage.Probed != 3 || m.Coverage.Routes != 1 {
+		t.Errorf("got %+v", m)
+	}
+	if m := mustMap(t, s, agent, SitemapRequest{Path: "admin"}); m.Count != 0 || m.Coverage.Probed != 1 {
+		t.Errorf("got %+v", m)
+	}
+	if r := mustMap(t, s, agent, SitemapRequest{ID: "e2"}).Route; r == nil || !r.Probed || len(r.Methods) != 1 || r.Methods[0].Probed {
+		t.Errorf("got %+v", r)
+	}
+	if r := mustMap(t, s, agent, SitemapRequest{ID: "e1"}).Route; r.Probed || len(r.Methods) != 1 || !r.Methods[0].Probed {
+		t.Errorf("got %+v", r)
+	}
+	if got := search(t, s, SearchRequest{Route: "e2"}); got != "e2" {
+		t.Errorf("got %s", got)
+	}
+	if _, err := s.Sitemap(t.Context(), agent, SitemapRequest{Probed: true, NotTried: leftRoute}); kindOf(err) != KindInvalid {
+		t.Errorf("got %v", err)
 	}
 }

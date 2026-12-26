@@ -41,7 +41,8 @@
 		{ left: '', name: 'All', count: c?.routes },
 		{ left: 'route', name: 'Never replayed', count: c?.not_replayed },
 		{ left: 'parameter', name: 'Parameters not tried', count: c?.not_tried },
-		{ left: 'identity', name: 'Identity not used', count: c?.not_called }
+		{ left: 'identity', name: 'Identity not used', count: c?.not_called },
+		...(c?.probed || sitemap.asked.left === 'probed' ? [{ left: 'probed', name: 'Nothing there', count: c?.probed }] : [])
 	]);
 
 	$effect(() => {
@@ -86,11 +87,11 @@
 <svelte:window onkeydown={key} />
 
 <div class="flex h-full flex-col">
-	<header class="flex h-[52px] shrink-0 items-center gap-2 border-b pr-3 pl-4 whitespace-nowrap">
+	<header class="flex h-[52px] shrink-0 items-center gap-1 min-[1400px]:gap-2 border-b pr-3 pl-4 whitespace-nowrap">
 		<h1 class="mr-2 text-sm font-semibold">Sitemap</h1>
 		{#each questions as q (q.left)}
 			<button
-				class={['text-muted-foreground hover:text-foreground flex h-8 items-center gap-1.5 rounded-lg px-2.5', sitemap.asked.left === q.left && 'bg-muted text-foreground']}
+				class={['text-muted-foreground hover:text-foreground flex h-8 items-center gap-1.5 rounded-lg px-1.5 min-[1400px]:px-2.5', sitemap.asked.left === q.left && 'bg-muted text-foreground']}
 				aria-pressed={sitemap.asked.left === q.left}
 				onclick={() => sitemap.set({ left: q.left })}>{q.name}{#if q.count !== undefined}<span class="text-muted-foreground">{q.count}</span>{/if}</button
 			>
@@ -103,10 +104,10 @@
 			</Select.Root>
 		{/if}
 		<Select.Root type="single" value={sitemap.asked.as} onValueChange={(as) => sitemap.set({ as })}>
-			<Select.Trigger aria-label="Tried as">{sitemap.asked.as ? 'Tried as ' + sitemap.asked.as : 'Tried as anyone'}</Select.Trigger>
+			<Select.Trigger aria-label="Tried as">{'As ' + (sitemap.asked.as || 'anyone')}</Select.Trigger>
 			<Select.Content>{#each ['', ...history.identities.map((i) => i.name), 'anonymous'] as as (as)}<Select.Item value={as} label={as || 'Anyone'} />{/each}</Select.Content>
 		</Select.Root>
-		<InputGroup.Root class="w-56 min-[1400px]:w-72">
+		<InputGroup.Root class="w-56 min-w-28 min-[1400px]:w-72">
 			<InputGroup.Input bind:ref={field} bind:value={text} oninput={typed} placeholder="Part of a path" aria-label="Part of a path" spellcheck={false} />
 			<InputGroup.Addon><SearchIcon /></InputGroup.Addon>
 		</InputGroup.Root>
