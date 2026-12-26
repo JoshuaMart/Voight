@@ -27,4 +27,6 @@ The attack is a sequence as an agent writes it:
 | HTTP/2, one request after the other | 68 of 100, 7.7 credits | 58 of 100, 3.4 credits |
 | HTTP/1.1, 20 connections, the last bytes at the same time | 100 of 100, 5.2 credits | 51 of 100, 1.8 credits |
 
-The check command plays 20 cards for each, and fails when the single packet wins fewer than 9 in 10. It asserts nothing of the other two: they depend on the network. That the ends are in one packet is proven elsewhere, by a capture: see [HTTP/2](../../docs/agents/http2.md#single-packet-attack).
+In a Linux container on the same machine, 50 cards a line, the single packet won 50 and 49 times, the requests one after the other 42 and 36, the last bytes 49 and 35.
+
+The check command plays 20 cards for each, and fails when the single packet wins fewer than 9 in 10 with queries of 1 ms. The rest is measured and not asserted: it depends on the network and on the load of the machine. That the ends are in one packet is proven elsewhere, by a capture: see [HTTP/2](../../docs/agents/http2.md#single-packet-attack).
