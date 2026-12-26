@@ -1,6 +1,6 @@
 # Wire format
 
-How the engine represents a request. Owner page: [Moteur brut](../briques/moteur.md).
+How the engine represents a request of HTTP/1.1. For HTTP/2, see [HTTP/2](http2.md#a-message). Owner page: [Moteur brut](../briques/moteur.md).
 
 ## Bytes first
 
@@ -36,6 +36,7 @@ The parser accepts anything and never fails on malformed input: it returns what 
 | Ambiguous framing | Both `Content-Length` and `Transfer-Encoding`, two lengths, or a request whose `Transfer-Encoding` does not end with `chunked` |
 | Odd header | Space before the colon, folded line, NUL, empty name |
 | No `Host`, or several | |
+| Odd field, in HTTP/2 | Upper case, a line break in a value, a pseudo-header missing or repeated, `transfer-encoding` |
 
 Notices are information. They never block a send.
 

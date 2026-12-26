@@ -37,6 +37,14 @@ This JSON is the form of the API. In Go, see `engine/sequence.go`. A plain reque
 | `barrier` | Blocks until every connection that names this barrier has reached it, then releases them together. Once per connection: another round needs another name |
 | `close` | Closes the connection. Implied after the last step |
 
+A connection with `"protocol": "h2"` speaks [HTTP/2](http2.md), and has three more. On it, `send` writes raw bytes between the frames.
+
+| Step | Effect |
+| --- | --- |
+| `request` | Opens a stream with its fields, body and trailers as given. `hold` keeps its end back, and `ignore_window` sends the body whatever the peer allows |
+| `release` | Sends the ends of the streams held, in one packet |
+| `frames` | Writes frames as given, in one write |
+
 ## Execution
 
 | Rule | Why |
@@ -73,6 +81,8 @@ This JSON is the form of the API. In Go, see `engine/sequence.go`. A plain reque
 A send is not a request. Last-byte sync writes one request in two sends, and pipelining writes several requests in one. So the engine joins all the bytes sent on a connection, reads the requests in them, and pairs the response n with the request n. An interim 1xx pairs with the request that its final response answers.
 
 Requests are delimited by their declared framing: chunks when `Transfer-Encoding` says so, else `Content-Length`, else no body. When the framing is ambiguous the target may have read them differently, and a desync breaks the order on purpose. The pairing is then marked `assumed`: when the numbers of requests and responses differ, when bytes are left over, when a notice about framing exists, or when a response came before its request. No code may treat an assumed pair as a fact.
+
+In HTTP/2 the number of the stream makes the pair, and only a response that came before its request is `assumed`.
 
 ## Proving a desync
 

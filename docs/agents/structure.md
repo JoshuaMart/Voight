@@ -43,6 +43,7 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | --- | --- | --- |
 | Connection, `Dial` | The live proxy | Opened with the caller's dialer. Writes the bytes given as they come, and reads responses as a stream: head first, then the body as it arrives. The caller decides when it closes |
 | `NewRequestReader` | The live proxy, on the browser's side | Reads requests as a stream, head first, with the same scanners. It writes nothing |
+| `Session`, `Stream` | The live proxy, on both sides, in HTTP/2 | See [HTTP/2](http2.md#one-connection-two-uses) |
 | Sequence, `Run` | Everything else | Built on connections. Runs the [steps](sequences.md#steps), then closes everything |
 
 Both share the parser, the notices, and the rule that nothing is fixed or retried. A sequence uses `Conn` only: one with a socket of its own would be a second engine.
@@ -53,7 +54,7 @@ Without a TLS configuration, `TLSConfig` accepts any certificate and any version
 
 A host that is not ASCII is dialed, and sent as SNI, in Punycode. The bytes of the request do not change.
 
-A caller that must survive its own crash gives an `Observer`: the engine reports each write and each byte received as they happen. It then reads what it kept with a `Transcript`, which `Run` uses too, so that a recovered sequence is paired by the same code.
+A caller that must survive its own crash gives an `Observer`: the engine reports each write and each byte received as they happen. It then reads what it kept with a `Transcript`, or a `StreamTranscript` in HTTP/2, which `Run` uses too, so that a recovered sequence is paired by the same code.
 
 ## Local API
 

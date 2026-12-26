@@ -37,19 +37,23 @@ type Sequence struct {
 // and never reused.
 type Connection struct {
 	// ID names the connection in the results. It is unique in the sequence.
-	ID    string
-	Steps []Step
+	ID string
+	// Protocol is [ProtocolHTTP1], also when empty, or [ProtocolHTTP2]. The second
+	// is asked for in the TLS handshake, unless the target has a TLS configuration of
+	// its own, and spoken from the start without TLS.
+	Protocol string
+	Steps    []Step
 }
 
 // A Step is one of [Send], [Read], [Sleep], [Signal], [Wait], [Barrier] and
-// [Close].
+// [Close], and on a connection of HTTP/2 [Submit], [Release] and [Frames] too.
 //
 // The Timeout of a step that waits bounds that step. Zero leaves it to the
 // timeout of the sequence.
 type Step interface{ step() }
 
 // Send writes bytes, which need not be a whole request. It does not wait for a
-// response.
+// response. On a connection of HTTP/2, they are frames, as they are.
 type Send struct {
 	// Data is sent as given. It must not change while the sequence runs.
 	Data []byte
@@ -62,6 +66,7 @@ type Send struct {
 }
 
 // Read waits for a number of complete responses. Interim responses do not count.
+// In HTTP/2 a stream that the peer resets will not have one, and is not waited for.
 type Read struct {
 	Responses int
 	Timeout   time.Duration
@@ -89,6 +94,39 @@ type Barrier struct {
 // Close closes the connection. It is implied after the last step.
 type Close struct{}
 
+// Submit sends a request on a new stream of a connection of HTTP/2. It returns once
+// the request has left, which takes as long as the peer lets the body come.
+type Submit struct {
+	// Fields are written as given and in this order, pseudo-headers included,
+	// whatever they contain. Nothing is added.
+	Fields []Field
+	// Body goes in DATA frames, as large as the peer accepts, and Trailers after it.
+	Body     []byte
+	Trailers []Field
+	// Hold keeps back what ends the stream, until a [Release]: the last byte of the
+	// body, the trailers, or an empty frame without either.
+	Hold bool
+	// IgnoreWindow sends the body whatever the peer lets come.
+	IgnoreWindow bool
+}
+
+// Release sends the ends of all the streams held on the connection, in one write:
+// the single-packet attack. Before, it waits for what was sent to be there: a time,
+// then the answer to a ping, at most a second.
+type Release struct {
+	// Settle is the time to wait first. Zero stands for [DefaultSettle], and a
+	// negative one for none.
+	Settle time.Duration
+}
+
+// DefaultSettle leaves the time to a front end to pass the requests on, before
+// their ends come.
+const DefaultSettle = 100 * time.Millisecond
+
+// Frames writes frames of HTTP/2 as given, in one write. The windows of the peer
+// are not looked at.
+type Frames struct{ Frames []Frame }
+
 func (Send) step()    {}
 func (Read) step()    {}
 func (Sleep) step()   {}
@@ -96,6 +134,9 @@ func (Signal) step()  {}
 func (Wait) step()    {}
 func (Barrier) step() {}
 func (Close) step()   {}
+func (Submit) step()  {}
+func (Release) step() {}
+func (Frames) step()  {}
 
 // Outcome is how a step or a connection ended. None is an error.
 type Outcome string
@@ -146,7 +187,8 @@ type ConnectionResult struct {
 	Info ConnInfo
 	// Steps has one result for each step.
 	Steps []StepResult
-	// Sent is all the bytes written, in one piece.
+	// Sent is all the bytes written, in one piece. In HTTP/2, those are frames, with
+	// the ones that the protocol asks for.
 	Sent []byte
 	// Reading is the requests and responses found, and what is left over once the
 	// responses that the steps asked for are read. Add a [Sleep] or a [Read] to
@@ -157,6 +199,8 @@ type ConnectionResult struct {
 	Outcome Outcome
 	EndedAt time.Time
 	Err     error
+	// GoAway is the last one that the peer sent, in HTTP/2.
+	GoAway *GoAway
 }
 
 // A StepResult is what one step did.
@@ -170,6 +214,14 @@ type StepResult struct {
 	Responses int
 	// Err is why a [Send] stopped, or why the connection of a [Read] ended.
 	Err error
+	// Stream is the one that a [Submit] opened, and Unsent how many bytes of its body
+	// did not leave. Those that it holds are not counted.
+	Stream uint32
+	Unsent int
+	// Released is how many streams a [Release] ended, and Packets how many TCP
+	// segments of a usual size their ends take at least. More than one is no
+	// single-packet attack: the ends may come apart.
+	Released, Packets int
 }
 
 // A Write is one write to a connection. It says nothing of the packets.
@@ -190,8 +242,13 @@ type Exchange struct {
 	// Assumed is true when the peer may have paired them differently: the numbers
 	// of requests and responses differ, bytes are left over, the end of a message
 	// is ambiguous, or the response came before its request. Such a pair is not a
-	// fact.
+	// fact. In HTTP/2 the stream makes the pair.
 	Assumed bool
+	// Stream is the number of the stream in HTTP/2, and 0 in HTTP/1.1.
+	Stream uint32
+	// Reset is why the peer ended the stream, such as "RST_STREAM REFUSED_STREAM".
+	// The response may be whole all the same.
+	Reset string
 }
 
 // A SequenceError is a sequence that cannot be played. Nothing was opened.
@@ -242,9 +299,17 @@ func (s *Sequence) Check() error {
 		}
 	}
 	for _, c := range s.Connections {
+		if c.Protocol != "" && c.Protocol != ProtocolHTTP1 && c.Protocol != ProtocolHTTP2 {
+			return invalid("unknown protocol %q", c.Protocol)
+		}
 		barriers := map[string]bool{}
+		held := 0
 		for i, step := range c.Steps {
-			if reason := checkStep(step, signals, barriers); reason != "" {
+			reason := checkStep(step, signals, barriers)
+			if reason == "" {
+				reason = checkStream(step, c.Protocol == ProtocolHTTP2, &held)
+			}
+			if reason != "" {
 				return &SequenceError{Connection: c.ID, Step: i, Reason: reason}
 			}
 		}
@@ -271,7 +336,7 @@ func checkStep(step Step, signals, barriers map[string]bool) (reason string) {
 		}
 	case Sleep:
 		wait = step.Duration
-	case Signal, Close:
+	case Signal, Close, Submit, Release, Frames:
 	case Wait:
 		wait = step.Timeout
 		if !signals[step.Name] {
@@ -288,6 +353,32 @@ func checkStep(step Step, signals, barriers map[string]bool) (reason string) {
 	}
 	if wait < 0 {
 		return "negative duration"
+	}
+	return ""
+}
+
+// checkStream checks the steps of HTTP/2. held is how many streams wait for their
+// end.
+func checkStream(step Step, http2 bool, held *int) (reason string) {
+	switch step := step.(type) {
+	case Submit:
+		if step.Hold {
+			*held++
+		}
+	case Release:
+		if http2 && *held == 0 {
+			return "no request is held before this release"
+		}
+		*held = 0
+	case Frames:
+		if len(step.Frames) == 0 {
+			return "no frame"
+		}
+	default:
+		return ""
+	}
+	if !http2 {
+		return "this step needs a connection whose protocol is h2"
 	}
 	return ""
 }

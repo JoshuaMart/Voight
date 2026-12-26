@@ -31,7 +31,8 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | No second send | The scripted server closes at each possible point, and counts one request |
 | Reads | Each end of a read: complete, timeout, closed, reset, limit, leftover |
 | Ends | A deadline, a cancelled context, and a peer that dies or stops reading leave no goroutine and no connection |
-| Single packet | The endings leave in one `Write` and one TLS record: wrap the connection and count. The packet itself is checked by hand with a capture |
+| Single packet | The endings leave in one `Write` and one TLS record: wrap the connection and count. `TestOnePacket` captures the packet itself, on Linux as root |
+| HTTP/2 | A scripted peer reads and writes frames one by one. The other implementation, that of `golang.org/x/net`, is on the other side in `TestSessionWith*`. `FuzzListing`, `FuzzReadStreams` |
 | Record | The target never holds a byte that the store does not have. Kill the process in the middle of a sequence: what was sent, what came back, and what may have left are all found (`TestKill`) |
 | Full disk | `LimitSize` bounds the file, which SQLite treats like a full disk, on any system. Each change gets a true answer, and results wait instead of being lost |
 | Memory and time | An answer made of tiny headers, ten thousand messages before a long body: assert what is kept, and a bound far above linear work |

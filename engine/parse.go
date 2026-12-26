@@ -301,6 +301,20 @@ func (m *Message) each(yield func(Header) bool) {
 	if m.unlisted == 0 {
 		return
 	}
+	if m.Framing == FramingStream {
+		at := m.Headers[len(m.Headers)-1].Line.End()
+		for _, f := range m.fields[len(m.Headers):] {
+			// Its text starts where the one before ends, in a listing of its own.
+			h, line := streamHeader(nil, f)
+			for _, p := range []*Part{&h.Line, &h.Name, &h.Separator, &h.Value, &h.Ending} {
+				p.Offset += at
+			}
+			if at += len(line); !yield(h) {
+				return
+			}
+		}
+		return
+	}
 	start := m.headersAt
 	if n := len(m.Headers); n > 0 {
 		start = m.Headers[n-1].Line.End()

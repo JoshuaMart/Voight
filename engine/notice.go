@@ -19,7 +19,7 @@ const (
 	// NoticeStartLine is a request or status line that does not have its three
 	// parts separated by one space.
 	NoticeStartLine NoticeKind = "malformed-start-line"
-	// NoticeNoHost is a request without a Host header.
+	// NoticeNoHost is a request without a Host header, nor :authority in HTTP/2.
 	NoticeNoHost NoticeKind = "no-host"
 	// NoticeSeveralHosts is a request with more than one Host header.
 	NoticeSeveralHosts NoticeKind = "several-hosts"
@@ -31,6 +31,15 @@ const (
 	NoticeInvalidName NoticeKind = "invalid-header-name"
 	// NoticeSpaceBeforeColon is a header with a blank between its name and colon.
 	NoticeSpaceBeforeColon NoticeKind = "space-before-colon"
+	// NoticeLineBreak is a CR or a LF in a field of HTTP/2. Written in HTTP/1.1, it
+	// would end the header.
+	NoticeLineBreak NoticeKind = "line-break-in-field"
+	// NoticePseudoHeader is a pseudo-header of HTTP/2 that is missing, repeated,
+	// unknown, or after a field.
+	NoticePseudoHeader NoticeKind = "pseudo-header"
+	// NoticeConnectionField is a field that HTTP/2 forbids, such as
+	// Transfer-Encoding.
+	NoticeConnectionField NoticeKind = "connection-field"
 	// NoticeFolded is a header that continues on the next line.
 	NoticeFolded NoticeKind = "folded-header"
 	// NoticeIncomplete is a message whose head or chunks stop before their end.
@@ -68,7 +77,8 @@ func (k NoticeKind) Framing() bool {
 // grow the list.
 type Notice struct {
 	Kind NoticeKind
-	// Offset is where the first occurrence is, in the bytes of the message.
+	// Offset is where the first occurrence is, in the bytes of the message, or in
+	// its listing for HTTP/2.
 	Offset int
 	// Count is the number of occurrences.
 	Count int

@@ -13,6 +13,10 @@
 //     in advance. Sequences are built on it. [NewRequestReader] reads the other
 //     side of such a relay, the client.
 //
+// HTTP/2 has both too: a [Connection] of that protocol has the steps [Submit],
+// [Release] and [Frames], and [NewSession] is for a relay. A message has no bytes
+// of its own there: see [List] for how it is written.
+//
 // Both read messages with the same parser, also available on bytes alone:
 // [ParseRequest], [ParseRequests] and [ParseResponse]. A parsed message is an
 // overlay on its bytes, which it never regenerates. [Message.Patch] edits the

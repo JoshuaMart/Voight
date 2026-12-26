@@ -35,30 +35,32 @@ func Run(ctx context.Context, dial DialFunc, sequence Sequence) (*Result, error)
 	running, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	conns, err := dialAll(running, dial, &sequence)
-	if err != nil {
-		return nil, err
-	}
 	gates := newGates(sequence.Connections)
-	players := make([]*player, len(conns))
-	for i, conn := range conns {
+	players, err := openAll(running, dial, &sequence, func(i int, conn *Conn) (runner, error) {
+		own := pace{ctx: running, caller: ctx, gates: gates}
+		if sequence.Connections[i].Protocol == ProtocolHTTP2 {
+			return newStreamPlayer(own, conn, &sequence, i, limit)
+		}
 		p := &player{
-			ctx: running, caller: ctx, conn: conn, plan: sequence.Connections[i], gates: gates,
+			pace: own, conn: conn, plan: sequence.Connections[i],
 			number: i, observer: sequence.Observer,
 			inbox: inbox{limit: limit, changed: make(chan struct{})},
 		}
 		conn.in.received, conn.in.eager = p.received, true
-		players[i] = p
+		return p, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if sequence.Observer != nil {
-		for i, conn := range conns {
-			sequence.Observer.Opened(i, conn.Info())
+		for i, p := range players {
+			sequence.Observer.Opened(i, p.transport().Info())
 		}
 	}
 	// Whatever blocks, a write included, ends with the sequence.
 	stop := context.AfterFunc(running, func() {
-		for _, conn := range conns {
-			conn.abort()
+		for _, p := range players {
+			p.transport().abort()
 		}
 	})
 	defer stop()
@@ -76,19 +78,30 @@ func Run(ctx context.Context, dial DialFunc, sequence Sequence) (*Result, error)
 	return result, nil
 }
 
-// dialAll opens every connection, or none.
-func dialAll(ctx context.Context, dial DialFunc, sequence *Sequence) ([]*Conn, error) {
+// A runner plays the steps of one connection that is open.
+type runner interface {
+	play() ConnectionResult
+	transport() *Conn
+}
+
+// openAll opens every connection, or none. begin prepares one just opened.
+func openAll(ctx context.Context, dial DialFunc, sequence *Sequence, begin func(i int, conn *Conn) (runner, error)) ([]runner, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	conns := make([]*Conn, len(sequence.Connections))
+	players := make([]runner, len(sequence.Connections))
 	var first error
 	var once sync.Once
 	var wg sync.WaitGroup
 	for i, c := range sequence.Connections {
 		wg.Go(func() {
-			conn, err := Dial(ctx, dial, sequence.Target)
+			conn, err := dialFor(ctx, dial, sequence.Target, c.Protocol)
 			if err == nil {
-				conns[i] = conn
+				// What waits for the peer ends with the others.
+				stop := context.AfterFunc(ctx, conn.abort)
+				players[i], err = begin(i, conn)
+				stop()
+			}
+			if err == nil {
 				return
 			}
 			once.Do(func() {
@@ -103,15 +116,32 @@ func dialAll(ctx context.Context, dial DialFunc, sequence *Sequence) ([]*Conn, e
 	}
 	wg.Wait()
 	if first == nil {
-		return conns, nil
+		return players, nil
 	}
-	for _, conn := range conns {
-		if conn != nil {
-			conn.abort()
+	for _, p := range players {
+		if p != nil {
+			p.transport().abort()
 		}
 	}
 	return nil, first
 }
+
+// dialFor opens a connection for a protocol.
+func dialFor(ctx context.Context, dial DialFunc, target Target, protocol string) (*Conn, error) {
+	if protocol != ProtocolHTTP2 || target.Scheme != SchemeHTTPS || target.TLS != nil {
+		return Dial(ctx, dial, target)
+	}
+	target.TLS = TLSConfig(target.Host)
+	target.TLS.NextProtos = []string{ProtocolHTTP2}
+	conn, err := Dial(ctx, dial, target)
+	if err == nil && conn.info.TLS.NegotiatedProtocol != ProtocolHTTP2 {
+		conn.abort()
+		err = &DialError{Address: target.Address(), Handshake: true, Err: errNoHTTP2}
+	}
+	return conn, err
+}
+
+var errNoHTTP2 = errors.New("the target does not speak HTTP/2")
 
 // A gate opens once, after a number of arrivals.
 type gate struct {
@@ -151,14 +181,19 @@ func newGates(connections []Connection) gates {
 	return g
 }
 
-// A player runs the steps of one connection.
-type player struct {
+// A pace is what makes the steps of a connection wait.
+type pace struct {
 	ctx    context.Context // ends with the sequence
 	caller context.Context // the caller's, which may end first
-	conn   *Conn
-	plan   Connection
 	gates  gates
-	inbox  inbox
+}
+
+// A player runs the steps of one connection.
+type player struct {
+	pace
+	conn  *Conn
+	plan  Connection
+	inbox inbox
 
 	number   int // in the sequence
 	observer Observer
@@ -170,6 +205,8 @@ type player struct {
 	writeErr error // why nothing more can be sent
 	closed   bool  // by a step
 }
+
+func (p *player) transport() *Conn { return p.conn }
 
 func (p *player) play() ConnectionResult {
 	reader := make(chan struct{})
@@ -207,27 +244,35 @@ func (p *player) run(i int, step Step, r *StepResult) {
 		p.send(i, step, r)
 	case Read:
 		p.read(step, r)
-	case Sleep:
-		if r.Outcome = p.wait(nil, step.Duration, true); r.Outcome == OutcomeTimeout && p.ctx.Err() == nil {
-			r.Outcome = OutcomeComplete
-		}
-	case Signal:
-		p.gates.signals[step.Name].arrive()
-		r.Outcome = OutcomeComplete
-	case Wait:
-		r.Outcome = p.wait(p.gates.signals[step.Name].open, step.Timeout, step.Timeout > 0)
-	case Barrier:
-		barrier := p.gates.barriers[step.Name]
-		barrier.arrive()
-		r.Outcome = p.wait(barrier.open, step.Timeout, step.Timeout > 0)
 	case Close:
 		p.close()
 		r.Outcome = OutcomeComplete
+	default:
+		r.Outcome = p.pause(step)
 	}
 }
 
+// pause runs a step that does nothing on the connection.
+func (p *pace) pause(step Step) Outcome {
+	switch step := step.(type) {
+	case Sleep:
+		if outcome := p.wait(nil, step.Duration, true); p.ctx.Err() != nil {
+			return outcome
+		}
+	case Signal:
+		p.gates.signals[step.Name].arrive()
+	case Wait:
+		return p.wait(p.gates.signals[step.Name].open, step.Timeout, step.Timeout > 0)
+	case Barrier:
+		barrier := p.gates.barriers[step.Name]
+		barrier.arrive()
+		return p.wait(barrier.open, step.Timeout, step.Timeout > 0)
+	}
+	return OutcomeComplete
+}
+
 // wait blocks until done, the end of the sequence, or the timeout when bounded.
-func (p *player) wait(done <-chan struct{}, timeout time.Duration, bounded bool) Outcome {
+func (p *pace) wait(done <-chan struct{}, timeout time.Duration, bounded bool) Outcome {
 	var expired <-chan time.Time
 	if bounded {
 		timer := time.NewTimer(timeout)
@@ -246,7 +291,7 @@ func (p *player) wait(done <-chan struct{}, timeout time.Duration, bounded bool)
 
 // endOf is the outcome of what the end of the sequence interrupts, or complete
 // while it runs.
-func (p *player) endOf() Outcome {
+func (p *pace) endOf() Outcome {
 	switch {
 	case p.ctx.Err() == nil:
 		return OutcomeComplete
@@ -315,7 +360,7 @@ func (p *player) sendable() (Outcome, error) {
 }
 
 // classify is the outcome of a connection that failed with err.
-func (p *player) classify(err error) Outcome {
+func (p *pace) classify(err error) Outcome {
 	if end := p.endOf(); end != OutcomeComplete {
 		return end
 	}

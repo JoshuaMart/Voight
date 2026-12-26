@@ -56,6 +56,10 @@ const (
 
 // A Message is what requests and responses share: an overlay computed from the
 // bytes on the wire, which stay the reference.
+//
+// One of HTTP/2 has the framing [FramingStream]. It has no bytes of its own on the
+// wire, so Raw is empty: its fields, pseudo-headers included, are in Headers and in
+// [Message.Fields], and [Message.Listing] writes it for a reader.
 type Message struct {
 	// Raw is the exact bytes of the message. It must not be modified.
 	Raw []byte
@@ -86,6 +90,8 @@ type Message struct {
 	headersAt int // offset of the first header line
 	headersTo int // offset just after the last one
 	unlisted  int // headers that are not in Headers
+
+	fields, trailing []Field // of a message of HTTP/2
 }
 
 // Lookup returns every header with this name, ignoring case, in their order. It
@@ -123,7 +129,12 @@ func (m *Message) Content() []byte {
 
 // AmbiguousFraming reports whether a notice puts the end of the message in
 // doubt: another parser may have read the bytes that follow differently.
-func (m *Message) AmbiguousFraming() bool { return notices(m.Notices).framing() }
+//
+// It is never the case in HTTP/2, where the stream ends the message. A length that
+// says something else is there to mislead whoever reads the message next.
+func (m *Message) AmbiguousFraming() bool {
+	return m.Framing != FramingStream && notices(m.Notices).framing()
+}
 
 func (m *Message) part(start, end int) Part {
 	return Part{Offset: start, Bytes: m.Raw[start:end:end]}
@@ -133,7 +144,8 @@ func (m *Message) part(start, end int) Part {
 type Request struct {
 	Message
 	// Method, Target and Version are the parts of the request line. They are
-	// bytes, not checked nor decoded.
+	// bytes, not checked nor decoded. In HTTP/2, the first two are the values of
+	// :method and :path, and Version is "HTTP/2".
 	Method, Target, Version Part
 }
 
@@ -142,7 +154,7 @@ type Response struct {
 	Message
 	// Version and Reason are the text parts of the status line.
 	Version, Reason Part
-	// Status is the status code, 0 when the status line has none.
+	// Status is the status code, 0 when the status line, or :status, has none.
 	Status int
 }
 

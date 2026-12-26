@@ -40,6 +40,7 @@ func isFramingName(name []byte) bool {
 type Patch struct {
 	message *Message
 	edits   []edit
+	added   []Field // to a message of HTTP/2
 	content []byte
 	hasBody bool
 	framing bool // a change names a framing header
@@ -68,8 +69,12 @@ func (p *Patch) Replace(part Part, with []byte) *Patch {
 
 // AddHeader adds a header after the others, with its line ending.
 func (p *Patch) AddHeader(name, value string) *Patch {
-	end := p.message.headersTo
-	p.edits = append(p.edits, edit{start: end, end: end, with: []byte(name + ": " + value + "\r\n")})
+	if p.message.Framing == FramingStream {
+		p.added = append(p.added, Field{name, value})
+	} else {
+		end := p.message.headersTo
+		p.edits = append(p.edits, edit{start: end, end: end, with: []byte(name + ": " + value + "\r\n")})
+	}
 	p.framing = p.framing || isFramingName([]byte(name))
 	return p
 }
@@ -81,6 +86,9 @@ func (p *Patch) AddHeader(name, value string) *Patch {
 // When another change of the patch names a Content-Length or a
 // Transfer-Encoding, the lengths are the caller's: content replaces the bytes of
 // the body as given.
+//
+// In HTTP/2 the stream ends the body: a content-length follows it only when it was
+// right before, and none is added.
 func (p *Patch) SetBody(content []byte) *Patch {
 	p.content, p.hasBody = content, true
 	return p
@@ -90,9 +98,13 @@ func (p *Patch) SetBody(content []byte) *Patch {
 // which length to follow. [Patch.Replace] still can change the bytes.
 var ErrAmbiguousBody = errors.New("engine: the end of the message is ambiguous, no length can follow the body")
 
-// Bytes returns the message with its changes. It fails when two changes overlap,
-// when one is out of the message, and with [ErrAmbiguousBody].
+// Bytes returns the message with its changes, or the listing of one of HTTP/2. It
+// fails when two changes overlap, when one is out of the message or, in HTTP/2, not
+// inside one of its fields, and with [ErrAmbiguousBody].
 func (p *Patch) Bytes() ([]byte, error) {
+	if p.message.Framing == FramingStream {
+		return p.streamPatch()
+	}
 	edits := slices.Clone(p.edits)
 	if p.hasBody {
 		body, err := p.bodyEdits()
@@ -101,6 +113,11 @@ func (p *Patch) Bytes() ([]byte, error) {
 		}
 		edits = append(edits, body...)
 	}
+	return splice(p.message.Raw, edits)
+}
+
+// splice applies changes to bytes.
+func splice(raw []byte, edits []edit) ([]byte, error) {
 	// Insertions come before a replacement that starts at the same place.
 	slices.SortStableFunc(edits, func(a, b edit) int {
 		if a.start != b.start {
@@ -108,7 +125,6 @@ func (p *Patch) Bytes() ([]byte, error) {
 		}
 		return min(a.end-a.start, 1) - min(b.end-b.start, 1)
 	})
-	raw := p.message.Raw
 	var out []byte
 	at := 0
 	for _, e := range edits {

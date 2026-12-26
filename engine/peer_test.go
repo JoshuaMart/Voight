@@ -58,7 +58,7 @@ func startPeer(t *testing.T, scheme string, script func(*peerConn)) *peer {
 	p.target = engine.Target{Scheme: scheme, Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port}
 	var config *tls.Config
 	if scheme == engine.SchemeHTTPS {
-		config = &tls.Config{Certificates: []tls.Certificate{certificate(t)}, DynamicRecordSizingDisabled: true}
+		config = &tls.Config{Certificates: []tls.Certificate{certificate(t)}, DynamicRecordSizingDisabled: true, NextProtos: []string{"h2", "http/1.1"}}
 	}
 	p.wg.Go(func() {
 		for {
@@ -191,7 +191,7 @@ func checkLeaks(t *testing.T) {
 		for range 100 {
 			buf := make([]byte, 1<<20)
 			stacks = string(buf[:runtime.Stack(buf, true)])
-			if !strings.Contains(stacks, "voight/engine.(") && !strings.Contains(stacks, "voight/engine.dialAll") {
+			if !strings.Contains(stacks, "voight/engine.(") && !strings.Contains(stacks, "voight/engine.openAll") {
 				return
 			}
 			time.Sleep(10 * time.Millisecond)

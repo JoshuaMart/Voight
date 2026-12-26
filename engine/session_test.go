@@ -1,0 +1,321 @@
+package engine_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/net/http2"
+
+	"github.com/JoshuaMart/voight/engine"
+)
+
+// pair returns the two ends of a connection of HTTP/2.
+func pair(t *testing.T, server engine.SessionOptions) (client, peer *engine.Session) {
+	t.Helper()
+	checkLeaks(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ours, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, peer = engine.NewSession(ours, engine.SessionOptions{Client: true}), engine.NewSession(theirs, server)
+	t.Cleanup(func() { client.Close(); peer.Close() })
+	if err := client.Settled(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return client, peer
+}
+
+func accept(t *testing.T, s *engine.Session) (*engine.Stream, engine.StreamHead) {
+	t.Helper()
+	st, err := s.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := st.ReadHead()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, head
+}
+
+func status(code string) []engine.Field { return []engine.Field{{Name: ":status", Value: code}} }
+
+func TestSession(t *testing.T) {
+	client, server := pair(t, engine.SessionOptions{})
+	fields := append(fieldsOf("POST", "/a"), engine.Field{Name: "X", Value: "\r\n"}, engine.Field{Name: "cookie", Value: "a"}, engine.Field{Name: "cookie", Value: "b"})
+	st, err := client.Open(nil, fields, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, head := accept(t, server)
+	if fmt.Sprint(head.Fields) != fmt.Sprint(fields) || head.End || other.ID() != 1 {
+		t.Errorf("the head came as %q", head.Fields)
+	}
+	// Both ways at once, one piece after the other.
+	for _, piece := range []string{"one", "two"} {
+		io.WriteString(st, piece)
+		equal(t, "request piece", readPiece(t, other), piece)
+	}
+	other.WriteHead(status("103"), false)
+	other.WriteHead(status("200"), false)
+	io.WriteString(other, "early")
+	for _, want := range []string{"103", "200"} {
+		if head, err := st.ReadHead(); err != nil || head.Fields[0].Value != want {
+			t.Errorf("got the head %v: %v", head.Fields, err)
+		}
+	}
+	equal(t, "response piece", readPiece(t, st), "early")
+	st.End([]engine.Field{{Name: "sum", Value: "1"}})
+	if _, err := other.Read(make([]byte, 1)); err != io.EOF || len(other.Trailers()) != 1 {
+		t.Errorf("the request ends with %v and %v", err, other.Trailers())
+	}
+	other.End([]engine.Field{{Name: "grpc-status", Value: "0"}})
+	if _, err := st.Read(make([]byte, 1)); err != io.EOF || len(st.Trailers()) != 1 {
+		t.Errorf("the response ends with %v and %v", err, st.Trailers())
+	}
+	if len(client.OpenStreams())+len(server.OpenStreams()) != 0 {
+		t.Errorf("streams are left: %v and %v", client.OpenStreams(), server.OpenStreams())
+	}
+}
+
+func readPiece(t *testing.T, r io.Reader) string {
+	t.Helper()
+	buf := make([]byte, 100)
+	n, err := r.Read(buf)
+	if err != nil {
+		t.Errorf("read: %v", err)
+	}
+	return string(buf[:n])
+}
+
+// A stream that nobody reads holds its peer, and not the others.
+func TestSessionWindows(t *testing.T) {
+	client, server := pair(t, engine.SessionOptions{})
+	slow, _ := client.Open(nil, fieldsOf("GET", "/slow"), true)
+	big := bytes.Repeat([]byte("0123456789abcdef"), 1<<18) // 4 MB
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	st, _ := accept(t, server)
+	wg.Go(func() {
+		st.WriteHead(status("200"), false)
+		st.Write(big)
+		st.End(nil)
+	})
+	for slow.Buffered() < 1<<20 {
+		time.Sleep(time.Millisecond)
+	}
+	fast, _ := client.Open(nil, fieldsOf("GET", "/fast"), true)
+	st2, _ := accept(t, server)
+	wg.Go(func() {
+		st2.WriteHead(status("200"), false)
+		st2.Write(big)
+		st2.End(nil)
+	})
+	if got, err := io.ReadAll(fast); err != nil || !bytes.Equal(got, big) {
+		t.Errorf("got %d bytes: %v", len(got), err)
+	}
+	equal(t, "held", slow.Buffered(), 1<<20)
+	if got, err := io.ReadAll(slow); err != nil || !bytes.Equal(got, big) {
+		t.Errorf("got %d bytes from the slow one: %v", len(got), err)
+	}
+}
+
+func TestSessionResets(t *testing.T) {
+	client, server := pair(t, engine.SessionOptions{MaxStreams: 2})
+	a, _ := client.Open(nil, fieldsOf("GET", "/a"), true)
+	other, _ := accept(t, server)
+	other.WriteHead(status("200"), false)
+	io.WriteString(other, "part")
+	a.ReadHead()
+	for a.Buffered() < 4 {
+		time.Sleep(time.Millisecond)
+	}
+	other.Reset(uint32(http2.ErrCodeInternal))
+	equal(t, "before the reset", readPiece(t, a), "part")
+	var reset *engine.StreamError
+	if _, err := a.Read(make([]byte, 1)); !errors.As(err, &reset) || reset.Local || reset.Reason != "RST_STREAM INTERNAL_ERROR" {
+		t.Errorf("got the error %v", err)
+	}
+	// A reader and a writer that wait are woken.
+	b, _ := client.Open(nil, fieldsOf("POST", "/b"), false)
+	theirs, _ := accept(t, server)
+	failed := make(chan error, 2)
+	go func() { _, err := theirs.Read(make([]byte, 1)); failed <- err }()
+	go func() { _, err := b.Write(make([]byte, 4<<20)); failed <- err }()
+	time.Sleep(10 * time.Millisecond)
+	b.Reset(uint32(http2.ErrCodeCancel))
+	for range 2 {
+		if err := <-failed; err != nil && !errors.As(err, &reset) {
+			t.Errorf("got the error %v", err)
+		}
+	}
+	// The deadline of a read loses nothing.
+	c, _ := client.Open(nil, fieldsOf("GET", "/c"), true)
+	theirs, _ = accept(t, server)
+	c.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
+	if _, err := c.ReadHead(); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("got the error %v", err)
+	}
+	c.SetReadDeadline(time.Time{})
+	theirs.WriteHead(status("200"), true)
+	if head, err := c.ReadHead(); err != nil || !head.End {
+		t.Errorf("got %v: %v", head, err)
+	}
+}
+
+func TestSessionLimit(t *testing.T) {
+	client, server := pair(t, engine.SessionOptions{MaxStreams: 1})
+	client.Open(nil, fieldsOf("GET", "/a"), true)
+	first, _ := accept(t, server)
+	done := make(chan struct{})
+	close(done)
+	if _, err := client.Open(done, fieldsOf("GET", "/b"), true); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a second stream was opened: %v", err)
+	}
+	opened := make(chan error)
+	go func() { _, err := client.Open(nil, fieldsOf("GET", "/b"), true); opened <- err }()
+	first.WriteHead(status("204"), true)
+	if err := <-opened; err != nil {
+		t.Error(err)
+	}
+	accept(t, server)
+	server.Leave(1, uint32(http2.ErrCodeNo), []byte("bye"))
+	for client.GoAway() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := client.Open(nil, fieldsOf("GET", "/c"), true); !errors.Is(err, engine.ErrNoStream) {
+		t.Errorf("a stream was opened after the GOAWAY: %v", err)
+	}
+}
+
+func TestSessionEnds(t *testing.T) {
+	client, server := pair(t, engine.SessionOptions{})
+	st, _ := client.Open(nil, fieldsOf("GET", "/a"), true)
+	accept(t, server)
+	server.Close()
+	if _, err := st.ReadHead(); err == nil {
+		t.Error("a head came from a closed connection")
+	}
+	if _, err := client.Accept(); err == nil || client.Err() == nil {
+		t.Error("the session goes on")
+	}
+	if _, err := client.Open(nil, nil, true); err == nil {
+		t.Error("a stream was opened on a closed connection")
+	}
+}
+
+// The other side of these is the implementation of golang.org/x/net.
+func TestSessionWithServer(t *testing.T) {
+	checkLeaks(t)
+	site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Trailer", "X-Sum")
+		fmt.Fprintf(w, "%s %s %d %s", r.Proto, r.Host, len(body), r.Header.Get("Cookie"))
+		w.Header().Set("X-Sum", "done")
+	}))
+	site.EnableHTTP2 = true
+	site.StartTLS()
+	defer site.Close()
+	address := site.Listener.Addr().(*net.TCPAddr)
+	target := engine.Target{Scheme: engine.SchemeHTTPS, Host: "127.0.0.1", Port: address.Port, TLS: engine.TLSConfig("127.0.0.1")}
+	target.TLS.NextProtos = []string{"h2"}
+	conn, err := engine.Dial(context.Background(), dial, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := conn.Session()
+	defer s.Close()
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Go(func() {
+			st, err := s.Open(nil, fieldsOf("POST", "/", engine.Field{Name: "cookie", Value: "a=1"}, engine.Field{Name: "cookie", Value: "b=2"}), false)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			st.Write(make([]byte, i*10_000))
+			st.End(nil)
+			st.ReadHead()
+			got, err := io.ReadAll(st)
+			if want := fmt.Sprintf("HTTP/2.0 lab.test %d a=1; b=2", i*10_000); err != nil || string(got) != want {
+				t.Errorf("got %q, want %q: %v", got, want, err)
+			}
+			if len(st.Trailers()) != 1 {
+				t.Errorf("got the trailers %v", st.Trailers())
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestSessionWithClient(t *testing.T) {
+	checkLeaks(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer listener.Close()
+	wg.Go(func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		s := engine.NewSession(conn, engine.SessionOptions{})
+		defer s.Close()
+		for {
+			st, err := s.Accept()
+			if err != nil {
+				return
+			}
+			wg.Go(func() {
+				st.ReadHead()
+				st.WriteHead(status("200"), false)
+				io.Copy(st, st)
+				st.End(nil)
+			})
+		}
+	})
+	transport := &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, network, address string, _ *tls.Config) (net.Conn, error) {
+		return dial(ctx, network, address)
+	}}
+	defer transport.CloseIdleConnections()
+	var clients sync.WaitGroup
+	for i := range 50 {
+		clients.Go(func() {
+			body := strings.Repeat("x", i*20_000)
+			resp, err := (&http.Client{Transport: transport}).Post("http://"+listener.Addr().String()+"/", "", strings.NewReader(body))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer resp.Body.Close()
+			if got, err := io.ReadAll(resp.Body); err != nil || string(got) != body {
+				t.Errorf("got %d bytes, want %d: %v", len(got), len(body), err)
+			}
+		})
+	}
+	clients.Wait()
+}
