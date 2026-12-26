@@ -198,7 +198,8 @@ func (f *filler) text(text []byte) (out, template []byte, moved replaced, err er
 	}
 	var all []replacement
 	for _, p := range edit.Placeholders(text) {
-		if p.Mark != f.how.mark && p.Mark != "" || p.Mark == "" && !wanted([]byte(p.Text)) || p.OOB && f.asText {
+		given := p.Mark == "" && (wanted([]byte(p.Text)) || p.OOB && f.how.unsent) || p.Mark != "" && p.Mark == f.how.mark
+		if !given || p.OOB && f.asText {
 			continue
 		}
 		r := replacement{start: p.Start, end: p.End, name: p.Text}
@@ -266,7 +267,9 @@ func (f *filler) renewed(text []byte) (all []replacement) {
 			} else {
 				// The form that was written is told apart from the host in the same way.
 				hook := f.hook(cmp.Or(form, known.Form), known.TTL)
-				r.value = []byte(hook.Name + at.Separator + hook.Domain)
+				if r.value = []byte(hook.Name + at.Separator + hook.Domain); f.counting {
+					r.value = text[at.Start:at.End] // whose size is the best guess
+				}
 			}
 			all = append(all, r)
 		}
@@ -425,13 +428,14 @@ func (f *filler) fit(request []byte) ([]byte, error) {
 	if _, _, _, err := f.text(request[:len(request)-len(rest)-len(parsed.Body.Bytes)]); err != nil {
 		return request, err
 	}
-	if len(f.how.renew) > 0 && (len(rest) > 0 || parsed.AmbiguousFraming() || !parsed.Complete) {
-		body := request[len(request)-len(rest)-len(parsed.Body.Bytes):]
-		filled, _, _, err := f.text(body)
-		if err == nil && len(filled) != len(body) {
-			err = invalid("not sent: the new addresses of the hooks have another size, and nothing says which length of this request has to follow: send raw bytes")
+	if !f.asText && (len(rest) > 0 || parsed.AmbiguousFraming() || !parsed.Complete) {
+		first := f.next
+		for _, r := range f.renewed(request[len(request)-len(rest)-len(parsed.Body.Bytes):]) {
+			if len(r.value) != r.end-r.start {
+				return request, invalid("not sent: the new addresses of the hooks have another size, and nothing says which length of this request has to follow: send raw bytes")
+			}
 		}
-		return request, err
+		f.next = first
 	}
 	filled, _, _, err := f.text(content)
 	if err != nil || len(filled) == len(content) || len(rest) > 0 || parsed.AmbiguousFraming() || !parsed.Complete {

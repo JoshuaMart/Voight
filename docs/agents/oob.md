@@ -15,13 +15,13 @@ They follow the path and the rules of the other [placeholders](identities.md#pla
 
 | Step | Order matters because |
 | --- | --- |
-| 1. Check the scope | A refused send makes no hook, and its record keeps the names |
+| 1. Check the scope | A refused send makes no hook, and its record keeps the names. A replay of it makes them, unless it is `literal` |
 | 2. Fill once without hooks | A wrong name of a secret fails before anything is registered, and the places are counted |
 | 3. Register them all, then fill | The lengths count the real addresses |
 | 4. Store the hooks with the plan, in one change | A callback can come before the response does. A hook registered and not stored was never sent, and expires |
 | 5. Send | |
 
-A replay gives a new hook to each address of the original, found in its bytes by name (`filler.renewed`), `literal` or not: the old one would credit the wrong request. The rest of the bytes stays. A new server may give longer names: when no length can follow, nothing is sent.
+A replay gives a new hook to each address of the original, found in its bytes by name (`filler.renewed`), `literal` or not: the old one would credit the wrong request. The rest of the bytes stays, and so do all those of a replay with raw bytes, an old address included. A new server may give longer names: when no length can follow, nothing is sent.
 
 A hook belongs to the exchange whose request has its address (`linkHooks`), after a crash too. The parameter is computed on display from the request, by `edit.Locate`.
 
@@ -34,6 +34,7 @@ Each open project reads its hooks in the background (`gather`): every 5 seconds 
 | `POST /read` with a cursor, store, then `POST /ack` | `GET /poll/:id` deletes what it returns: a crash loses the proof |
 | `last` and `acknowledged` are two columns | What a crash left between the two is erased at the next reading, and not stored twice |
 | `dropped_through` above the cursor is counted as lost | It differs from none received |
+| A reading is one change of the project, whatever the number of hooks | A sync for each would take longer than the wait of an agent |
 | A hook that the server does not have is still asked for until its end | A server that restarts loses the hooks in memory, and a wrong address looks the same |
 | One last reading comes after the end of a hook | |
 | 1000 interactions and 10 MB for each hook, then they are counted only | Anybody can call one |
@@ -50,7 +51,8 @@ These are never the same words:
 
 | Said | Means |
 | --- | --- |
-| No callback, Hookd answers | Nothing came |
+| No callback, Hookd answers | Nothing came, for hooks that are still read |
+| None of these hooks is read any more | They ended, are of a copy, or are on another server than the one set |
 | Hookd is not read since a time | What came is not known |
 | Callbacks lost | The server erased them first |
 | No longer on Hookd | The hook ended before its time |
@@ -58,7 +60,7 @@ These are never the same words:
 
 DNS alone proves a lookup, by the target or by something on the path that read the URL. The answer names the type and the source and leaves the conclusion to the agent.
 
-An interaction is shown as the request, the mail, or the question that it was, rebuilt from the fields that Hookd gives: the order of the headers is not known. It comes from the target, so it is [untrusted](agent-interface.md#untrusted-content), and [masked](masking.md) before it is cut.
+An interaction is shown as the request, the mail, or the question that it was, rebuilt from the fields that Hookd gives: the order of the headers is not known. It comes from the target, so it is [untrusted](agent-interface.md#untrusted-content), and [masked](masking.md) before it is cut. Hookd may have cut the path or the body already: each part is masked alone (`callback`), since half a secret is only looked for at an end.
 
 ## Boundaries
 

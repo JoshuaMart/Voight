@@ -41,7 +41,7 @@ A credential replaced or removed keeps its row: its value stays masked.
 | Record | The store holds the bytes sent. The template is kept beside them, for a replay with another identity |
 | Encoding | A value goes in as it is, except in an edit of the query, of a form, or of JSON, where it is encoded like the rest of the edit |
 | Unknown name | An error, nothing sent. Any other `{{...}}` leaves as it is, which template injection tests need, and the option `literal` sends all of them so |
-| Replay | The recorded bytes were sent once as they are, names and labels included. Only what the edits or the raw bytes give is replaced |
+| Replay | The recorded bytes were sent once as they are, names and labels included. Only what the edits or the raw bytes give is replaced, and the names of hooks that a [refusal](oob.md#one-hook-for-each-place) kept |
 | Host | The placeholder's identity must be valid for the connection's host, or an agent could send a secret elsewhere |
 | Split | An offset of a `split` is one of the template, and follows the value. One inside a placeholder is an error |
 

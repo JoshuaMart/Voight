@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ const (
 type Hook struct {
 	ID        int64
 	Collector int64
+	Server    string // that has it, as its hash, for one that was stored
 	// Name.Domain is the address, and Form what was written of it: "" for the host,
 	// "http", "https" or "smtp".
 	Name, Domain, Form string
@@ -248,6 +250,7 @@ func (s *Store) Hooks(ctx context.Context, f HookFilter, limit int) ([]Hook, err
 	rows, err := s.reads.QueryContext(ctx, `SELECT h.id, h.collector_id, h.name, h.domain, h.form, h.ttl, h.actor, h.at, h.expires_at,
 		coalesce(h.sequence_id, 0), coalesce(h.connection_id, 0), coalesce(h.exchange_id, 0), coalesce(h.step, 0), coalesce(c.name, ''),
 		h.last, h.acknowledged, h.lost, h.skipped, h.read_at, h.unknown, h.ended,
+		(SELECT server FROM collector WHERE id = h.collector_id),
 		(SELECT count(*) FROM interaction WHERE hook_id = h.id), (SELECT coalesce(sum(length(data)), 0) FROM interaction WHERE hook_id = h.id)
 		FROM hook h LEFT JOIN connection c ON c.id = h.connection_id WHERE `+where+" ORDER BY h.id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
@@ -261,7 +264,7 @@ func (s *Store) Hooks(ctx context.Context, f HookFilter, limit int) ([]Hook, err
 		var read sql.NullInt64
 		if err := rows.Scan(&h.ID, &h.Collector, &h.Name, &h.Domain, &h.Form, &h.TTL, &h.Actor, &at, &expires,
 			&h.Sequence, &h.Connection, &h.Exchange, &h.Step, &h.ConnectionName,
-			&h.Last, &h.Acknowledged, &h.Lost, &h.Skipped, &read, &h.Unknown, &h.Ended, &h.Interactions, &h.Bytes); err != nil {
+			&h.Last, &h.Acknowledged, &h.Lost, &h.Skipped, &read, &h.Unknown, &h.Ended, &h.Server, &h.Interactions, &h.Bytes); err != nil {
 			return nil, err
 		}
 		h.At, h.Expires, h.ReadAt = time.Unix(0, at), time.Unix(0, expires), toTime(read)
@@ -363,6 +366,7 @@ func (s *Store) CountInteractions(ctx context.Context, f InteractionFilter) (n i
 
 // A Collection is what the server said of a hook.
 type Collection struct {
+	Hook         int64
 	Interactions []Interaction
 	Last         int64 // the number of the last one, those skipped included
 	Skipped      int
@@ -370,45 +374,64 @@ type Collection struct {
 	Unknown      bool
 }
 
-// Collect records what was read of a hook. It returns once it is on the disk: the
-// server may be told to erase it. The same reading twice changes nothing.
-func (s *Store) Collect(hook int64, c Collection, at time.Time) error {
+// Collect records what was read of some hooks, together: a write to the disk for each
+// would take longer than the server does. nothing are those that the server knows and has
+// nothing more for. It returns once it is on the disk: the server may be told to erase
+// it. The same reading twice changes nothing.
+func (s *Store) Collect(all []Collection, nothing []int64, at time.Time) error {
+	if len(all)+len(nothing) == 0 {
+		return nil
+	}
+	list, err := json.Marshal(nothing)
+	if err != nil {
+		return err
+	}
 	return s.update(func(tx *sql.Tx) error {
-		var last, expires int64
-		if err := tx.QueryRow("SELECT last, expires_at FROM hook WHERE id = ?", hook).Scan(&last, &expires); err != nil {
-			return notFound(err)
-		}
-		lost := max(0, c.Dropped-last)
-		known := max(last, c.Dropped)
-		for _, i := range slices.SortedFunc(slices.Values(c.Interactions), func(a, b Interaction) int { return int(a.Number - b.Number) }) {
-			if i.Number <= last {
-				continue
-			}
-			if i.Number <= known { // it was there all the same
-				lost--
-			}
-			data := i.Data
-			if data == nil {
-				data = []byte{}
-			}
-			if _, err := tx.Exec("INSERT INTO interaction (hook_id, number, type, at, received_at, source, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
-				hook, i.Number, i.Type, i.At.UnixNano(), at.UnixNano(), i.Source, data); err != nil {
+		for i := range all {
+			if err := all[i].save(tx, at); err != nil {
 				return err
 			}
 		}
-		skipped := c.Skipped
-		if c.Last <= last {
-			skipped = 0
-		}
-		ended := ""
-		if at.UnixNano() > expires {
-			ended = EndedExpired
-		}
-		// An answer without the hook says nothing of what it received since the last one.
-		_, err := tx.Exec("UPDATE hook SET last = ?, lost = lost + ?, skipped = skipped + ?, read_at = CASE WHEN ? THEN read_at ELSE ? END, unknown = ?, ended = ? WHERE id = ?",
-			max(known, c.Last), lost, skipped, c.Unknown, at.UnixNano(), c.Unknown, ended, hook)
+		_, err := tx.Exec("UPDATE hook SET read_at = ?, unknown = 0 WHERE id IN (SELECT value FROM json_each(?))", at.UnixNano(), string(list))
 		return err
 	})
+}
+
+func (c *Collection) save(tx *sql.Tx, at time.Time) error {
+	var last, expires int64
+	if err := tx.QueryRow("SELECT last, expires_at FROM hook WHERE id = ?", c.Hook).Scan(&last, &expires); err != nil {
+		return notFound(err)
+	}
+	lost := max(0, c.Dropped-last)
+	known := max(last, c.Dropped)
+	for _, i := range slices.SortedFunc(slices.Values(c.Interactions), func(a, b Interaction) int { return int(a.Number - b.Number) }) {
+		if i.Number <= last {
+			continue
+		}
+		if i.Number <= known { // it was there all the same
+			lost--
+		}
+		data := i.Data
+		if data == nil {
+			data = []byte{}
+		}
+		if _, err := tx.Exec("INSERT INTO interaction (hook_id, number, type, at, received_at, source, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			c.Hook, i.Number, i.Type, i.At.UnixNano(), at.UnixNano(), i.Source, data); err != nil {
+			return err
+		}
+	}
+	skipped := c.Skipped
+	if c.Last <= last {
+		skipped = 0
+	}
+	ended := ""
+	if at.UnixNano() > expires {
+		ended = EndedExpired
+	}
+	// An answer without the hook says nothing of what it received since the last one.
+	_, err := tx.Exec("UPDATE hook SET last = ?, lost = lost + ?, skipped = skipped + ?, read_at = CASE WHEN ? THEN read_at ELSE ? END, unknown = ?, ended = ? WHERE id = ?",
+		max(known, c.Last), lost, skipped, c.Unknown, at.UnixNano(), c.Unknown, ended, c.Hook)
+	return err
 }
 
 // Acknowledged records up to which interaction the server erased those of hooks.

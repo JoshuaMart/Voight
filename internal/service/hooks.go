@@ -129,6 +129,8 @@ func oobError(ctx context.Context, what string, err error) error {
 const (
 	maxInteractions = 1000
 	maxHookBytes    = 10 << 20
+	// maxCollected is what waits in memory before it is written.
+	maxCollected = 8 << 20
 )
 
 // How often the hooks still alive are read. The server forgets what it holds for them
@@ -138,6 +140,8 @@ const (
 	readLater  = 30 * time.Second
 	soonFor    = 10 * time.Minute // after the last one was made
 	maxBackoff = time.Minute
+	// readNoted is how old the time of the last reading of a hook may be on the disk.
+	readNoted = 10 * time.Second
 )
 
 // A gatherer reads what the hooks of a project received, in the background.
@@ -263,25 +267,53 @@ func (p *project) readHooks(ctx context.Context) (alive int, newest time.Time, e
 }
 
 func (p *project) readGroup(ctx context.Context, client *hookd.Client, secret string, hooks []store.Hook) error {
-	byName, after := map[string]*store.Hook{}, map[string]int64{}
+	byName, byID, after := map[string]*store.Hook{}, map[int64]*store.Hook{}, map[string]int64{}
 	for i := range hooks {
-		byName[hooks[i].Name], after[hooks[i].Name] = &hooks[i], hooks[i].Last
+		h := &hooks[i]
+		byName[h.Name], byID[h.ID], after[h.Name] = h, h, h.Last
 	}
 	room := func(name string) hookd.Room {
 		h := byName[name]
 		return hookd.Room{Interactions: maxInteractions - h.Interactions, Bytes: maxHookBytes - h.Bytes}
 	}
-	err := client.Read(ctx, secret, after, room, func(name string, r hookd.Reading) error {
-		c := store.Collection{Last: r.Last, Skipped: r.Skipped, Dropped: r.Dropped, Unknown: r.Unknown}
-		for _, i := range r.Interactions {
-			c.Interactions = append(c.Interactions, store.Interaction{Number: i.Seq, Type: i.Type, At: i.At, Source: i.Source, Data: i.Data})
-		}
-		if err := p.store.Collect(byName[name].ID, c, time.Now()); err != nil {
+	// What is new goes to the disk in a few changes, and so does the time of the reading
+	// for the hooks that have nothing.
+	var read []store.Collection
+	var nothing []int64
+	size := 0
+	collect := func() error {
+		if err := p.store.Collect(read, nothing, time.Now()); err != nil {
 			return &hookd.Error{Message: "the callbacks cannot be recorded, and stay on Hookd meanwhile: " + err.Error()}
 		}
-		byName[name].Last = max(byName[name].Last, r.Last, r.Dropped)
+		for _, c := range read {
+			byID[c.Hook].Last = max(byID[c.Hook].Last, c.Last, c.Dropped)
+		}
+		read, nothing, size = nil, nil, 0
+		return nil
+	}
+	err := client.Read(ctx, secret, after, room, func(name string, r hookd.Reading) error {
+		h, now := byName[name], time.Now()
+		same := len(r.Interactions) == 0 && r.Last <= h.Last && r.Dropped <= h.Last && r.Unknown == h.Unknown
+		switch {
+		case !same || now.After(h.Expires):
+			c := store.Collection{Hook: h.ID, Last: r.Last, Skipped: r.Skipped, Dropped: r.Dropped, Unknown: r.Unknown}
+			for _, i := range r.Interactions {
+				c.Interactions = append(c.Interactions, store.Interaction{Number: i.Seq, Type: i.Type, At: i.At, Source: i.Source, Data: i.Data})
+				size += len(i.Data)
+			}
+			read = append(read, c)
+		case !r.Unknown && now.Sub(h.ReadAt) > readNoted:
+			nothing = append(nothing, h.ID)
+		}
+		if size > maxCollected {
+			return collect()
+		}
 		return nil
 	})
+	// Those that came before an error are good.
+	if failed := collect(); failed != nil {
+		return failed
+	}
 	if err != nil {
 		return err
 	}

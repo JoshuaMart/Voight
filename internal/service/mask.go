@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -89,7 +90,8 @@ func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
 		s.credential = c.ID
 	}
 	s.interaction, err = from.EachInteraction(ctx, s.interaction, func(i *store.Interaction) {
-		content, _ := received(i)
+		text, _ := received(i)
+		content := text.bytes()
 		if i.Type == "http" {
 			s.index.Head(headOf(content))
 		}
@@ -429,6 +431,7 @@ func (v *reader) exportBlank(ctx context.Context, path, work string) error {
 			v.secrets.Content(content)
 			return true
 		},
+		Callback: func(data []byte) []byte { return data }, // all of it was read already
 	}
 	blank := store.Blanker{
 		Blank: v.secrets.Blank,
@@ -436,8 +439,34 @@ func (v *reader) exportBlank(ctx context.Context, path, work string) error {
 			content, problem := content(p)
 			return !v.secrets.Mask(content, p.Cut || problem != "").Changed()
 		},
+		Callback: v.blankCallback,
 	}
 	return v.store.ExportBlank(ctx, path, work, func(copied *store.Store) error {
 		return (&secrets{index: v.secrets}).refresh(ctx, copied)
 	}, learn, blank)
+}
+
+// blankCallback replaces what may be the start of a secret at the end of the texts that
+// Hookd cut, in the JSON that it gave.
+func (v *reader) blankCallback(data []byte) []byte {
+	var fields map[string]jsontext.Value
+	lenient := json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if json.Unmarshal(data, &fields, lenient) != nil {
+		return data
+	}
+	for flag, name := range map[string]string{"path_truncated": "path", "truncated": "body"} {
+		if string(fields[flag]) != "true" || fields[name].Kind() != '"' {
+			continue
+		}
+		text, err := jsontext.AppendQuote(nil, bytes.ToValidUTF8(v.secrets.Blank(jsonText(fields[name]), true), []byte("*")))
+		if err != nil {
+			return []byte("{}") // it cannot be told what is left in it
+		}
+		fields[name] = text
+	}
+	clean, err := json.Marshal(fields, lenient, json.Deterministic(true))
+	if err != nil {
+		return []byte("{}")
+	}
+	return clean
 }

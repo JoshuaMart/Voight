@@ -216,6 +216,9 @@ type Blanker struct {
 	// Clean tells whether the body of a message, as a reader sees it, has no secret
 	// left.
 	Clean func(Piece) bool
+	// Callback replaces those of an interaction whose end is missing: Blank does not see
+	// where, since the data is JSON.
+	Callback func(data []byte) []byte
 }
 
 // A Piece is a message whose body may hide a secret.
@@ -332,9 +335,29 @@ func (b Blanker) apply(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, "UPDATE credential SET value = CAST(replace(hex(zeroblob(length(value))), '00', '*') AS BLOB)"); err != nil {
 		return err
 	}
-	for _, rest := range []func(context.Context, *sql.Tx) error{b.tags, b.steps, b.responses, b.messages, b.arriving} {
+	for _, rest := range []func(context.Context, *sql.Tx) error{b.callbacks, b.tags, b.steps, b.responses, b.messages, b.arriving} {
 		if err := rest(ctx, tx); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// callbacks looks again at the interactions that the server cut.
+func (b Blanker) callbacks(ctx context.Context, tx *sql.Tx) error {
+	ids, err := column[int64](tx, "SELECT id FROM interaction WHERE instr(data, CAST('truncated' AS BLOB))")
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		var data []byte
+		if err := tx.QueryRowContext(ctx, "SELECT data FROM interaction WHERE id = ?", id).Scan(&data); err != nil {
+			return err
+		}
+		if clean := b.Callback(data); !bytes.Equal(clean, data) {
+			if _, err := tx.ExecContext(ctx, "UPDATE interaction SET data = ? WHERE id = ?", clean, id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

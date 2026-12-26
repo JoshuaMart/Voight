@@ -76,7 +76,8 @@ type Hook struct {
 	At       time.Time `json:"at"`
 	Expires  time.Time `json:"expires"`
 	// State is "alive", "expired", "unknown" when the server no longer has it before its
-	// end, or "copied" for the hook of the project that this one is a copy of.
+	// end, "elsewhere" when it is on another server than the one set, or "copied" for the
+	// hook of the project that this one is a copy of. Only the first is still read.
 	State string `json:"state" mask:"-"`
 	// Interactions is how many are recorded. Lost are those that Hookd erased before they
 	// were read, and NotKept those that had no room here.
@@ -272,7 +273,7 @@ func (v *reader) makeHooks(ctx context.Context, actor string, r OOBRequest, answ
 	v.gatherer.hurry()
 	for i := range hooks {
 		hooks[i].ID = ids[i]
-		answer.Hooks = append(answer.Hooks, newHook(&hooks[i], ""))
+		answer.Hooks = append(answer.Hooks, v.newHook(&hooks[i], ""))
 	}
 	return nil
 }
@@ -316,11 +317,12 @@ func (v *reader) wait(ctx context.Context, r OOBRequest, hooks store.HookFilter,
 		if err != nil {
 			return wrap(err, "")
 		}
-		if !slices.ContainsFunc(alive, func(h store.Hook) bool { return h.Ended == "" }) {
-			return nil // nothing more can come
-		}
-		if _, err := v.hookd.get(); err != nil {
+		client, err := v.hookd.get()
+		if err != nil {
 			return nil // the answer says why
+		}
+		if !slices.ContainsFunc(alive, func(h store.Hook) bool { return h.Ended == "" && h.Server == client.Server() }) {
+			return nil // nobody would read more
 		}
 		select {
 		case <-ctx.Done():
@@ -394,7 +396,7 @@ func (v *reader) describeOOB(ctx context.Context, hooks store.HookFilter, found 
 		return err
 	}
 	for i := range all {
-		answer.Hooks = append(answer.Hooks, newHook(&all[i], places.of(&all[i])))
+		answer.Hooks = append(answer.Hooks, v.newHook(&all[i], places.of(&all[i])))
 	}
 	budget := readBudget / max(1, min(len(came), oobDetailed))
 	for i := range came {
@@ -450,7 +452,7 @@ func (v *reader) oobStatus(ctx context.Context, answer *OOB) error {
 	return nil
 }
 
-func newHook(h *store.Hook, where string) Hook {
+func (p *project) newHook(h *store.Hook, where string) Hook {
 	v := Hook{
 		ID: hookID(h.ID), Address: h.Address(h.Form), Host: h.Host(), Place: where, Actor: h.Actor, At: h.At, Expires: h.Expires,
 		State: "alive", Interactions: h.Interactions, Lost: h.Lost, NotKept: h.Skipped, ReadAt: h.ReadAt,
@@ -471,6 +473,8 @@ func newHook(h *store.Hook, where string) Hook {
 		v.State, end = "unknown", time.Now()
 	case time.Now().After(h.Expires):
 		v.State = store.EndedExpired
+	case p.elsewhere(h):
+		v.State, end = "elsewhere", time.Now()
 	}
 	last := h.ReadAt
 	if last.IsZero() {
@@ -478,6 +482,12 @@ func newHook(h *store.Hook, where string) Hook {
 	}
 	v.Unread = v.State != "alive" && v.State != store.EndedCopied && (h.Unknown || h.Ended == "") && end.Sub(last) > 2*readLater
 	return v
+}
+
+// elsewhere tells whether a hook is on another server than the one set.
+func (p *project) elsewhere(h *store.Hook) bool {
+	client, err := p.hookd.get()
+	return err == nil && h.Server != "" && h.Server != client.Server()
 }
 
 // placesIn are the fields of the requests that have hooks, by exchange.
@@ -520,7 +530,7 @@ func (v *reader) hooksOf(ctx context.Context, f store.HookFilter) (all []Hook, m
 	}
 	slices.Reverse(hooks)
 	for i := range hooks[:min(len(hooks), maxHooksShown)] {
-		all = append(all, newHook(&hooks[i], places.of(&hooks[i])))
+		all = append(all, v.newHook(&hooks[i], places.of(&hooks[i])))
 	}
 	return all, len(hooks) - len(all), nil
 }
@@ -535,15 +545,38 @@ func (v *reader) interaction(i *store.Interaction, where string) Interaction {
 
 func (v *reader) interactionExcerpt(i *store.Interaction, from, length int) *Excerpt {
 	content, problem := received(i)
-	e := excerpt(v.text(content, problem != ""), from, length)
+	e := excerpt(v.callback(content), from, length)
 	e.Problem = problem
 	return e
+}
+
+// A callback is the text of an interaction, in parts. The end of one may be missing,
+// and be in the middle of the text: half a secret is looked for there too.
+type callback []struct {
+	text []byte
+	cut  bool
+}
+
+func (c callback) bytes() (all []byte) {
+	for _, part := range c {
+		all = append(all, part.text...)
+	}
+	return all
+}
+
+// callback returns a text as the reader sees it.
+func (v *reader) callback(c callback) (all []byte) {
+	v.secrets.Content(c.bytes())
+	for _, part := range c {
+		all = append(all, v.secrets.Mask(part.text, part.cut).Bytes...)
+	}
+	return all
 }
 
 // received writes an interaction as whoever made it would: a request with its headers
 // and its body, a mail, or a question. The server gives fields, so that the order of
 // the headers is not the one that came. problem says what the server left out.
-func received(i *store.Interaction) (content []byte, problem string) {
+func received(i *store.Interaction) (content callback, problem string) {
 	var data struct {
 		Name string `json:"qname"`
 		Kind string `json:"qtype"`
@@ -564,7 +597,7 @@ func received(i *store.Interaction) (content []byte, problem string) {
 	}
 	lenient := json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	if err := json.Unmarshal(i.Data, &data, lenient); err != nil {
-		return i.Data, ""
+		return callback{{text: i.Data}}, ""
 	}
 	var problems []string
 	if data.PathTruncated {
@@ -580,21 +613,22 @@ func received(i *store.Interaction) (content []byte, problem string) {
 	var b strings.Builder
 	switch i.Type {
 	case "dns":
-		return []byte(strings.TrimSpace(data.Kind + " " + data.Name)), problem
+		return callback{{text: []byte(strings.TrimSpace(data.Kind + " " + data.Name))}}, problem
 	case "http":
-		fmt.Fprintf(&b, "%s %s\n", data.Method, data.Path)
+		content = callback{{text: []byte(data.Method + " " + data.Path), cut: data.PathTruncated}}
+		b.WriteString("\n")
 		for _, name := range slices.Sorted(maps.Keys(data.Headers)) {
 			fmt.Fprintf(&b, "%s: %s\n", name, data.Headers[name])
 		}
 	case "smtp":
 		fmt.Fprintf(&b, "HELO %s\nMAIL FROM: %s\nRCPT TO: %s\nSubject: %s\n", data.Helo, data.From, strings.Join(data.To, ", "), data.Subject)
 	default:
-		return i.Data, problem
+		return callback{{text: i.Data}}, problem
 	}
 	if data.Body != "" {
 		b.WriteString("\n" + data.Body)
 	}
-	return []byte(b.String()), problem
+	return append(content, callback{{text: []byte(b.String()), cut: data.Truncated}}...), problem
 }
 
 // jsonText is the text of a JSON string.

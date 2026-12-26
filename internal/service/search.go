@@ -321,7 +321,8 @@ func (t *textSearch) match(ctx context.Context, e *store.Exchange) (bool, error)
 			return false, err
 		}
 		for i := range all {
-			if content, problem := received(&all[i]); t.contains(content, problem != "") || t.has([]byte(all[i].Source)) {
+			content, _ := received(&all[i])
+			if t.has([]byte(all[i].Source)) || (t.labels || t.has(content.bytes())) && t.has(t.callback(content)) {
 				return true, nil
 			}
 		}

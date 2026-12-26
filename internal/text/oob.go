@@ -2,6 +2,7 @@ package text
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,8 @@ func hookState(h *service.Hook) string {
 		parts = append(parts, "expired since "+h.Expires.Format(time.RFC3339))
 	case "unknown":
 		parts = append(parts, "NO LONGER ON HOOKD before its end: it receives nothing")
+	case "elsewhere":
+		parts = append(parts, "on another Hookd server than the one set, and is not read")
 	case "copied":
 		parts = append(parts, "belongs to the project that this one is a copy of, and is not read here")
 	}
@@ -102,8 +105,13 @@ func OOB(o *service.OOB) string {
 		if o.Waited {
 			none = "no callback in " + millis(o.WaitedMS)
 		}
-		if o.Off == "" && o.Failing == "" {
+		alive := slices.ContainsFunc(o.Hooks, func(h service.Hook) bool { return h.State == "alive" })
+		switch {
+		case o.Off != "" || o.Failing != "":
+		case alive:
 			none += ": Hookd answers, and has none"
+		default:
+			none += ": none of these hooks is read any more"
 		}
 		w.line("%s", none)
 	}

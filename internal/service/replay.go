@@ -164,7 +164,9 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		if err != nil {
 			return nil, err
 		}
-		one.how.renew = hooks
+		if r.Raw == nil { // what the caller writes stays
+			one.how.renew, one.how.unsent = hooks, !r.Literal && refused(&base)
+		}
 		ready = append(ready, one)
 	}
 	noise := ""
@@ -260,6 +262,10 @@ func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchan
 	return p, nil
 }
 
+// refused reports whether the scope kept a request of ours from leaving. Its record has
+// the names of its hooks, and no connection.
+func refused(e *store.Exchange) bool { return e.Unsent != "" && e.Sequence != 0 && e.Connection == 0 }
+
 var errPositive = invalid("the number of responses and the timeout are positive")
 
 // readOnce is a send and the read of its answer, with a bound for both.
@@ -324,7 +330,7 @@ func (s *Service) again(ctx, caller context.Context, v *reader, actor string, ba
 		return "", err
 	}
 	timeout, steps := readOnce(step, 1, 0)
-	sent, err := s.play(ctx, caller, v, actor, plan{base: base.ID, literal: true, fit: true, renew: hooks}, engine.Sequence{
+	sent, err := s.play(ctx, caller, v, actor, plan{base: base.ID, literal: true, fit: true, renew: hooks, unsent: refused(&base)}, engine.Sequence{
 		Target:  Target{Scheme: base.Scheme, Host: base.Host, Port: base.Port}.engine(),
 		Timeout: timeout, Connections: []engine.Connection{{Protocol: base.Protocol, Steps: steps}},
 	})

@@ -322,6 +322,9 @@ type plan struct {
 	// one. mark is in the names that Voight wrote there itself, for an identity.
 	renew []store.Hook
 	mark  string
+	// unsent is true when the bytes replayed have names of hooks that nothing sent, since
+	// the scope refused them.
+	unsent bool
 }
 
 // run checks the scope, records the sequence, plays it, and records what

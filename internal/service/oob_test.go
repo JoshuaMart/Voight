@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -313,6 +315,149 @@ func TestAnotherHookdForAWhile(t *testing.T) {
 		if time.Since(start) > 4*readSoon {
 			t.Fatal("nobody reads the hooks of the first server")
 		}
+	}
+}
+
+// The framing of a request does not keep it from being replayed: its new addresses have
+// the size of the old ones.
+func TestReplayOddFramingRenewsHooks(t *testing.T) {
+	f := hookdtest.NewFake(t, false)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
+	for name, request := range map[string]string{
+		"both lengths": "POST /both HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n19\r\n{{oob}}\r\n0\r\n\r\n",
+		"cut":          "POST /cut HTTP/1.1\r\nHost: a\r\nContent-Length: 900\r\n\r\nu={{oob.http}}",
+	} {
+		sent := rawRequest(l.Target, request)
+		sent.TimeoutMS = 300
+		id := mustSend(t, s, sent).Exchanges[0].ID
+		before := len(hookName.FindAllString(l.bytes(), -1))
+		if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: id, Noise: true, TimeoutMS: 300}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		all := hookName.FindAllString(l.bytes(), -1)
+		slices.Sort(all)
+		if n := len(all); n != before+2 || len(slices.Compact(all)) != n {
+			t.Errorf("%s: %d hooks were sent, %d before", name, n, before)
+		}
+	}
+}
+
+// A refused send kept its names, which nothing ever sent: its replay has hooks.
+func TestReplayOfARefusedSendMakesHooks(t *testing.T) {
+	f := hookdtest.NewFake(t, false)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
+	allow := func(hosts ...string) {
+		if _, err := s.Configure(t.Context(), Owner, ConfigureRequest{Allowed: &hosts}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allow("elsewhere.test")
+	body := NewBytes([]byte("u={{oob.http}}&v={{nothing}}"))
+	if _, err := s.Send(t.Context(), agent, SendRequest{URL: l.url("/?a={{oob}}"), Headers: []Field{{"Content-Type", "application/x-www-form-urlencoded"}}, Body: &body}); kindOf(err) != KindNotSent {
+		t.Fatalf("got %v", err)
+	}
+	allow()
+	answer, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := l.bytes()
+	_, content, _ := strings.Cut(sent, "\r\n\r\n")
+	if len(hookName.FindAllString(sent, -1)) != 2 || strings.Contains(sent, "{{oob") || !strings.Contains(sent, "v={{nothing}}") ||
+		!strings.Contains(sent, "Content-Length: "+strconv.Itoa(len(content))+"\r\n") || len(answer.Exchanges[0].Hooks) != 2 {
+		t.Errorf("sent %q", sent)
+	}
+	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", Literal: true}); err != nil || !strings.HasSuffix(l.bytes(), "u={{oob.http}}&v={{nothing}}") {
+		t.Errorf("sent %q, %v", l.bytes(), err)
+	}
+}
+
+// The bytes that the caller gives leave as they are, an old address included.
+func TestRawReplayKeepsItsAddresses(t *testing.T) {
+	f := hookdtest.NewFake(t, false)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
+	mustSend(t, s, rawRequest(l.Target, "GET /{{oob}} HTTP/1.1\r\nHost: a\r\n\r\n"))
+	given := NewBytes([]byte("GET /again/" + hookName.FindString(l.bytes()) + " HTTP/1.1\r\nHost: a\r\n\r\n"))
+	f.Fail(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	for _, literal := range []bool{false, true} {
+		if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", Raw: &given, Literal: literal}); err != nil || !strings.HasSuffix(l.bytes(), *given.Text) {
+			t.Errorf("sent %q, %v", l.bytes(), err)
+		}
+	}
+}
+
+// commits counts the transactions in the log of a project since its last checkpoint.
+func commits(t *testing.T, path string) (n int) {
+	t.Helper()
+	log, err := os.ReadFile(path + "-wal")
+	if err != nil || len(log) < 32 {
+		t.Fatalf("got %d bytes, %v", len(log), err)
+	}
+	page := int(binary.BigEndian.Uint32(log[8:]))
+	for at := 32; at+24+page <= len(log); at += 24 + page {
+		if string(log[at+8:at+16]) != string(log[16:24]) {
+			break // of an earlier log
+		}
+		if binary.BigEndian.Uint32(log[at+4:]) != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// Reading many hooks does not write to the disk for each: a sync takes milliseconds.
+func TestReadingManyHooksIsOneChange(t *testing.T) {
+	f, dir := hookdtest.NewFake(t, false), t.TempDir()
+	s := withHookd(t, dir, f.Config)
+	var names []string
+	for _, h := range mustOOB(t, s, OOBRequest{Create: 60}).Hooks {
+		name, _, _ := strings.Cut(h.Host, ".")
+		names = append(names, name)
+	}
+	path := filepath.Join(dir, "projects", "test.db")
+	mustOOB(t, s, OOBRequest{})
+	before := commits(t, path)
+	for _, name := range names[:30] {
+		f.Fire(name, "dns", "192.0.2.7", map[string]string{"qname": "x", "qtype": "A"})
+	}
+	if got := mustOOB(t, s, OOBRequest{}); len(got.Interactions)+got.InteractionsLeft != 30 {
+		t.Errorf("got %d and %d callbacks", len(got.Interactions), got.InteractionsLeft)
+	}
+	if n := commits(t, path) - before; n < 1 || n > 10 {
+		t.Errorf("%d changes were made", n)
+	}
+}
+
+// Hookd keeps the start of what is too long, and maybe half a secret with it.
+func TestCutCallbacksHideTheirSecrets(t *testing.T) {
+	f := hookdtest.NewFake(t, false)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
+	const secret = "k3y-of-the-session-0123456789"
+	mustSend(t, s, rawRequest(l.Target, "GET /{{oob}} HTTP/1.1\r\nHost: a\r\nCookie: session="+secret+"\r\n\r\n"))
+	name, _, _ := strings.Cut(hookName.FindString(l.bytes()), ".")
+	const half = "k3y-of-the-sess"
+	f.Fire(name, "http", "192.0.2.7", map[string]any{
+		"method": "POST", "path": "/?from=" + half, "path_truncated": true, "headers": map[string]string{"User-Agent": "lab"},
+		"body": `a "quoted" ` + half, "truncated": true,
+	})
+	got := mustOOB(t, s, OOBRequest{ID: "e1", Wait: true, TimeoutMS: 20000})
+	if len(got.Interactions) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	if want := "POST /?from=[secret:cut]\nUser-Agent: lab\n\na \"quoted\" [secret:cut]"; *got.Interactions[0].Content.Content.Text != want {
+		t.Errorf("got %q", *got.Interactions[0].Content.Content.Text)
+	}
+	if found, err := s.Search(t.Context(), agent, SearchRequest{Text: half, In: "response"}); err != nil || len(found.Exchanges) != 0 {
+		t.Errorf("the search confirms it: %+v, %v", found, err)
+	}
+	if found := search(t, s, SearchRequest{Text: half, In: "response"}); found != "e1" {
+		t.Errorf("the owner finds %q", found)
+	}
+	if file := exported(t, s, agent); strings.Contains(file, half) || !strings.Contains(file, "User-Agent") {
+		t.Error("the copy of an agent has the start of a secret, or lost the callback")
+	}
+	if !strings.Contains(exported(t, s, Owner), half) {
+		t.Error("the copy of the owner lost it")
 	}
 }
 
