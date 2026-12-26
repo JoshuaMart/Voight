@@ -1,5 +1,5 @@
 // Counts the lines of code of each brick, without comments, blank lines and tests, and
-// writes the table between the loc markers of README.md.
+// writes them, folded, between the loc markers of README.md.
 //
 //   node scripts/loc.mjs            from the files, into README.md
 //   node scripts/loc.mjs --print    from the files, on the screen
@@ -103,8 +103,23 @@ function table(staged) {
     sums[bricks.findIndex(([, , match]) => match.test(path))] += count(text, path)
   }
   const number = (n) => n.toLocaleString('en-US')
-  const rows = bricks.map(([name, page], i) => `| ${page ? `[${name}](docs/briques/${page}.md)` : name} | ${number(sums[i])} |`)
-  return ['| Brick | Lines |', '| --- | ---: |', ...rows, `| Total | ${number(sums.reduce((a, b) => a + b))} |`].join('\n')
+  const rows = bricks
+    .map(([name, page], i) => ({ name: page ? `[${name}](docs/briques/${page}.md)` : name, sum: sums[i] }))
+    .sort((a, b) => b.sum - a.sum)
+    .map(({ name, sum }) => `| ${name} | ${number(sum)} |`)
+  // GitHub reads Markdown in a folded part only after an empty line.
+  return [
+    '<details>',
+    `<summary>${number(sums.reduce((a, b) => a + b))} lines of code, by part</summary>`,
+    '',
+    '| Part | Lines |',
+    '| --- | ---: |',
+    ...rows,
+    '',
+    'Without tests, comments, blank lines and copied components.',
+    '',
+    '</details>',
+  ].join('\n')
 }
 
 const start = '<!-- loc:start -->'
