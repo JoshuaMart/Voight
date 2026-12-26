@@ -95,6 +95,7 @@ type relayed struct {
 	over    bool // the target is gone
 	streams sync.WaitGroup
 	numbers map[uint32]uint32 // of the browser, by those of the target
+	passed  uint32            // the last one of the browser that is over, and was not refused
 }
 
 // relayStreams serves a browser that speaks HTTP/2 with a target that does too,
@@ -184,7 +185,7 @@ func (r *relayed) lastFor(last uint32) uint32 {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	most := uint32(0)
+	most := r.passed
 	for far, near := range r.numbers {
 		if far <= last {
 			most = max(most, near)
@@ -388,9 +389,13 @@ func (x *stream) open(m *message, place func()) bool {
 }
 
 func (x *stream) forget() {
+	away := x.target.GoAway()
 	x.mu.Lock()
+	defer x.mu.Unlock()
 	delete(x.numbers, x.far.ID())
-	x.mu.Unlock()
+	if away == nil || x.far.ID() <= away.Last {
+		x.passed = max(x.passed, x.near.ID())
+	}
 }
 
 // watch cuts a side when the other one is.

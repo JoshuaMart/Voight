@@ -577,7 +577,7 @@ func TestStreamTables(t *testing.T) {
 		p.drain()
 	})
 	get := engine.Submit{Fields: fieldsOf("GET", "/")}
-	c := streams(t, p.target, get, get, read(2))
+	c := streams(t, p.target, get, get, read(3)) // that of nobody counts
 	for _, e := range c.Exchanges {
 		if e.Response == nil || len(e.Response.Lookup("X-Shared")) != 1 {
 			t.Errorf("stream %d has the answer %+v", e.Stream, e.Response)

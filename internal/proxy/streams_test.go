@@ -440,6 +440,44 @@ func TestTargetEndsStreams(t *testing.T) {
 	}
 }
 
+// The browser learns that its requests were processed, those already over included:
+// it would send them again otherwise.
+func TestTargetLeavesAfterItsAnswers(t *testing.T) {
+	l := newLab(t)
+	target := make(chan *engine.Session, 3)
+	l.serveStreams(0, func(s *engine.Session, st *engine.Stream, head engine.StreamHead) {
+		target <- s
+		if head.Fields[3].Value == "/" {
+			st.WriteHead(fields(":status", "204"), true)
+		}
+	})
+	s := l.session()
+	for i := range 2 {
+		answerOf(openStream(t, s, true, asking("GET", "/")))
+		l.stream(1, i+1)
+	}
+	st := openStream(t, s, true, asking("GET", "/never"))
+	<-target
+	<-target
+	far := <-target
+	time.Sleep(20 * time.Millisecond) // the record of a stream ends just before it is forgotten
+	far.Leave(3, 0, nil)
+	if _, err := st.ReadHead(); !isReset(err, 7) {
+		t.Errorf("got %v", err)
+	}
+	first, err := s.NextGoAway(nil)
+	if err != nil || first.Last != 3 {
+		t.Fatalf("got %+v, %v", first, err)
+	}
+	l.stream(1, 3)
+	time.Sleep(20 * time.Millisecond)
+	// What was refused does not count, now that it is over too.
+	far.Leave(3, 0, []byte("again"))
+	if away, err := s.NextGoAway(first); err != nil || away.Last != 3 {
+		t.Errorf("got %+v, %v", away, err)
+	}
+}
+
 func TestStreamsOfABrowserThatLeaves(t *testing.T) {
 	l := newLab(t)
 	seen := make(chan struct{}, 2)

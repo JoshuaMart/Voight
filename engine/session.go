@@ -624,12 +624,18 @@ func (st *Stream) WriteHead(fields []Field, end bool) error {
 		return err
 	}
 	link := st.session.link
-	p := link.post(false, func(f *http2.Framer) []byte {
-		link.writeHead(f, st.id, fields, end)
-		return nil
-	})
+	write := func() *packet {
+		return link.post(false, func(f *http2.Framer) []byte {
+			link.writeHead(f, st.id, fields, end)
+			return nil
+		})
+	}
+	if end {
+		return st.finish(write)
+	}
+	p := write()
 	<-p.done
-	return st.wrote(end, p.err)
+	return p.err
 }
 
 // Write writes a piece of the body. It waits when the peer does not read.
@@ -683,12 +689,12 @@ func (st *Stream) End(trailers []Field) error {
 	if err := st.writable(); err != nil {
 		return err
 	}
-	p := st.session.link.post(false, func(f *http2.Framer) []byte {
-		f.WriteData(st.id, true, nil)
-		return nil
+	return st.finish(func() *packet {
+		return st.session.link.post(false, func(f *http2.Framer) []byte {
+			f.WriteData(st.id, true, nil)
+			return nil
+		})
 	})
-	<-p.done
-	return st.wrote(true, p.err)
 }
 
 func (st *Stream) writable() error {
@@ -697,15 +703,25 @@ func (st *Stream) writable() error {
 	return st.err
 }
 
-// wrote notes the end of what this side says.
-func (st *Stream) wrote(end bool, err error) error {
-	if end {
+// finish writes the end of what this side says. A client that reads it may open its
+// next stream at once: a server has made room before. A client makes room after, or
+// its own next stream could leave first.
+func (st *Stream) finish(write func() *packet) error {
+	over := func() {
 		st.mu.Lock()
 		st.closed = true
 		st.mu.Unlock()
 		st.settle()
 	}
-	return err
+	if !st.session.client {
+		over()
+	}
+	p := write()
+	<-p.done
+	if st.session.client {
+		over()
+	}
+	return p.err
 }
 
 // Reset ends the stream both ways, with a code. What waits on it fails.
@@ -717,6 +733,9 @@ func (st *Stream) Reset(code uint32) {
 		return
 	}
 	st.stop(&StreamError{Reason: resetReason(code), Code: code, Local: true})
+	if !st.session.client { // as for its last words
+		st.session.drop(st)
+	}
 	if !idle {
 		st.session.link.control(func(f *http2.Framer) { f.WriteRSTStream(st.id, http2.ErrCode(code)) })
 	}

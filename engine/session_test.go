@@ -24,6 +24,12 @@ import (
 // pair returns the two ends of a connection of HTTP/2.
 func pair(t *testing.T, server engine.SessionOptions) (client, peer *engine.Session) {
 	t.Helper()
+	return pairOver(t, server, func(conn net.Conn) net.Conn { return conn })
+}
+
+// pairOver does the same with something around the connection of the server.
+func pairOver(t *testing.T, server engine.SessionOptions, around func(net.Conn) net.Conn) (client, peer *engine.Session) {
+	t.Helper()
 	checkLeaks(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -38,7 +44,7 @@ func pair(t *testing.T, server engine.SessionOptions) (client, peer *engine.Sess
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, peer = engine.NewSession(ours, engine.SessionOptions{Client: true}), engine.NewSession(theirs, server)
+	client, peer = engine.NewSession(ours, engine.SessionOptions{Client: true}), engine.NewSession(around(theirs), server)
 	t.Cleanup(func() { client.Close(); peer.Close() })
 	if err := client.Settled(5 * time.Second); err != nil {
 		t.Fatal(err)
@@ -209,6 +215,51 @@ func TestSessionLimit(t *testing.T) {
 	}
 }
 
+// A lateConn returns from its writes when the peer already had the time to answer.
+type lateConn struct{ net.Conn }
+
+func (c lateConn) Write(p []byte) (int, error) {
+	defer time.Sleep(5 * time.Millisecond)
+	return c.Conn.Write(p)
+}
+
+// A peer at the limit opens its next stream as soon as the last one ends: there is
+// room for it by then.
+func TestSessionLimitInARow(t *testing.T) {
+	for name, end := range map[string]func(*engine.Stream){
+		"head":  func(st *engine.Stream) { st.WriteHead(status("204"), true) },
+		"body":  func(st *engine.Stream) { st.WriteHead(status("200"), false); st.End(nil) },
+		"reset": func(st *engine.Stream) { st.Reset(uint32(http2.ErrCodeCancel)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, server := pairOver(t, engine.SessionOptions{MaxStreams: 1}, func(conn net.Conn) net.Conn { return lateConn{conn} })
+			go func() {
+				for {
+					st, err := server.Accept()
+					if err != nil {
+						return
+					}
+					end(st)
+				}
+			}()
+			for i := range 20 {
+				st, err := client.Open(nil, fieldsOf("GET", "/"), true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = st.ReadHead()
+				if err == nil {
+					_, err = io.ReadAll(st)
+				}
+				var reset *engine.StreamError
+				if errors.As(err, &reset) && reset.Code == uint32(http2.ErrCodeRefusedStream) {
+					t.Fatalf("stream %d was refused", i+1)
+				}
+			}
+		})
+	}
+}
+
 func TestSessionEnds(t *testing.T) {
 	client, server := pair(t, engine.SessionOptions{})
 	st, _ := client.Open(nil, fieldsOf("GET", "/a"), true)
@@ -278,11 +329,7 @@ func TestSessionWithClient(t *testing.T) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer listener.Close()
-	wg.Go(func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
+	serve := func(conn net.Conn) {
 		s := engine.NewSession(conn, engine.SessionOptions{})
 		defer s.Close()
 		for {
@@ -296,6 +343,15 @@ func TestSessionWithClient(t *testing.T) {
 				io.Copy(st, st)
 				st.End(nil)
 			})
+		}
+	}
+	wg.Go(func() {
+		for { // the client may open more than one, and use the last
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			wg.Go(func() { serve(conn) })
 		}
 	})
 	transport := &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, network, address string, _ *tls.Config) (net.Conn, error) {
