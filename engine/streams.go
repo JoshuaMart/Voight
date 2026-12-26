@@ -515,6 +515,9 @@ func (p *streamPlayer) release(i int, step Release, r *StepResult) {
 			continue
 		}
 		ends = append(ends, e)
+		if p.inbox.answered(e.stream) {
+			r.Early++
+		}
 	}
 	p.held = nil
 	if gone > 0 {
@@ -635,6 +638,13 @@ func (in *streamInbox) resetBy(stream uint32) string {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	return in.lost[stream]
+}
+
+// answered tells whether the final head of a stream came.
+func (in *streamInbox) answered(stream uint32) bool {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.final[stream]
 }
 
 // partCost is what a part takes beside its bytes.

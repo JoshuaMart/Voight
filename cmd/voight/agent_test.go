@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -43,7 +45,7 @@ func (d *daemonProcess) as(agent string) *api.Client {
 
 func TestAgents(t *testing.T) {
 	d := start(t, t.TempDir())
-	url := reflecting(t, "unused")
+	url := reflecting(t, "unused", false)
 	out, _ := d.voight(0, "", "agents")
 	contains(t, out, "no agent")
 	out, _ = d.voight(0, "", "agents", "create", "bob")
@@ -236,12 +238,8 @@ func leaks(text string, secrets []string) string {
 
 // reflecting is a site that gives its visitors their own secrets back, in every
 // way and at every place.
-func reflecting(t *testing.T, given string) string {
+func reflecting(t *testing.T, given string, http2 bool) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	site := http.NewServeMux()
 	site.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		w.Header()["Set-Cookie"] = []string{"fresh=" + given + "; Path=/; HttpOnly"}
@@ -251,7 +249,7 @@ func reflecting(t *testing.T, given string) string {
 	site.HandleFunc("/reflect", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		pad, _ := strconv.Atoi(q.Get("pad"))
-		_, session, _ := strings.Cut(r.Header.Get("Cookie"), "session=")
+		_, session, _ := strings.Cut(strings.Join(r.Header["Cookie"], "; "), "session=")
 		var b strings.Builder
 		b.WriteString(`{"pad":"` + strings.Repeat("-", pad) + `","n":"` + q.Get("n") + `"`)
 		for _, value := range []string{session, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")} {
@@ -286,26 +284,41 @@ func reflecting(t *testing.T, given string) string {
 		conn.Write(append([]byte{0x80, byte(len(text) - half)}, text[half:]...))
 		io.Copy(io.Discard, conn)
 	})
-	server := &http.Server{Handler: site}
-	go server.Serve(listener)
-	t.Cleanup(func() { server.Close() })
-	return "http://" + listener.Addr().String()
+	server := httptest.NewUnstartedServer(site)
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	if server.EnableHTTP2 = http2; http2 {
+		server.StartTLS()
+	} else {
+		server.Start()
+	}
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 // No way out of the API gives a secret to an agent: every route, in both formats,
 // every tool, and the files that an export writes. The owner makes the same calls,
 // to know that they had something to hide.
 func TestNothingLeaks(t *testing.T) {
+	t.Run("HTTP/1.1", func(t *testing.T) { nothingLeaks(t, false) })
+	t.Run("HTTP/2", func(t *testing.T) { nothingLeaks(t, true) })
+}
+
+func nothingLeaks(t *testing.T, http2 bool) {
 	d := start(t, t.TempDir())
 	d.voight(0, "", "agents", "create", "bob")
 	session, bearer, password, fresh, inRule := secretText(), secretText(), secretText(), secretText(), secretText()
 	basic := base64.StdEncoding.EncodeToString([]byte("alice:" + password))
 	secrets := []string{session, bearer, password, basic, fresh, inRule}
-	site := reflecting(t, fresh)
-	host := strings.TrimPrefix(site, "http://")
+	site := reflecting(t, fresh, http2)
+	old := site // for what only HTTP/1.1 has
+	if http2 {
+		old = reflecting(t, fresh, false)
+	}
+	_, host, _ := strings.Cut(site, "://")
 
 	// The traffic of the owner, through the proxy.
 	browser := d.client()
+	browser.Transport.(*http.Transport).ForceAttemptHTTP2 = http2
 	browser.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	visit := func(path string, headers ...string) {
 		t.Helper()
@@ -343,7 +356,7 @@ func TestNothingLeaks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	fmt.Fprintf(conn, "GET %s/ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: session=%s\r\n\r\n", site, host, session)
+	fmt.Fprintf(conn, "GET %s/ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: session=%s\r\n\r\n", old, host, session)
 	r := bufio.NewReader(conn)
 	for line := ""; line != "\r\n"; line, err = r.ReadString('\n') {
 		if err != nil {
@@ -359,7 +372,7 @@ func TestNothingLeaks(t *testing.T) {
 	conn.Write(slices.Concat([]byte{0x81, 0x80 | byte(len(sent))}, mask, sent))
 
 	// Those of the owner's tools: a malformed head, a proxy header, a note.
-	d.voight(0, "GET /raw HTTP/1.1\nHost: a\nproxy-authorization : Basic "+basic+"\nCOOKIE:session="+session+"\n\n", "send", "--to", site, "--raw", "-")
+	d.voight(0, "GET /raw HTTP/1.1\nHost: a\nproxy-authorization : Basic "+basic+"\nCOOKIE:session="+session+"\n\n", "send", "--to", old, "--raw", "-")
 	d.voight(0, "", "note", "e1", "the session is "+session+", in base64 "+base64.StdEncoding.EncodeToString([]byte(session)))
 	last := 3*len(forms) + 6
 	socket := fmt.Sprintf("e%d", last-1)
@@ -417,7 +430,29 @@ func TestNothingLeaks(t *testing.T) {
 	add("send", `{"url":"%s/reflect?as=plain","headers":["Cookie: session={{e5.cookie.session}}","Authorization: {{e5.authorization}}"]}`, site)
 	add("send", `{"target":%q,"raw":"GET /login?a={{e5.cookie.session}} HTTP/1.1\r\nHost: a\r\n\r\n"}`, site)
 	add("sequence", `{"target":%q,"connections":[{"id":"a","steps":[{"send":{"text":"GET /reflect?as=base64 HTTP/1.1\r\nHost: a\r\nCookie: {{e5.cookie}}\r\n\r\n"}},{"read":{"responses":1}}]}]}`, site)
-	add("read", `{"id":"s1"}`)
+	if http2 {
+		add("send", `{"url":"%s/reflect?as=plain","protocol":"h2","headers":["Cookie: session={{e5.cookie.session}}","Authorization: {{e5.authorization}}"]}`, site)
+		add("send", `{"target":%q,"protocol":"h2","raw":"HTTP/2\n:method: GET\n:path: /login?a={{e5.cookie.session}}\n:scheme: https\n:authority: a\ncookie: a=1\ncookie: {{e5.cookie}}\n\n"}`, site)
+		add("send", `{"target":%q,"protocol":"h2","raw":"HTTP/2\n{{e5.cookie.session}}\n\n"}`, site)
+		// Raw frames, those of a secret cut in two included, a race, and errors.
+		first, second, _ := strings.Cut(session, session[20:])
+		second = session[20:] + second
+		add("sequence", `{"target":%q,"connections":[{"id":"a","protocol":"h2","steps":[
+			{"request":{"path":"/reflect?as=json","headers":["cookie: {{e5.cookie}}"],"times":3,"hold":true}},{"release":true},{"read":{"responses":3}},
+			{"frames":[{"type":"HEADERS","flags":["END_HEADERS"],"stream":7,"headers":[":method: POST",":scheme: https",":authority: a",":path: /reflect?as=plain","cookie: session={{e5.cookie.session}}"]},
+				{"type":"DATA","stream":7,"payload":"{{e5.cookie.session}}"},{"type":"DATA","flags":["END_STREAM"],"stream":7,"payload":"{{e5.authorization}}"}]},{"read":{"responses":1}},
+			{"frames":[{"type":"0x42","payload":"{{e5.cookie.session}}","length":99999}]},{"read":{"responses":1,"timeout_ms":200}}]}]}`, site)
+		add("sequence", `{"target":%q,"connections":[{"id":"a","protocol":"h2","steps":[
+			{"frames":[{"type":"HEADERS","flags":["END_HEADERS"],"stream":1,"headers":[":method: POST",":scheme: https",":authority: a",":path: /reflect?as=plain","cookie: session={{e5.cookie.session}}"]},
+				{"type":"DATA","stream":1,"payload":%s},{"type":"DATA","flags":["END_STREAM"],"stream":1,"payload":%s}]},{"read":{"responses":1}}]}]}`, site, quote(first), quote(second))
+		add("replay", `{"id":"e5","protocol":"http/1.1"}`)
+		add("replay", `{"id":"e5","protocol":"http/1.1","edits":[{"op":"add","part":"header","name":"x","value":"a\r\nb: {{e5.cookie.session}}","raw":true}]}`)
+		add("replay", `{"id":"e%d","protocol":"h2","target":%q}`, last-1, site)
+		add("search", `{"protocol":"h2"}`)
+	}
+	for id := 1; id < 12; id++ {
+		add("read", `{"id":"s%d"}`, id)
+	}
 	add("note", `{"id":"e1","text":"seen by bob"}`)
 	add("configure", `{}`)
 	add("configure", `{"history":true}`)

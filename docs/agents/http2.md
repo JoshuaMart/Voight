@@ -75,6 +75,8 @@ Three things break it silently in Go:
 
 An ending is 9 or 10 bytes, so about 125 fit. 20 to 30 requests is the practical range: a server has fewer workers than that. The peer's `SETTINGS_MAX_CONCURRENT_STREAMS` may be lower: `Run` refuses with the number before any step, rather than letting streams be rejected.
 
+Some servers run a request as soon as its headers are there, without waiting for `END_STREAM`: that of Go does when the handler does not read the body. The ends then prove nothing, and the result counts those answered before their end (`StepResult.Early`). A request with a body that the application reads is the way around.
+
 The result gives, for each stream, the order and time of its response. Response order says little about processing order.
 
 `TestSinglePacket` counts the writes to the socket and the TLS records. `TestOnePacket` captures the packets, on Linux and with the rights of root: thirty endings leave in one.

@@ -222,6 +222,9 @@ type StepResult struct {
 	// segments of a usual size their ends take at least. More than one is no
 	// single-packet attack: the ends may come apart.
 	Released, Packets int
+	// Early is how many of those streams had their response already: the peer did not
+	// wait for their end, so ending them together proves nothing.
+	Early int
 }
 
 // A Write is one write to a connection. It says nothing of the packets.

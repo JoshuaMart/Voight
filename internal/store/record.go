@@ -65,6 +65,7 @@ type StepDetail struct {
 type StepFinding struct {
 	Unsent   int `json:"unsent,omitzero"`   // bytes of the body that did not leave
 	Released int `json:"released,omitzero"` // streams that a release ended
+	Early    int `json:"early,omitzero"`    // those of them that were answered before
 	Packets  int `json:"packets,omitzero"`  // that their ends take, at least
 	Bytes    int `json:"bytes,omitzero"`    // of these ends
 }
@@ -555,7 +556,7 @@ func (r *Recording) saveConnection(tx *sql.Tx, id int64, c *engine.ConnectionRes
 }
 
 func saveFinding(tx *sql.Tx, connection int64, position int, planned engine.Step, step *engine.StepResult) error {
-	found := StepFinding{Released: step.Released, Packets: step.Packets}
+	found := StepFinding{Released: step.Released, Early: step.Early, Packets: step.Packets}
 	switch planned.(type) {
 	case engine.Submit:
 		found.Unsent = step.Unsent

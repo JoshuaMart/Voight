@@ -225,10 +225,22 @@ func TestCommandsInHTTP2(t *testing.T) {
 	out, _ = d.voight(0, "", "search", "--protocol", "h2")
 	contains(t, out, "e1", "e2", "e3")
 	out, _ = d.voight(0, "", "replay", "e1", "--protocol", "http/1.1") // which the target does not speak
-	contains(t, out, "e4", "version HTTP/2 -> HTTP/1.1")
+	if line, _, _ := strings.Cut(out, "\n"); !strings.HasPrefix(line, "e4  POST") || strings.Contains(line, "HTTP/2") {
+		t.Errorf("got %s", out)
+	}
 	out, _ = d.voight(0, `{"target":{"scheme":"https","host":"127.0.0.1","port":`+target[strings.LastIndexByte(target, ':')+1:]+`},"connections":[{"id":"race","protocol":"h2","steps":[
 		{"request":{"method":"POST","path":"/pay","body":{"text":"a=1"},"times":20,"hold":true}},{"release":true},{"read":{"responses":20}}]}]}`, "sequence", "-")
 	contains(t, out, "and 19 more like it, to stream 39", "release of 20 requests, 200 bytes in one packet", "read 20 of 20 responses")
+}
+
+// A target that answers before the end of a request makes no race of it, and the
+// answer says so.
+func TestReleaseTooLate(t *testing.T) {
+	d := start(t, t.TempDir())
+	site := reflecting(t, "abcdefghijklmnop", true)
+	out, _ := d.voight(0, `{"target":"`+site+`","connections":[{"id":"a","protocol":"h2","steps":[
+		{"request":{"path":"/reflect?as=json","times":3,"hold":true}},{"release":true},{"read":{"responses":3}}]}]}`, "sequence", "-")
+	contains(t, out, "release of 3 requests, 27 bytes in one packet, but 3 had their answer already")
 }
 
 // A page in HTTP/2 goes through the daemon as it does without it.

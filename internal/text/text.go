@@ -509,6 +509,9 @@ func step(t *service.Step) string {
 			case t.Packets > 1:
 				what += fmt.Sprintf(" in %d packets, so they did not arrive together: hold fewer requests", t.Packets)
 			}
+			if t.Early > 0 {
+				what += fmt.Sprintf(", but %d had their answer already: this target does not wait for their end, so they did not run together", t.Early)
+			}
 		}
 	case "frames":
 		what = "frames " + inline(strings.Join(t.Frames, ", "))
