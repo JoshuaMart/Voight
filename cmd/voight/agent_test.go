@@ -84,6 +84,9 @@ func TestAgents(t *testing.T) {
 	out, _ = d.voight(0, "", "compare", "e1", "e2")
 	contains(t, out, `n: "1" -> "2"`)
 	d.voight(2, "", "replay", "e1", "--set", "query:id")
+	out, _ = d.voight(0, "", "replay", "e1", "--set", "query:n=3", "--dry-run")
+	contains(t, out, "not sent", "GET /reflect?n=3&", "session=[secret:cookie.session]")
+	d.voight(2, "", "replay", "e1", "--as", "anonymous", "--dry-run")
 	d.voight(2, "", "replay", "e1", "--edit", "{")
 	d.voight(2, "", "compare", "e1")
 
@@ -481,6 +484,11 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	add("replay", `{"id":"e5","edits":[{"op":"set","part":"cookie","name":"session","value":"{{e5.cookie.nope}}"}]}`)
 	add("replay", `{"id":"e5","edits":[{"op":"convert","to":"json"}]}`)
 	add("replay", `{"id":"e5","target":"http://localhost:%s"}`, host[strings.Index(host, ":")+1:])
+	add("draft", `{"id":"e5"}`)
+	add("draft", `{"id":%q}`, signedIn)
+	add("draft", `{"id":"e5","edits":[{"op":"convert","to":"POST"},{"op":"convert","to":"json"}]}`)
+	add("draft", `{"id":"e5","edits":[{"op":"set","part":"header","name":"cookie","find":"zz","value":"a"}]}`)
+	add("draft", `{"raw":%s,"protocol":"h2"}`, quote("GET / HTTP/1.1\r\nHost: a\r\nCookie: a="+session+"\r\n\r\n"))
 	add("send", `{"url":"%s/reflect?as=plain","headers":["Cookie: session={{e5.cookie.session}}","Authorization: {{e5.authorization}}"]}`, site)
 	add("send", `{"target":%q,"raw":"GET /login?a={{e5.cookie.session}} HTTP/1.1\r\nHost: a\r\n\r\n"}`, site)
 	add("sequence", `{"target":%q,"connections":[{"id":"a","steps":[{"send":{"text":"GET /reflect?as=base64 HTTP/1.1\r\nHost: a\r\nCookie: {{e5.cookie}}\r\n\r\n"}},{"read":{"responses":1}}]}]}`, site)
@@ -596,7 +604,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 			}
 		}
 	}
-	for _, route := range []string{"search", "read", "raw", "compare", "replay", "send", "sequence", "configure", "oob"} {
+	for _, route := range []string{"search", "read", "raw", "compare", "replay", "draft", "send", "sequence", "configure", "oob"} {
 		if hidden[route] == 0 {
 			t.Errorf("the owner saw no secret in %s: the test proves nothing there", route)
 		}

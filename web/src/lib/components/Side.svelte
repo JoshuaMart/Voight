@@ -1,24 +1,11 @@
-<script lang="ts" module>
-	import type { Excerpt, Message } from '#lib/types.js';
-
-	/** A request or a response, as far as it was read. */
-	export interface Read {
-		message?: Message;
-		head?: Excerpt;
-		body?: Excerpt;
-	}
-</script>
-
 <script lang="ts">
 	import Pieces from './Pieces.svelte';
 	import { raw as readRaw } from '#lib/api.js';
 	import { decode, headPieces, jsonPieces, lineEnds, mark, textOf, type Piece } from '#lib/content.js';
+	import { most, type Read } from '#lib/exchange.svelte.js';
 	import { size } from '#lib/format.js';
 
 	let { id, side, read, raw, marks = [] }: { id: string; side: 'request' | 'response'; read: Read; raw: boolean; marks?: string[] } = $props();
-
-	// More would slow the page down, and the CLI gives all of it.
-	const most = 1 << 18;
 
 	const body = $derived(textOf(read.body?.content));
 	const pieces = $derived.by((): Piece[] => {
@@ -40,7 +27,7 @@
 	{#await wire then all}
 		{#if all}
 			{#if all.note}<p class="text-muted-foreground mb-2">{all.note}</p>{/if}
-			<pre class="font-mono text-xs leading-[1.55] break-all whitespace-pre-wrap">{lineEnds(decode(all.data.subarray(0, most)))}</pre>
+			<pre class="font-mono text-xs leading-[1.55] break-all whitespace-pre-wrap">{lineEnds(decode(all.data.subarray(0, most)), all.note.includes('HTTP/2'))}</pre>
 			{#if all.cut || all.data.length > most}<p class="text-wait mt-2">{all.data.length > most ? `The first ${size(most)} of ${size(all.data.length)}` : 'The end was not kept'}</p>{/if}
 		{/if}
 	{:catch e}

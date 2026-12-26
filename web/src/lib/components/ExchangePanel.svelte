@@ -5,68 +5,26 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import ActorMark from './ActorMark.svelte';
-	import Callbacks from './Callbacks.svelte';
-	import Differences from './Differences.svelte';
-	import Messages from './Messages.svelte';
-	import Notes from './Notes.svelte';
-	import Side, { type Read } from './Side.svelte';
-	import StatusText from './StatusText.svelte';
-	import { call } from '#lib/api.js';
-	import { changesOf } from '#lib/change.js';
-	import { millis, size } from '#lib/format.js';
-	import { history } from '#lib/history.svelte.js';
-	import type { Reading } from '#lib/types.js';
+	import Beside from './Beside.svelte';
+	import Response from './Response.svelte';
+	import Side from './Side.svelte';
+	import { Shown } from '#lib/exchange.svelte.js';
 
-	let { id, tab = $bindable(), wide, show, resize }: { id: string; tab: string; wide: boolean; show: (id: string) => void; resize: () => void } = $props();
+	let {
+		id,
+		tab = $bindable(),
+		wide,
+		show,
+		resize,
+		repeat
+	}: { id: string; tab: string; wide: boolean; show: (id: string) => void; resize: () => void; repeat: (id: string) => void } = $props();
 
-	let reading = $state.raw<Reading>();
-	let request = $state.raw<Read>({});
-	let response = $state.raw<Read>({});
-	let marks = $state.raw<string[]>([]);
-	let error = $state('');
+	const shown = new Shown(() => id);
 	let raw = $state(false);
-	let seen = '';
 
-	const most = 1 << 18;
-
-	// Read again at each change of the project, and its bytes only if it changed itself.
-	$effect(() => {
-		void history.version;
-		const asked = id;
-		const over = new AbortController();
-		load(asked, over.signal).catch((e) => {
-			if (!over.signal.aborted) [error, reading, seen] = [e.message, undefined, ''];
-		});
-		return () => over.abort();
-	});
-
-	async function load(asked: string, signal: AbortSignal) {
-		const r = await call<Reading>('read', { id: asked }, signal);
-		const now = JSON.stringify([r.exchange.id, r.exchange.outcome, r.exchange.request_size, r.exchange.response_size, r.exchange.status]);
-		if (now !== seen) {
-			const part = (side: string, view: string) => call<Reading>('read', { id: asked, side, view, length: most }, signal);
-			const side = async (name: 'request' | 'response'): Promise<Read> => {
-				if (!r[name]) return {};
-				const [head, body] = await Promise.all([part(name, 'head'), part(name, 'body')]);
-				return { message: r[name], head: head[name]?.head, body: body[name]?.body };
-			};
-			const [q, s] = await Promise.all([side('request'), side('response')]);
-			const all = r.exchange.base && !r.exchange.open ? await changesOf(asked, r.exchange.base).catch(() => []) : [];
-			if (signal.aborted) return;
-			[request, response, marks] = [q, s, all.flatMap((c) => (c.after ? [c.after] : []))];
-			seen = now;
-		}
-		[reading, error] = [r, ''];
-	}
-
+	const reading = $derived(shown.reading);
 	const e = $derived(reading?.exchange);
-	const tabs = $derived([
-		{ key: 'content', name: 'Request and response', count: 0 },
-		...(e?.base ? [{ key: 'differences', name: 'Differences', count: 0 }] : []),
-		...(reading?.messages ? [{ key: 'messages', name: 'Messages', count: reading.messages.count }] : []),
-		...(reading?.hooks ? [{ key: 'callbacks', name: 'Callbacks', count: Object.values(e?.callbacks ?? {}).reduce((a, b) => a + b, 0) }] : []),
-		{ key: 'notes', name: 'Notes', count: reading?.notes?.length ?? 0 }
-	]);
+	const tabs = $derived([{ key: 'content', name: 'Request and response', count: 0 }, ...shown.tabs]);
 	const current = $derived(tabs.some((t) => t.key === tab) ? tab : 'content');
 </script>
 
@@ -80,11 +38,12 @@
 		</Tabs.List>
 		<span class="ml-auto"></span>
 		{#if e?.base}<Button variant="ghost" onclick={() => show(e.base!)}>View original</Button>{/if}
+		<Button onclick={() => repeat(id)} title="r" class="mx-1">Open in Repeater</Button>
 		<Button variant="ghost" size="icon" class="text-muted-foreground" onclick={resize} aria-label={wide ? 'Shrink' : 'Expand'} title="Space">{#if wide}<Minimize />{:else}<Maximize />{/if}</Button>
 		<Button variant="ghost" size="icon" class="text-muted-foreground" onclick={() => show('')} aria-label="Close" title="Esc"><X /></Button>
 	</div>
-	{#if error}
-		<p class="text-muted-foreground p-4">{error}</p>
+	{#if shown.error}
+		<p class="text-muted-foreground p-4">{shown.error}</p>
 	{:else if reading && e}
 		{#if current === 'content'}
 			<Tabs.Content value="content" class="grid min-h-0 flex-1 grid-cols-2">
@@ -94,34 +53,12 @@
 						<button class={['hover:text-foreground', raw && 'text-foreground']} aria-pressed={raw} onclick={() => (raw = true)}>Raw</button>
 						{#if reading.secrets}<span class="ml-auto truncate" title="Names replaced by their values">{reading.secrets.join(', ')}</span>{/if}
 					</div>
-					{#if reading.request}<Side id={e.id} side="request" read={request} {raw} {marks} />{:else}<p class="text-muted-foreground">No request was read here.</p>{/if}
+					{#if reading.request}<Side id={e.id} side="request" read={shown.request} {raw} marks={shown.marks} />{:else}<p class="text-muted-foreground">No request was read here.</p>{/if}
 				</div>
-				<div class="overflow-auto border-l px-4 py-3">
-					{#if e.not_sent}
-						<p><b class="text-fail font-medium">Not sent.</b> {e.not_sent}</p>
-					{:else if reading.response}
-						<div class="text-muted-foreground mb-2 flex gap-3.5 whitespace-nowrap">
-							<StatusText exchange={e} /><span>{size(e.response_size)}</span>
-							{#if e.wait_ms !== undefined}<span>{millis(e.wait_ms)}</span>{/if}
-							{#if response.body?.encoding}<span>{response.body.encoding}</span>{/if}
-							{#if e.assumed}<span class="text-wait">pairing assumed</span>{/if}
-							{#if reading.connection}<span class="truncate" title={reading.connection.tls?.cipher}>{reading.connection.remote}{reading.connection.tls?.version ? ', ' + reading.connection.tls.version : ''}</span>{/if}
-						</div>
-						<Side id={e.id} side="response" read={response} {raw} />
-					{:else}
-						<p class="text-muted-foreground">{e.open ? 'No answer yet.' : 'The target did not answer.'}</p>
-					{/if}
-				</div>
+				<div class="overflow-auto border-l px-4 py-3"><Response {shown} {raw} /></div>
 			</Tabs.Content>
 		{:else}
-			<Tabs.Content value={current} class="min-h-0 flex-1 overflow-auto px-4 py-3">
-				{#key e.id}
-					{#if current === 'differences' && e.base}<Differences exchange={e} base={e.base} />
-					{:else if current === 'callbacks'}<Callbacks id={e.id} />
-					{:else if current === 'messages'}<Messages id={e.id} count={reading.messages?.count ?? 0} />
-					{:else}<Notes {reading} />{/if}
-				{/key}
-			</Tabs.Content>
+			<Tabs.Content value={current} class="min-h-0 flex-1 overflow-auto px-4 py-3"><Beside {reading} tab={current} /></Tabs.Content>
 		{/if}
 	{/if}
 </Tabs.Root>

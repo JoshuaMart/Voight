@@ -27,8 +27,16 @@ export function textOf(bytes: Bytes | undefined): string {
 	return decode(Uint8Array.from(atob(bytes.base64), (c) => c.charCodeAt(0)));
 }
 
-/** Shows what a line end hides: a request may differ from another by it alone. */
-export const lineEnds = (text: string) => text.replace(/\r\n|\r|\n/g, (end) => (end === '\r\n' ? '\n' : end === '\n' ? '\u240a\n' : '\u240d'));
+/**
+ * Shows what a line end hides: a request may differ from another by it alone. In the
+ * listing of HTTP/2 and in a value, the usual end is a LF, and else it is a CRLF.
+ */
+export const lineEnds = (text: string, listing = false) =>
+	listing ? text.replace(/\r/g, '\u240d') : text.replace(/\r\n|\r|\n/g, (end) => (end === '\r\n' ? '\n' : end === '\n' ? '\u240a\n' : '\u240d'));
+
+/** Reads back what [lineEnds] wrote, or what was typed in its place. */
+export const fromLineEnds = (text: string, listing = false) =>
+	text.replace(/\u240a\n?|\u240d|\n/g, (end) => (end === '\u240d' ? '\r' : end === '\n' && !listing ? '\r\n' : listing && end[0] === '\u240a' ? end : '\n'));
 
 /** A head, with its names set back from its values. */
 export function headPieces(text: string): Piece[] {

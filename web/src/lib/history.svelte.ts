@@ -1,6 +1,6 @@
 import { call, CallError, isRefused, watch } from './api.js';
 import { forget } from './change.js';
-import type { Configuration, Exchange, SearchRequest, SearchResult } from './types.js';
+import type { Configuration, Exchange, Identity, SearchRequest, SearchResult } from './types.js';
 
 export interface Filter {
 	actor: string;
@@ -32,6 +32,7 @@ function request(f: Filter): SearchRequest {
 class History {
 	project = $state('');
 	scope = $state('');
+	identities = $state.raw<Identity[]>([]);
 	/** Why nothing is shown: no token, or no daemon. */
 	trouble = $state<'' | 'refused' | 'silent'>('');
 	error = $state('');
@@ -175,6 +176,7 @@ class History {
 	async #settings() {
 		try {
 			const c = await call<Configuration>('configure');
+			this.identities = c.identities ?? [];
 			this.scope = c.allowed?.length ? c.allowed.join(', ') : 'every host in scope';
 		} catch {
 			// the stream of events tells when the daemon is gone

@@ -1,10 +1,14 @@
 <script lang="ts">
 	import '../app.css';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import List from '@lucide/svelte/icons/list';
+	import Repeat from '@lucide/svelte/icons/repeat-2';
 	import Search from '@lucide/svelte/icons/search';
 	import { onMount } from 'svelte';
 	import Palette from '#lib/components/Palette.svelte';
 	import { history } from '#lib/history.svelte.js';
+	import { repeater } from '#lib/repeater.svelte.js';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -16,6 +20,20 @@
 		history.follow(over.signal);
 		return () => over.abort();
 	});
+
+	$effect(() => {
+		if (history.project) repeater.load(history.project);
+	});
+
+	const show = (id: string) => {
+		history.select(id);
+		goto('/');
+	};
+
+	const screens = [
+		{ path: '/', name: 'History', icon: List },
+		{ path: '/repeater', name: 'Repeater', icon: Repeat }
+	];
 
 	function key(event: KeyboardEvent) {
 		if ((event.metaKey || event.ctrlKey) && event.key === 'k') {
@@ -44,10 +62,13 @@
 			</button>
 			<button class={[entry, 'text-muted-foreground border']} onclick={() => (searching = true)}><Search class="size-4" />Search<kbd class="ml-auto rounded border px-1 font-sans text-[11px]">⌘K</kbd></button>
 			<h2 class="text-muted-foreground px-2.5 pt-4 pb-1.5 text-xs">Traffic</h2>
-			<a href="/" class={[entry, 'bg-muted']} aria-current="page"><List class="size-4" />History</a>
+			{#each screens as s (s.path)}
+				{const here = $derived(page.url.pathname === s.path)}
+				<a href={s.path} class={[entry, here && 'bg-muted hover:bg-muted']} aria-current={here ? 'page' : undefined}><s.icon class="size-4" />{s.name}{#if s.path === '/repeater' && repeater.tabs.length > 0}<span class="text-muted-foreground ml-auto">{repeater.tabs.length}</span>{/if}</a>
+			{/each}
 			{#if history.trouble === 'silent'}<p class="text-fail mt-auto px-2.5">Voight does not answer. Start it with “voight serve”.</p>{/if}
 		</aside>
 		<main class="bg-card my-2 mr-2 min-h-0 overflow-hidden rounded-[10px] border">{@render children()}</main>
 	</div>
-	<Palette bind:open={searching} show={(id) => history.select(id)} />
+	<Palette bind:open={searching} {show} />
 {/if}

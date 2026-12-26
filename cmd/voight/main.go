@@ -129,6 +129,7 @@ A value may name a secret for the same host, of an exchange or of an identity:
 hook, see voight oob --help.
   --as bob                        put the authentication of an identity first, or none
                                   with anonymous; several with commas, side by side
+  --dry-run                       show the request, and send nothing
 
 `
 
@@ -476,6 +477,7 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
 	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
 	flags.BoolVar(&r.Literal, "literal", false, literalHelp)
+	dry := flags.Bool("dry-run", false, "show the request after the changes, with the names of the secrets, and send nothing")
 	asJSON := jsonFlag(flags)
 	flags.Usage = func() {
 		fmt.Fprint(flags.Output(), replayUsage)
@@ -500,6 +502,12 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 		}
 		bytes := service.NewBytes(content)
 		r.Raw = &bytes
+	}
+	if *dry {
+		if r.Raw != nil || len(r.As) > 0 || r.Noise {
+			return usageError("--dry-run goes with changes, --protocol and --to")
+		}
+		return c.call(ctx, "draft", service.DraftRequest{ID: r.ID, Edits: r.Edits, Protocol: r.Protocol, Target: r.Target}, *asJSON)
 	}
 	return c.call(ctx, "replay", r, *asJSON)
 }

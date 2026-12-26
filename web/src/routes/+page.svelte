@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import type { Pane } from 'paneforge';
 	import ActorMark from '#lib/components/ActorMark.svelte';
@@ -9,6 +10,7 @@
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { actor } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
+	import { repeater } from '#lib/repeater.svelte.js';
 
 	let tab = $state('content');
 	let wide = $state(false);
@@ -47,6 +49,13 @@
 		}
 	}
 
+	/** Opens an exchange in the repeater, and sends it at once if it is as an account. */
+	async function repeat(id: string, as = '') {
+		const tab = await repeater.openID(id, as);
+		await goto('/repeater');
+		if (as) tab.send();
+	}
+
 	function resize() {
 		wide = !wide;
 		if (wide) list?.collapse();
@@ -66,7 +75,7 @@
 			ArrowDown: () => history.step(1),
 			ArrowUp: () => history.step(-1),
 			'/': () => field?.focus(),
-			...(history.selected ? { Escape: () => show(''), ' ': resize } : {})
+			...(history.selected ? { Escape: () => show(''), ' ': resize, r: () => repeat(history.selected) } : {})
 		};
 		const action = actions[event.key];
 		if (action) {
@@ -105,10 +114,10 @@
 		</InputGroup.Root>
 	</header>
 	<Resizable.PaneGroup direction="vertical" autoSaveId="voight-history" class="min-h-0 flex-1">
-		<Resizable.Pane bind:this={list} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ExchangeList {show} /></Resizable.Pane>
+		<Resizable.Pane bind:this={list} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ExchangeList {show} {repeat} /></Resizable.Pane>
 		{#if history.selected}
 			<Resizable.Handle class="bg-input" />
-			<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={history.selected} bind:tab {wide} {show} {resize} /></Resizable.Pane>
+			<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={history.selected} bind:tab {wide} {show} {resize} {repeat} /></Resizable.Pane>
 		{/if}
 	</Resizable.PaneGroup>
 </div>

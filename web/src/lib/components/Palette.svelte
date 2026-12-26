@@ -3,7 +3,9 @@
 	import ActorMark from './ActorMark.svelte';
 	import StatusText from './StatusText.svelte';
 	import { call } from '#lib/api.js';
+	import { goto } from '$app/navigation';
 	import { history } from '#lib/history.svelte.js';
+	import { repeater } from '#lib/repeater.svelte.js';
 	import type { Exchange, Project, Reading, SearchResult } from '#lib/types.js';
 
 	let { open = $bindable(), show }: { open: boolean; show: (id: string) => void } = $props();
@@ -35,6 +37,10 @@
 	});
 
 	const has = (name: string) => name.toLowerCase().includes(text.trim().toLowerCase());
+	const requests = $derived([
+		...(/^e\d+$/.test(text.trim()) && found[0] ? [{ name: `Open ${found[0].id} in Repeater`, run: () => repeater.open(found[0]) }] : []),
+		...(has('new request') ? [{ name: 'New request', run: () => repeater.blank() }] : [])
+	]);
 	const filters = [
 		{ name: 'Show what called back', set: { status: 'callback' } },
 		{ name: 'Show what was not sent', set: { status: 'not-sent' } },
@@ -72,9 +78,14 @@
 				{/each}
 			</Command.Group>
 		{/if}
+		{#if requests.length > 0}
+			<Command.Group heading="Repeater">
+				{#each requests as r (r.name)}<Command.Item value={r.name} onSelect={() => run(() => (r.run(), goto('/repeater')))}>{r.name}</Command.Item>{/each}
+			</Command.Group>
+		{/if}
 		{#if filters.some((f) => has(f.name))}
 			<Command.Group heading="History">
-				{#each filters.filter((f) => has(f.name)) as f (f.name)}<Command.Item value={f.name} onSelect={() => run(() => history.set(f.set))}>{f.name}</Command.Item>{/each}
+				{#each filters.filter((f) => has(f.name)) as f (f.name)}<Command.Item value={f.name} onSelect={() => run(() => (history.set(f.set), goto('/')))}>{f.name}</Command.Item>{/each}
 			</Command.Group>
 		{/if}
 		{#if others.length > 0}

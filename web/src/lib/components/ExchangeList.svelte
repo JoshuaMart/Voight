@@ -4,11 +4,12 @@
 	import ActorMark from './ActorMark.svelte';
 	import Changed from './Changed.svelte';
 	import StatusText from './StatusText.svelte';
+	import { accountsOf } from '#lib/draft.js';
 	import { actor, date, size, time, url } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
 	import type { Exchange } from '#lib/types.js';
 
-	let { show }: { show: (id: string, tab?: string) => void } = $props();
+	let { show, repeat }: { show: (id: string, tab?: string) => void; repeat: (id: string, as?: string) => void } = $props();
 
 	// The rows have one height, so that only those in view exist.
 	const height = 32;
@@ -142,6 +143,10 @@
 			{const e = $derived(pointed)}
 			<ContextMenu.Content class="w-60">
 				<ContextMenu.Item onSelect={() => show(e.id)}>Open {e.id}</ContextMenu.Item>
+				<ContextMenu.Item onSelect={() => repeat(e.id)}>Open in Repeater<ContextMenu.Shortcut>r</ContextMenu.Shortcut></ContextMenu.Item>
+				{#each accountsOf(history.identities, e.host) as name (name)}<ContextMenu.Item onSelect={() => repeat(e.id, name)}>Replay as {name}</ContextMenu.Item>{/each}
+				<ContextMenu.Item onSelect={() => repeat(e.id, 'anonymous')}>Replay as anonymous</ContextMenu.Item>
+				{#if e.base || e.callbacks}<ContextMenu.Separator />{/if}
 				{#if e.base}<ContextMenu.Item onSelect={() => show(e.base!)}>Go to the original {e.base}</ContextMenu.Item>{/if}
 				{#if e.callbacks}<ContextMenu.Item onSelect={() => show(e.id, 'callbacks')}>View callbacks</ContextMenu.Item>{/if}
 				<ContextMenu.Separator />

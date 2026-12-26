@@ -20,6 +20,8 @@ An edit is a list of operations on a base exchange, applied in order: set, add, 
 
 A JSON path may start with `$`, as in `$.user`. `$where` is a name.
 
+`draft` returns the request of a replay without sending or recording it. The names of secrets stay names. An agent's fields are read in the masked request: a secret cut in several would be found in none.
+
 `Edit` in `internal/edit` has every field. A replay takes edits or raw bytes, never both. It starts from the request the target had, after the rules of the proxy.
 
 ## Between methods

@@ -33,6 +33,12 @@ Un clic ouvre l'échange sous la liste : requête et réponse, différences avec
 | `/` | Chercher dans les octets |
 | ⌘K ou Ctrl+K | Aller à un échange, chercher, changer de projet |
 
+## Le repeater {#le-repeater}
+
+« Open in Repeater », ou `r`, ouvre l'échange dans un onglet. Tu modifies la requête à gauche, champ par champ ou en [octets bruts](repeater.md#dans-l-interface), et tu lis le résultat à droite. ⌘Entrée ou Ctrl+Entrée envoie.
+
+Les onglets restent quand tu recharges la page, pas quand tu fermes celle du navigateur. Les envois, eux, sont dans l'historique.
+
 ## Principes
 
 - Elle utilise la même API que l'agent : elle n'a pas de fonction cachée.

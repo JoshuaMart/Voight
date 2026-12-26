@@ -139,7 +139,67 @@ export interface Project {
 	open: boolean;
 }
 
+export interface Edit {
+	op: 'set' | 'add' | 'remove' | 'convert';
+	part?: string;
+	name?: string;
+	index?: number;
+	value?: unknown;
+	raw?: boolean;
+	to?: string;
+}
+
+export interface Loss {
+	field?: string;
+	what: string;
+}
+
+export interface Field {
+	part: string;
+	name?: string;
+	value: Bytes;
+}
+
+/** A request that did not leave. */
+export interface Draft {
+	request: Bytes;
+	protocol: string;
+	method: string;
+	path: string;
+	fields: Field[] | null;
+	lost?: Loss[];
+}
+
+/** What a send did to be the one of an account. */
+export interface Applied {
+	name: string;
+	removed: string[] | null;
+	added: string[] | null;
+	suspects?: string[];
+	csrf?: string[];
+	unread?: string;
+	same?: boolean;
+	doubt?: string;
+	renewed?: string[];
+}
+
+export interface Replay {
+	id?: string;
+	exchanges?: Exchange[] | null;
+	connections?: { outcome?: string; error?: string }[] | null;
+	as?: Applied;
+	lost?: Loss[];
+	comparison?: Comparison;
+	accounts?: { name: string; replay?: Replay; error?: { message: string; exchanges?: string[] } }[];
+}
+
+export interface Identity {
+	name: string;
+	hosts: string[] | null;
+}
+
 export interface Configuration {
+	identities?: Identity[];
 	project: string;
 	allowed: string[] | null;
 	excluded: string[] | null;

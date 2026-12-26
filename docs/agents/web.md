@@ -11,6 +11,12 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - Target content is attacker-controlled. It is only ever a text node: no `{@html}`, and no attribute that loads something. The content policy is a second barrier. To render a page later, use an `iframe` with an empty `sandbox` attribute and a policy that blocks the network, since its images would be fetched outside the scope.
 - Never `JSON.parse` a body to show it: large numbers, duplicate names, and the order would change. `src/lib/content.ts` indents the tokens.
 - `compare` works on answers. What a replay changed in its request is computed in the page from the bytes of both, in `src/lib/change.ts`. It names a secret that changed without its value.
+- The page never changes the bytes of a request itself: it asks `draft`, which has the rules of [Conversions](conversions.md). `src/lib/draft.ts` only chooses the edit.
+- A tab of the repeater is an exchange with a list of edits, sent as edits: hooks are then renewed and an account can be applied. Once typed in the raw view, it is bytes, and an edit is folded into them at once.
+- The changes of a tab go one after the other: each one starts from the result of the one before.
+- A text area turns every line end into LF. `lineEnds` shows the unusual ones as `␊` and `␍`, and `fromLineEnds` reads them back. A request that would not come back the same cannot be typed: it stays in the structured view.
+- The tabs are in `sessionStorage`, one entry per project. They hold cookies, which the token kept beside them gives too.
+- A component of a tab keeps its tab in a constant: a field tells that it changed when it leaves the page, and the open tab is then another.
 - The rows of the history have one fixed height, so that only those in view exist.
 - `src/lib/components/ui` is code of shadcn-svelte, copied and ours to change. Add one with `pnpm dlx shadcn-svelte add NAME` in `web/`, then remove what is not used.
 

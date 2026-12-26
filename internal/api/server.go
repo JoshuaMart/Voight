@@ -43,6 +43,7 @@ func New(s *service.Service, port int, actors Actors, site http.Handler) http.Ha
 	routes.Handle("POST /api/send", handle(s.Send, text.Send))
 	routes.Handle("POST /api/sequence", handle(s.Sequence, text.Sequence))
 	routes.Handle("POST /api/replay", handle(s.Replay, text.Replay))
+	routes.Handle("POST /api/draft", handle(s.Draft, text.Draft))
 	routes.Handle("POST /api/compare", handle(s.Compare, text.Comparison))
 	routes.Handle("POST /api/search", handle(s.Search, text.Search))
 	routes.Handle("POST /api/read", handle(s.Read, text.Reading))

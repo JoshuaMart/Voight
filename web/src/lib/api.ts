@@ -23,7 +23,9 @@ export function takeToken(): boolean {
 export class CallError extends Error {
 	constructor(
 		message: string,
-		readonly status: number
+		readonly status: number,
+		/** Those recorded for a send that did not leave. */
+		readonly exchanges: string[] = []
 	) {
 		super(message);
 	}
@@ -42,12 +44,13 @@ async function post(name: string, request: unknown, signal?: AbortSignal) {
 	if (!answer.ok) {
 		const text = await answer.text();
 		let message = text.trim();
+		let exchanges: string[] | undefined;
 		try {
-			message = JSON.parse(text).error.message;
+			({ message, exchanges } = JSON.parse(text).error);
 		} catch {
 			// a refusal before the call is plain text
 		}
-		throw new CallError(message, answer.status);
+		throw new CallError(message, answer.status, exchanges);
 	}
 	return answer;
 }

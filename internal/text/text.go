@@ -17,6 +17,7 @@ import (
 
 	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/compare"
+	"github.com/JoshuaMart/voight/internal/edit"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 	"github.com/JoshuaMart/voight/internal/store"
@@ -289,9 +290,16 @@ func Replay(r *service.Replay) string {
 	}
 	w.applied(r.As)
 	w.comparison(r.Comparison, false)
-	for i, l := range r.Lost {
+	w.lost(r.Lost)
+	rest := Send(r.Sequence)
+	return rest + w.String()
+}
+
+// lost writes what the conversions could not keep.
+func (w *writer) lost(all []edit.Loss) {
+	for i, l := range all {
 		if i == maxLost {
-			w.line("cut: %d more losses of the conversion", len(r.Lost)-i)
+			w.line("cut: %d more losses of the conversion", len(all)-i)
 			break
 		}
 		field := ""
@@ -300,8 +308,22 @@ func Replay(r *service.Replay) string {
 		}
 		w.line("lost in the conversion: %s%s", field, inline(l.What))
 	}
-	rest := Send(r.Sequence)
-	return rest + w.String()
+}
+
+// Draft writes a request that did not leave.
+func Draft(d *service.Draft) string {
+	w := newWriter()
+	w.line("not sent: this is what a replay would send")
+	w.lost(d.Lost)
+	if d.Note != "" {
+		w.line("%s", d.Note)
+	}
+	content, err := d.Request.Data()
+	if err != nil {
+		w.line("%s", inline(err.Error()))
+	}
+	w.data(content)
+	return w.String()
 }
 
 // maxLost bounds the losses shown.
