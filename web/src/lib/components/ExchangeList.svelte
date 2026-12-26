@@ -88,6 +88,7 @@
 	<div class={[columns, 'text-muted-foreground h-8 shrink-0 border-b text-xs']}>
 		<span>Id</span><span>Author</span><span></span><span>Path</span><span>Replay of</span><span>Signals</span><span>Status</span><span class="text-right">Size</span><span class="text-right">Time</span>
 	</div>
+	{#if history.error && history.rows.length > 0}<p class="text-fail shrink-0 border-b px-4 py-2">{history.error}</p>{/if}
 	<ContextMenu.Root>
 		<ContextMenu.Trigger class="min-h-0 flex-1">
 			<div bind:this={list} bind:clientHeight={room} onscroll={scrolled} class="h-full overflow-y-auto" role="tree" aria-label="Exchanges" tabindex="-1">

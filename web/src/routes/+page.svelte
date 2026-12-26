@@ -87,7 +87,7 @@
 		{#if history.identities.length > 0 || history.filter.as}
 			<Select.Root type="single" value={history.filter.as} onValueChange={(as) => history.set({ as })}>
 				<Select.Trigger aria-label="Account">{history.filter.as ? 'As ' + history.filter.as : 'All accounts'}</Select.Trigger>
-				<Select.Content>{#each ['', ...history.identities.map((i) => i.name), 'anonymous', 'undeclared'] as as (as)}<Select.Item value={as} label={as || 'All accounts'} />{/each}</Select.Content>
+				<Select.Content>{#each new Set(['', ...history.identities.map((i) => i.name), 'anonymous', 'undeclared']) as as (as)}<Select.Item value={as} label={as || 'All accounts'} />{/each}</Select.Content>
 			</Select.Root>
 		{/if}
 		<Select.Root type="single" value={history.filter.host} onValueChange={(host) => history.set({ host })}>

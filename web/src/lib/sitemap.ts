@@ -23,6 +23,15 @@ export function origin(r: Pick<Route, 'scheme' | 'host' | 'port'>) {
 	return `${r.scheme}://${host}${r.port === (r.scheme === 'https' ? 443 : 80) ? '' : ':' + r.port}`;
 }
 
+/** What tells a route from the others. */
+export const keyOf = (r: Route) => `${origin(r)} ${r.method} ${r.path}`;
+
+/** A list and what follows it, without those that a change of the project put in both. */
+export function joined(first: Route[], then: Route[]): Route[] {
+	const known = new Set(first.map(keyOf));
+	return [...first, ...then.filter((r) => !known.has(keyOf(r)))];
+}
+
 /** The routes that one can be merged with: on the same server, a path that differs at one place. */
 export function mergeable(route: Route, all: Route[]): Route[] {
 	const own = route.path.split('/');

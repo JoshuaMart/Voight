@@ -16,7 +16,7 @@ How the page is built, served, and kept safe from what targets send. Owner page:
 - The list of sequences leaves out those of one request and one read on one connection: every plain send is one (`Store.Played`). The page of a sequence takes any of them.
 - All the bars of a sequence share one axis, from its start. With several connections, the answers come first and together, since a race is read by comparing them (`src/lib/sequence.ts`). The bar of a request goes to its last byte, so one held until a release is long.
 - The steps and the answers of a running sequence are recorded at its end, and shown then.
-- The page of a route has the identifier of any of its exchanges, and the list finds its row by the example of both answers. An event makes the list read again at most every 1.5 seconds: it is computed over the whole history (`src/lib/sitemap.svelte.ts`).
+- The page of a route has the identifier of any of its exchanges, and the list finds its row by the example of both answers. An event makes the list read again at most every 1.5 seconds, and never while an answer is on its way: it is computed over the whole history (`src/lib/sitemap.svelte.ts`). What was asked stays from one screen to the other, until the project changes.
 - The settings page asks `configure` and `proxy` again every 3 seconds: a host out of the scope changes nothing in the project, so no event tells it. It asks `oob` only once, since that reads the Hookd server.
 - `configure` replaces a whole list. A field therefore says when its value changed since it was entered, and the page drops an answer that left before its own last change (`src/lib/settings.svelte.ts`).
 - Each project numbers its rules from 1, so `Settings.change` refuses what was typed for another one.

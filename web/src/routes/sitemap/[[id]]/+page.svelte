@@ -24,11 +24,8 @@
 		if (!history.project || !history.version) return;
 		untrack(() => {
 			if (project && project !== history.project) goto('/sitemap', { replaceState: true });
-			if (project !== history.project) sitemap.reset();
-			const first = !sitemap.loaded;
 			project = history.project;
-			if (first) sitemap.refresh();
-			else sitemap.follow();
+			sitemap.follow();
 		});
 	});
 

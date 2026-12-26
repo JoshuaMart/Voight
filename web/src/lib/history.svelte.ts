@@ -1,5 +1,6 @@
 import { call, CallError, isRefused, watch } from './api.js';
 import { forget } from './change.js';
+import { sitemap } from './sitemap.svelte.js';
 import type { Configuration, Exchange, Identity, SearchRequest, SearchResult } from './types.js';
 
 export interface Filter {
@@ -124,6 +125,7 @@ class History {
 	#reset(project: string) {
 		this.#search?.abort(); // its exchanges are of the other project
 		forget();
+		sitemap.reset();
 		this.project = project;
 		this.filter = { ...none };
 		this.exchanges = [];

@@ -1,4 +1,5 @@
 import { call, CallError } from './api.js';
+import { joined } from './sitemap.js';
 import type { Route, Sitemap } from './types.js';
 
 export interface Asked {
@@ -31,20 +32,26 @@ class Routes {
 	missing = $state('');
 
 	#next: number | undefined;
-	#turn = 0; // an answer to an older question is dropped
+	#search: AbortController | undefined;
+	#todo = new Set<'again' | 'more'>();
+	#running: Promise<void> | undefined; // one reading at a time
+	#changed = false; // the project did, while something was read
 	#wait: ReturnType<typeof setTimeout> | undefined;
 	#last = 0;
 
+	/** Starts from nothing, for another project. */
 	reset() {
 		clearTimeout(this.#wait);
 		this.asked = { ...none };
 		this.#clear();
+		this.#todo.clear();
+		this.#changed = false;
 		this.id = this.missing = '';
 		this.shown = undefined;
 	}
 
 	#clear() {
-		this.#turn++;
+		this.#search?.abort(); // its answer is to another question
 		this.routes = [];
 		this.coverage = undefined;
 		this.loaded = false;
@@ -65,34 +72,60 @@ class Routes {
 		return { ...(left && { not_tried: left }), ...(as && { as }), ...(host && { host }), ...(path && { path }) };
 	}
 
-	/** Reads again after a change of the project, not at each one: a browser makes many. */
+	/** Reads after a change of the project, not at each one: a browser makes many. */
 	follow() {
 		clearTimeout(this.#wait);
-		this.#wait = setTimeout(() => (this.refresh(), this.#show()), Math.max(0, this.#last + pause - Date.now()));
+		if (this.#running) this.#changed = true;
+		else if (!this.loaded) this.refresh();
+		else this.#wait = setTimeout(() => (this.refresh(), this.#show()), Math.max(0, this.#last + pause - Date.now()));
 	}
 
-	async refresh() {
-		this.#last = Date.now();
-		const turn = ++this.#turn;
-		await this.#read(turn, { ...this.#request(), limit: Math.min(Math.max(this.routes.length, page), most) }, (m) => (this.routes = m.routes));
+	/** Reads again all that is listed. */
+	refresh() {
+		return this.#do('again');
 	}
 
+	/** Reads the routes that follow. */
 	async more() {
-		if (!this.#next) return;
-		const from = this.#next;
-		this.#next = undefined;
-		await this.#read(++this.#turn, { ...this.#request(), from, limit: page }, (m) => (this.routes = [...this.routes, ...m.routes]));
+		if (this.#next) await this.#do('more');
 	}
 
-	async #read(turn: number, request: object, take: (m: Sitemap) => void) {
+	#do(what: 'again' | 'more') {
+		this.#todo.add(what);
+		return (this.#running ??= this.#run());
+	}
+
+	async #run() {
+		while (this.#todo.size > 0) {
+			if (this.#todo.delete('again')) await this.#read(0, Math.max(this.routes.length, page));
+			else if (this.#todo.delete('more') && this.#next) await this.#read(this.#next, page);
+		}
+		this.#running = undefined;
+		this.#last = Date.now();
+		if (this.#changed) {
+			this.#changed = false;
+			this.follow();
+		}
+	}
+
+	/** Reads so many routes, in several parts if there are more than one answer has. */
+	async #read(from: number, wanted: number) {
+		const search = (this.#search = new AbortController());
+		let routes = from ? this.routes : [];
 		try {
-			const m = await call<Sitemap>('sitemap', request);
-			if (turn !== this.#turn) return;
-			take(m);
-			[this.count, this.coverage, this.notSent, this.#next] = [m.count, m.coverage, m.not_sent ?? 0, m.next];
-			[this.error, this.loaded] = ['', true];
+			for (let at: number | undefined = from, left = wanted; at !== undefined && left > 0; ) {
+				const m: Sitemap = await call<Sitemap>('sitemap', { ...this.#request(), ...(at && { from: at }), limit: Math.min(left, most) }, search.signal);
+				if (search.signal.aborted) return;
+				routes = joined(routes, m.routes);
+				left -= m.routes.length;
+				at = m.next;
+				if (at !== undefined && left > 0) continue;
+				this.routes = routes;
+				[this.count, this.coverage, this.notSent, this.#next] = [m.count, m.coverage, m.not_sent ?? 0, m.next];
+				[this.error, this.loaded] = ['', true];
+			}
 		} catch (e) {
-			if (turn === this.#turn && e instanceof CallError) [this.error, this.loaded] = [e.message, true];
+			if (!search.signal.aborted && e instanceof CallError) [this.error, this.loaded] = [e.message, true];
 		}
 	}
 
