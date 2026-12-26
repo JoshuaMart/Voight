@@ -17,6 +17,7 @@ How to build Voight. The owner's pages, in French, say what each brick does and 
 | | [Masking](masking.md) | What an agent reads in place of a secret, everywhere |
 | | [Out-of-band](oob.md) | Hookd, linking a callback to a request |
 | | [Agent interface](agent-interface.md) | Tools, answer format, untrusted content |
+| Interface | [Web interface](web.md) | How it is built and served, its token, live updates, content of targets |
 | Quality | [Testing](testing.md) | What must be proven, and how |
 
 ## Read the status first

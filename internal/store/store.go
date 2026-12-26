@@ -47,6 +47,9 @@ type Store struct {
 	browser     *queue
 
 	recovered Recovered
+
+	watching sync.Mutex
+	changed  chan struct{} // closed at the next change
 }
 
 // Recovered is what a crash had interrupted, completed when the file was opened.
@@ -102,6 +105,7 @@ func open(path string, create bool, migrations []string) (*Store, error) {
 	s := &Store{
 		path: path, jobs: make(chan job), browserJobs: make(chan job), synchronous: "FULL",
 		closing: make(chan struct{}), closed: make(chan struct{}), pending: newPending(),
+		changed: make(chan struct{}),
 	}
 	s.browser = newQueue(s)
 	if s.write, err = connect(path, "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(ON)"); err != nil {
@@ -234,6 +238,22 @@ func (s *Store) Close() error {
 	return err
 }
 
+// Changed returns a channel that closes at the next change of the file. Who reads
+// the file after asking for it misses nothing.
+func (s *Store) Changed() <-chan struct{} {
+	s.watching.Lock()
+	defer s.watching.Unlock()
+	return s.changed
+}
+
+// announce tells that the file changed.
+func (s *Store) announce() {
+	s.watching.Lock()
+	defer s.watching.Unlock()
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
 // update runs a change in the writer and returns once it is on disk. A change
 // that fails leaves no trace.
 func (s *Store) update(change func(*sql.Tx) error) error { return s.change(s.jobs, change) }
@@ -306,6 +326,9 @@ func (s *Store) commit(first job, jobs chan job, synchronous string) {
 		s.separate(tx, made)
 		return
 	}
+	if len(made) > 0 {
+		s.announce()
+	}
 	for _, j := range made {
 		j.done <- nil
 	}
@@ -332,8 +355,10 @@ func (s *Store) alone(change func(*sql.Tx) error) error {
 	}
 	if err != nil {
 		s.undo(tx)
+		return err
 	}
-	return err
+	s.announce()
+	return nil
 }
 
 // undo ends a transaction that failed. SQLite may have undone it already, or

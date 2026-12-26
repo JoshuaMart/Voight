@@ -1,0 +1,86 @@
+<script lang="ts">
+	import * as Command from '#lib/components/ui/command/index.js';
+	import ActorMark from './ActorMark.svelte';
+	import StatusText from './StatusText.svelte';
+	import { call } from '#lib/api.js';
+	import { history } from '#lib/history.svelte.js';
+	import type { Exchange, Project, Reading, SearchResult } from '#lib/types.js';
+
+	let { open = $bindable(), show }: { open: boolean; show: (id: string) => void } = $props();
+
+	let text = $state('');
+	let found = $state.raw<Exchange[]>([]);
+	let projects = $state.raw<Project[]>([]);
+	let error = $state('');
+
+	$effect(() => {
+		if (!open) return;
+		text = '';
+		error = '';
+		call<Project[]>('projects').then((all) => (projects = all), () => {});
+	});
+
+	$effect(() => {
+		const asked = text.trim();
+		const over = new AbortController();
+		const wait = setTimeout(async () => {
+			try {
+				if (/^e\d+$/.test(asked)) found = [(await call<Reading>('read', { id: asked, view: 'head' }, over.signal)).exchange];
+				else found = asked ? (await call<SearchResult>('search', { text: asked, limit: 12 }, over.signal)).exchanges : [];
+			} catch {
+				if (!over.signal.aborted) found = [];
+			}
+		}, 200);
+		return () => (clearTimeout(wait), over.abort());
+	});
+
+	const has = (name: string) => name.toLowerCase().includes(text.trim().toLowerCase());
+	const filters = [
+		{ name: 'Show what called back', set: { status: 'callback' } },
+		{ name: 'Show what was not sent', set: { status: 'not-sent' } },
+		{ name: 'Show all', set: { actor: '', host: '', status: '', text: '' } }
+	];
+	const others = $derived(projects.filter((p) => !p.open && has('open the project ' + p.name)));
+
+	function run(action: () => void) {
+		open = false;
+		action();
+	}
+
+	async function change(name: string) {
+		try {
+			await call('projects/open', { name });
+			open = false;
+		} catch (e) {
+			error = (e as Error).message;
+		}
+	}
+</script>
+
+<!-- The daemon searches the exchanges, so the list is not filtered again. -->
+<Command.Dialog bind:open shouldFilter={false} title="Search" description="An exchange, a text, or an action" class="top-[13vh]! sm:max-w-[640px]">
+	<Command.Input bind:value={text} placeholder="An exchange, a text, an action" />
+	<Command.List class="max-h-96">
+		{#if error}<p class="text-wait px-3 py-2">{error}</p>{/if}
+		{#if found.length > 0}
+			<Command.Group heading="Exchanges">
+				{#each found as e (e.id)}
+					<Command.Item value={e.id} onSelect={() => run(() => show(e.id))}>
+						<ActorMark actor={e.actor} /><span class="text-muted-foreground">{e.id}</span>
+						<span class="truncate font-mono text-xs">{e.method} {e.path}</span><Command.Shortcut class="tracking-normal"><StatusText exchange={e} /></Command.Shortcut>
+					</Command.Item>
+				{/each}
+			</Command.Group>
+		{/if}
+		{#if filters.some((f) => has(f.name))}
+			<Command.Group heading="History">
+				{#each filters.filter((f) => has(f.name)) as f (f.name)}<Command.Item value={f.name} onSelect={() => run(() => history.set(f.set))}>{f.name}</Command.Item>{/each}
+			</Command.Group>
+		{/if}
+		{#if others.length > 0}
+			<Command.Group heading="Projects">
+				{#each others as p (p.name)}<Command.Item value={'project ' + p.name} onSelect={() => change(p.name)}>Open the project {p.name}</Command.Item>{/each}
+			</Command.Group>
+		{/if}
+	</Command.List>
+</Command.Dialog>

@@ -554,6 +554,9 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	}
 	routes := regexp.MustCompile(`"POST /api/([^"]+)"`).FindAllSubmatch(source, -1)
 	for _, r := range routes {
+		if string(r[1]) == "events" {
+			continue // it never ends, and TestEvents reads all of it
+		}
 		if !slices.ContainsFunc(calls, func(c call) bool { return c.route == string(r[1]) }) {
 			t.Errorf("%s is not called", r[1])
 		}

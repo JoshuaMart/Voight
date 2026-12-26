@@ -17,6 +17,7 @@ import (
 	"github.com/JoshuaMart/voight/internal/hookd"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
+	"github.com/JoshuaMart/voight/web"
 )
 
 // DefaultAddress is where the daemon listens.
@@ -102,7 +103,7 @@ func Run(ctx context.Context, o Options) (err error) {
 	}
 
 	server := &http.Server{
-		Handler:           api.New(s, int(address.Port()), o.Home.actors(token)),
+		Handler:           api.New(s, int(address.Port()), o.Home.actors(token), web.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
@@ -123,6 +124,7 @@ func Run(ctx context.Context, o Options) (err error) {
 	}
 	defer os.Remove(o.Home.path("daemon.json"))
 	fmt.Fprintf(o.Log, "Voight listens on %s, project %s (%s)\n", address, project.Name, project.Path)
+	fmt.Fprintln(o.Log, "the interface: \"voight ui\" opens it in your browser")
 	if project.Recovered > 0 {
 		fmt.Fprintf(o.Log, "sequences that a crash interrupted: %d, their exchanges say \"interrupted\"\n", project.Recovered)
 	}

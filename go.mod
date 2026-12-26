@@ -2,6 +2,12 @@ module github.com/JoshuaMart/voight
 
 go 1.27
 
+// Some of the packages that the pages are built with have Go files.
+ignore (
+	./docs/node_modules
+	./web/node_modules
+)
+
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/klauspost/compress v1.21.0

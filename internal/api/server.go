@@ -31,12 +31,14 @@ const noteHeader = "Voight-Note"
 // from a parameter.
 type Actors func(token string) (actor string, known bool)
 
-// New returns the API of a service that listens on a port of this machine.
+// New returns the API of a service that listens on a port of this machine, and
+// serves the interface beside it.
 //
 // Any page open in the owner's browser can send requests to this port. A token
 // is asked for, the Host header must be ours, which stops DNS rebinding, and no
-// CORS header is ever sent.
-func New(s *service.Service, port int, actors Actors) http.Handler {
+// CORS header is ever sent. The files of the interface need no token: they are
+// public, and hold nothing of a project.
+func New(s *service.Service, port int, actors Actors, site http.Handler) http.Handler {
 	routes := http.NewServeMux()
 	routes.Handle("POST /api/send", handle(s.Send, text.Send))
 	routes.Handle("POST /api/sequence", handle(s.Sequence, text.Sequence))
@@ -55,26 +57,38 @@ func New(s *service.Service, port int, actors Actors) http.Handler {
 	routes.Handle("POST /api/projects/export", handle(export(s), text.Export))
 	routes.Handle("POST /api/projects/export-har", handle(s.ExportHAR, text.HAR))
 	routes.Handle("POST /api/rebuild", handle(rebuild(s), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
+	routes.Handle("POST /api/events", events(s))
 	routes.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, &service.Error{Kind: service.KindNotFound, Message: "no such call: " + r.Method + " " + r.URL.Path})
 	})
-	return protect(routes, port, actors)
+	all := http.NewServeMux()
+	all.Handle("/api/", authenticate(routes, actors))
+	all.Handle("/", site)
+	return protect(all, port)
 }
 
 type actorKey struct{}
 
-func protect(next http.Handler, port int, actors Actors) http.Handler {
+// protect refuses what does not name this machine.
+func protect(next http.Handler, port int) http.Handler {
 	hosts := map[string]bool{}
 	for _, host := range []string{"127.0.0.1", "localhost", "::1"} {
 		hosts[net.JoinHostPort(host, strconv.Itoa(port))] = true
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if !hosts[strings.ToLower(r.Host)] {
 			http.Error(w, "this host is not Voight", http.StatusForbidden)
 			return
 		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// authenticate asks for a token, and tells who holds it.
+func authenticate(next http.Handler, actors Actors) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		actor, known := actors(token)
 		if !known {
@@ -181,6 +195,35 @@ func raw(s *service.Service) http.Handler {
 			w.Header().Set(noteHeader, raw.Note)
 		}
 		w.Write(raw.Data)
+	})
+}
+
+// events sends an event each time the project changes, until the caller leaves or
+// the project closes.
+func events(s *service.Service) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{}
+		if !decode(w, r, &request) {
+			return
+		}
+		started, out := false, http.NewResponseController(w)
+		err := s.Watch(r.Context(), func(e service.Event) error {
+			if !started {
+				w.Header().Set("Content-Type", "text/event-stream")
+				started = true
+			}
+			data, err := json.Marshal(e)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+				return err
+			}
+			return out.Flush()
+		})
+		if err != nil && !started {
+			writeError(w, r, err)
+		}
 	})
 }
 

@@ -14,6 +14,11 @@ import (
 )
 
 func newServer(t *testing.T) http.Handler {
+	h, _ := newServerOf(t)
+	return h
+}
+
+func newServerOf(t *testing.T) (http.Handler, *service.Service) {
 	t.Helper()
 	s, err := service.New(service.Options{Dir: t.TempDir()})
 	if err != nil {
@@ -23,7 +28,8 @@ func newServer(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Stop() })
-	return New(s, 8484, func(token string) (string, bool) { return "owner", token == "secret" })
+	site := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "the page") })
+	return New(s, 8484, func(token string) (string, bool) { return "owner", token == "secret" }, site), s
 }
 
 func post(h http.Handler, change func(*http.Request), path, body string) *httptest.ResponseRecorder {
@@ -68,6 +74,63 @@ func TestProtection(t *testing.T) {
 				t.Errorf("%s: got header %s", name, header)
 			}
 		}
+	}
+}
+
+// The page needs no token, and only this machine gets it.
+func TestInterface(t *testing.T) {
+	h := newServer(t)
+	for host, want := range map[string]int{"127.0.0.1:8484": 200, "evil.test:8484": 403} {
+		r := httptest.NewRequest("GET", "/anything", nil)
+		r.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || (w.Body.String() == "the page") != (want == 200) {
+			t.Errorf("%s: got %d %s", host, w.Code, w.Body)
+		}
+	}
+}
+
+// Whoever reads the events learns that something changed, and nothing else.
+func TestEvents(t *testing.T) {
+	h, s := newServerOf(t)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "127.0.0.1:8484"
+		h.ServeHTTP(w, r)
+	}))
+	server.Start()
+	defer server.Close()
+	r, _ := http.NewRequestWithContext(t.Context(), "POST", server.URL+"/api/events", strings.NewReader("{}"))
+	r.Header.Set("Authorization", "Bearer secret")
+	answer, err := direct.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer answer.Body.Close()
+	if kind := answer.Header.Get("Content-Type"); kind != "text/event-stream" {
+		t.Errorf("got %s", kind)
+	}
+	const event = "data: {\"project\":\"test\"}\n\n"
+	read := func() string {
+		data := make([]byte, len(event))
+		n, _ := io.ReadFull(answer.Body, data)
+		return string(data[:n])
+	}
+	if got := read(); got != event {
+		t.Fatalf("got %q", got)
+	}
+	if _, err := s.Configure(t.Context(), service.Owner, service.ConfigureRequest{Rate: new(3.0)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != event {
+		t.Fatalf("got %q", got)
+	}
+	s.Stop()
+	if rest, err := io.ReadAll(answer.Body); err != nil || strings.ReplaceAll(string(rest), event, "") != "" {
+		t.Errorf("got %q, %v", rest, err)
+	}
+	if w := post(h, nil, "events", "{}"); w.Code != 503 {
+		t.Errorf("got %d", w.Code)
 	}
 }
 

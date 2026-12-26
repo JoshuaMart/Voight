@@ -3,8 +3,12 @@
   "private": true,
   "license": "MIT",
   "scripts": {
-    "check": "pnpm run check:format && go vet ./... && go test -race ./... && pnpm run docs:build",
+    "check": "pnpm run check:format && go vet ./... && go test -race ./... && pnpm run web:check && pnpm run docs:build",
     "check:format": "test -z \"$(gofmt -l . | tee /dev/stderr)\"",
+    "web:install": "pnpm --dir web install",
+    "web:dev": "pnpm --dir web dev",
+    "web:build": "pnpm --dir web build",
+    "web:check": "pnpm --dir web check && pnpm --dir web test && pnpm --dir web build",
     "docs:install": "pnpm --dir docs install",
     "docs:dev": "pnpm --dir docs dev",
     "docs:build": "pnpm --dir docs build"

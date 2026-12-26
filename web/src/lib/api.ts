@@ -1,0 +1,87 @@
+// The calls to the daemon. They are those of the CLI.
+
+const stored = 'voight-token';
+
+let token = '';
+
+/**
+ * Takes the token that "voight ui" put in the address, and removes it from there.
+ * Reports whether the token is another one than before.
+ */
+export function takeToken(): boolean {
+	const given = new URLSearchParams(location.hash.slice(1)).get('token');
+	if (given) {
+		localStorage.setItem(stored, given);
+		history.replaceState(history.state, '', location.pathname + location.search);
+	}
+	const before = token;
+	token = localStorage.getItem(stored) ?? '';
+	return token !== before;
+}
+
+/** A call that did not do what it was for. */
+export class CallError extends Error {
+	constructor(
+		message: string,
+		readonly status: number
+	) {
+		super(message);
+	}
+}
+
+/** Reports whether the daemon refused the token, or never got one. */
+export const isRefused = (error: unknown) => error instanceof CallError && error.status === 401;
+
+async function post(name: string, request: unknown, signal?: AbortSignal) {
+	const answer = await fetch('/api/' + name, {
+		method: 'POST',
+		headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json' },
+		body: JSON.stringify(request),
+		signal
+	});
+	if (!answer.ok) {
+		const text = await answer.text();
+		let message = text.trim();
+		try {
+			message = JSON.parse(text).error.message;
+		} catch {
+			// a refusal before the call is plain text
+		}
+		throw new CallError(message, answer.status);
+	}
+	return answer;
+}
+
+export async function call<Answer>(name: string, request: unknown = {}, signal?: AbortSignal): Promise<Answer> {
+	return (await post(name, request, signal)).json();
+}
+
+export interface Raw {
+	data: Uint8Array;
+	cut: boolean;
+	note: string;
+}
+
+/** Reads a side of an exchange as it was on the wire. */
+export async function raw(id: string, side: 'request' | 'response', signal?: AbortSignal): Promise<Raw> {
+	const answer = await post('raw', { id, side }, signal);
+	return {
+		data: new Uint8Array(await answer.arrayBuffer()),
+		cut: answer.headers.has('Voight-Cut'),
+		note: answer.headers.get('Voight-Note') ?? ''
+	};
+}
+
+/** Calls back at once, then each time the project changes, until the daemon stops. */
+export async function watch(changed: (project: string) => void, signal: AbortSignal) {
+	const answer = await post('events', {}, signal);
+	const reader = answer.body!.pipeThrough(new TextDecoderStream()).getReader();
+	let pending = '';
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return;
+		const events = (pending + value).split('\n\n');
+		pending = events.pop()!;
+		if (events.length > 0) changed(JSON.parse(events.at(-1)!.replace(/^data: /, '')).project);
+	}
+}

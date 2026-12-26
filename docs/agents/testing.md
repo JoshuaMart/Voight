@@ -48,6 +48,8 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Identities | `TestAuthenticate` for the bytes around, `FuzzAuthenticate`, and `FuzzFill` for what takes the place of a name |
 | Masking | `TestNothingLeaks`: random secrets, sent back by a site in every encoding and at every limit. Every route and tool is called with an agent's token, and no answer or file has 8 bytes of one. The owner's calls show that there was something to hide. A right guess and a wrong one have the same answer |
 | Edits and conversions | The bytes around an edit are the same, on heads and bodies a parser would tidy up. `FuzzApply` and `FuzzPath` for the parsers |
+| Interface | `src/lib/*.test.ts` for what turns bytes into text and compares two requests. The files are served without a token and nothing else is: `TestInterface` in `internal/api`. The screens have no automatic test: look at them at 1280, 1440, and 1920 pixels |
+| Events | `TestWatch`: a change is told after it is in the file, and a burst is told a few times |
 | Imports | `engine` imports nothing outside the standard library and `golang.org/x/net`, and not `net/http`. Check direct imports: `golang.org/x/net/http2` imports `net/http` itself, for its transport |
 
 The check command runs the fuzz tests on their seeds only. After a change to the parser, run each for a while:

@@ -1,0 +1,110 @@
+// How the bytes of a target become text. Nothing here makes HTML: a piece is always
+// shown as text.
+
+import type { Bytes } from './types.js';
+
+export interface Piece {
+	text: string;
+	kind?: 'dim' | 'strong' | 'mark';
+}
+
+const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** The bytes as text. Those that are not UTF-8 are written \xNN. */
+export function decode(data: Uint8Array): string {
+	try {
+		return strict.decode(data);
+	} catch {
+		let out = '';
+		for (const c of data) out += c < 0x80 ? String.fromCharCode(c) : '\\x' + c.toString(16).padStart(2, '0');
+		return out;
+	}
+}
+
+export function textOf(bytes: Bytes | undefined): string {
+	if (bytes?.text !== undefined) return bytes.text;
+	if (!bytes?.base64) return '';
+	return decode(Uint8Array.from(atob(bytes.base64), (c) => c.charCodeAt(0)));
+}
+
+/** Shows what a line end hides: a request may differ from another by it alone. */
+export const lineEnds = (text: string) => text.replace(/\r\n|\r|\n/g, (end) => (end === '\r\n' ? '\n' : end === '\n' ? '\u240a\n' : '\u240d'));
+
+/** A head, with its names set back from its values. */
+export function headPieces(text: string): Piece[] {
+	const lines = text.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+	return lines.flatMap((line, i): Piece[] => {
+		const end = i < lines.length - 1 ? '\n' : '';
+		if (i === 0) return [{ text: line + end, kind: 'strong' }];
+		const colon = line.indexOf(':', 1);
+		if (colon < 0) return [{ text: line + end }];
+		return [{ text: line.slice(0, colon + 1), kind: 'dim' }, { text: line.slice(colon + 1) + end }];
+	});
+}
+
+export function isJSON(text: string) {
+	if (!/^\s*[{[]/.test(text)) return false;
+	try {
+		JSON.parse(text);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Indents a JSON document, or returns nothing if it is not one. The values keep their
+ * text: parsing them would round the large numbers and drop the names given twice.
+ */
+export function jsonPieces(text: string): Piece[] | undefined {
+	if (!isJSON(text)) return undefined;
+	const tokens = text.match(/"(?:[^"\\]|\\.)*"|[{}[\],:]|[^\s{}[\],:"]+/g) ?? [];
+	const out: Piece[] = [];
+	const add = (text: string, kind?: Piece['kind']) => {
+		const last = out.at(-1);
+		if (last && last.kind === kind) last.text += text;
+		else out.push({ text, kind });
+	};
+	let depth = 0;
+	const line = () => '\n' + '  '.repeat(depth);
+	tokens.forEach((token, i) => {
+		const next = tokens[i + 1];
+		switch (token) {
+			case '{':
+			case '[':
+				add(token);
+				if (next !== '}' && next !== ']') {
+					depth++;
+					add(line());
+				}
+				break;
+			case '}':
+			case ']':
+				if (tokens[i - 1] !== '{' && tokens[i - 1] !== '[') {
+					depth--;
+					add(line());
+				}
+				add(token);
+				break;
+			case ',':
+				add(',' + line());
+				break;
+			case ':':
+				add(': ');
+				break;
+			default:
+				add(token, next === ':' ? 'dim' : undefined);
+		}
+	});
+	return out;
+}
+
+/** Marks the places where one of the texts is. */
+export function mark(pieces: Piece[], texts: string[]): Piece[] {
+	const wanted = texts.filter((t) => t.length > 1).sort((a, b) => b.length - a.length);
+	if (wanted.length === 0) return pieces;
+	const pattern = new RegExp('(' + wanted.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')');
+	return pieces.flatMap((piece) =>
+		piece.kind === 'dim' ? [piece] : piece.text.split(pattern).map((text, i): Piece => ({ text, kind: i % 2 ? 'mark' : piece.kind }))
+	).filter((piece) => piece.text !== '');
+}

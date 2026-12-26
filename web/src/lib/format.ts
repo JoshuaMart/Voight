@@ -1,0 +1,46 @@
+import type { Exchange } from './types.js';
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+export function time(at: string) {
+	const d = new Date(at);
+	return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export const date = (at: string) => new Date(at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium' });
+
+export function size(bytes: number) {
+	if (bytes < 1000) return `${bytes} B`;
+	const [n, unit] = bytes < 1e6 ? [bytes / 1000, 'kB'] : [bytes / 1e6, 'MB'];
+	return `${n < 100 ? n.toFixed(1) : Math.round(n)} ${unit}`;
+}
+
+export const millis = (ms: number) => (ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`);
+
+export function actor(name: string) {
+	if (name === 'owner') return 'you';
+	if (name === 'proxy') return 'browser';
+	return name.replace(/^agent:/, '');
+}
+
+export function url(e: Exchange) {
+	const usual = e.port === (e.scheme === 'https' ? 443 : 80);
+	const host = e.host.includes(':') ? `[${e.host}]` : e.host;
+	return `${e.scheme}://${host}${usual ? '' : ':' + e.port}${e.path}`;
+}
+
+export interface Status {
+	text: string;
+	tone: '' | 'dim' | 'wait' | 'fail';
+	why?: string;
+}
+
+const ends: Record<string, string> = { unread: 'not read to its end', 'client-closed': 'given up by the browser' };
+
+export function status(e: Exchange): Status {
+	if (e.not_sent) return { text: 'not sent', tone: 'fail', why: e.not_sent };
+	const why = e.reset ? 'stream reset: ' + e.reset : e.outcome && e.outcome !== 'complete' ? (ends[e.outcome] ?? 'ended by: ' + e.outcome) : undefined;
+	if (e.status) return { text: String(e.status), tone: e.status >= 400 ? 'wait' : '', why };
+	if (e.open) return { text: 'open', tone: 'dim' };
+	return { text: 'no answer', tone: 'wait', why };
+}
