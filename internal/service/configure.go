@@ -161,12 +161,11 @@ const maxChanges = 50
 // Configure changes the settings of the open project and returns them. It
 // applies to the connections that open next.
 func (s *Service) Configure(ctx context.Context, actor string, r ConfigureRequest) (answer *Configuration, err error) {
-	ctx, p, release, err := s.useFor(ctx, actor)
+	ctx, p, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(p, &answer, &err)
+	defer done()
 	if r.Before < 0 || r.Before > 0 && !r.History {
 		return nil, invalid("\"before\" is the identifier of a change, and goes with the history")
 	}

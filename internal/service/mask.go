@@ -316,7 +316,7 @@ func (v *reader) raw(m *message) (data []byte, note string) {
 // of Voight only. Nothing is learned here: these texts may be cut, in the middle of a
 // label too.
 //
-// It is deferred by each operation, right after [Service.useFor].
+// Each operation has it from [enter].
 func show[Answer any](v *reader, answer *Answer, err *error) {
 	if v == nil || v.secrets == nil {
 		return

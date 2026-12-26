@@ -269,11 +269,13 @@ func TestHiddenSecretStaysOnItsHost(t *testing.T) {
 func TestExportHARLearnsMeanwhile(t *testing.T) {
 	const session = "Zk3v9QpL7xW2mT8r"
 	s := newTest(t)
-	ctx, v, release, err := s.useFor(t.Context(), agent)
+	var answer *HARExport
+	var failure error
+	ctx, v, done, err := enter(t.Context(), s, agent, &answer, &failure)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
+	defer done()
 	l := newLab(t, response("Set-Cookie: session="+session+"; Path=/\r\n", "you are "+session))
 	mustSend(t, s, rawRequest(l.Target, "POST /login HTTP/1.1\r\nHost: a\r\nX-Key: 1\r\nCookie: before="+session+"-old\r\n\r\n"))
 	found, err := v.store.Search(ctx, store.Filter{}, 10)

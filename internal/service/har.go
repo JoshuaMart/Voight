@@ -168,12 +168,11 @@ func (s *Service) ExportHAR(ctx context.Context, actor string, r HARRequest) (an
 	if !filepath.IsAbs(r.File) {
 		return nil, invalid("%q is not an absolute path", r.File)
 	}
-	ctx, p, release, err := s.useFor(ctx, actor)
+	ctx, p, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(p, &answer, &err)
+	defer done()
 	limit := r.Limit
 	if limit == 0 {
 		limit = math.MaxInt32

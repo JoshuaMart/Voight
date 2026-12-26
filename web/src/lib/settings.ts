@@ -73,14 +73,17 @@ export interface Part {
 	likely: boolean;
 }
 
-const secret = /auth|token|sess|jwt|sid$|csrf|xsrf|api-?key/i;
+/** The names of the cookies that hold a session, as "secretName" in internal/mask/common.go. */
+const session = /sess|^s?sid$|[._-]sid$|auth|token|jwt|key|secret|csrf|xsrf|forgery|pass|pwd|otp|remember|credential/i;
+/** Those of the headers. Fewer: many have a "key" that is none, such as Sec-WebSocket-Key. */
+const secret = /auth|token|sess|jwt|sid$|csrf|xsrf|api[-_]?key|secret/i;
 
 /** What an exchange has that may tell who sent it, those likely first. */
 export function takable(fields: { part: string; name?: string }[], responseHead: string): Part[] {
 	const parts = new Map<string, Part>();
 	const add = (take: string, text: string, likely: boolean) => parts.has(take) || parts.set(take, { take, text, likely });
 	for (const { part, name = '' } of fields) {
-		if (part === 'cookie' && name) add('cookie.' + name, 'cookie ' + name, secret.test(name));
+		if (part === 'cookie' && name) add('cookie.' + name, 'cookie ' + name, session.test(name));
 		else if (part === 'header' && /^(proxy-)?authorization$/i.test(name)) add(name.toLowerCase(), 'header ' + name, true);
 		else if (part === 'header' && !/^cookie$/i.test(name) && secret.test(name)) add('header.' + name, 'header ' + name, true);
 	}
@@ -92,7 +95,7 @@ export function takable(fields: { part: string; name?: string }[], responseHead:
 			// The one of the request is then an old one.
 			const old = parts.get('cookie.' + cookie);
 			if (old) old.likely = false;
-			add('set-cookie.' + cookie, `cookie ${cookie} that the answer sets`, secret.test(cookie));
+			add('set-cookie.' + cookie, `cookie ${cookie} that the answer sets`, session.test(cookie));
 		} else if (secret.test(name) && !/^(www|proxy)-authenticate$/i.test(name)) add('response-header.' + name, `header ${name} of the answer`, false);
 	}
 	return [...parts.values()].sort((a, b) => Number(b.likely) - Number(a.likely));

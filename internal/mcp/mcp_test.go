@@ -20,6 +20,7 @@ type schema struct {
 	Type       jsontext.Value    `json:"type"`
 	Properties map[string]schema `json:"properties"`
 	Items      *schema           `json:"items"`
+	Enum       []string          `json:"enum"`
 	Required   []string          `json:"required"`
 	Rest       jsontext.Value    `json:",unknown"`
 }

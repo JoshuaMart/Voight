@@ -2,7 +2,9 @@ package scope
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -113,6 +115,29 @@ func TestLimiterSaysWhy(t *testing.T) {
 			if _, err := l.Reserve(ctx, "a", 1); err != why {
 				t.Errorf("at %v a second, got %v", rate, err)
 			}
+		}
+	}
+}
+
+// The interface tells where an account goes too: its tests read the same cases.
+func TestSharedHosts(t *testing.T) {
+	var shared struct {
+		Hosts []struct {
+			Pattern string `json:"pattern"`
+			Host    string `json:"host"`
+			Match   bool   `json:"match"`
+		} `json:"hosts"`
+	}
+	content, err := os.ReadFile("../../testdata/shared.json")
+	if err == nil {
+		err = json.Unmarshal(content, &shared)
+	}
+	if err != nil || len(shared.Hosts) == 0 {
+		t.Fatal(err)
+	}
+	for _, c := range shared.Hosts {
+		if got := Match(c.Pattern, c.Host); got != c.Match {
+			t.Errorf("%s, %s: got %v", c.Pattern, c.Host, got)
 		}
 	}
 }

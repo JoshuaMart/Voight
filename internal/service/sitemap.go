@@ -295,12 +295,11 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 	case r.Limit < 0 || r.Limit > maxRoutes:
 		return nil, invalid("the limit is between 1 and %d", maxRoutes)
 	}
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(v, &answer, &err)
+	defer done()
 	if change != nil {
 		if err := v.fix(ctx, actor, *change); err != nil {
 			return nil, err

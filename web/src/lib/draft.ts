@@ -102,7 +102,15 @@ export function wrongLength(text: string): { said?: string; real: number } | und
 	return said[0] === String(real) || (said.length === 0 && real === 0) ? undefined : { said: said[0], real };
 }
 
-export const hostOf = (target: string) => target.replace(/^\w+:\/\//, '').replace(/\/.*$/, '').replace(/:\d*$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+/** The host of a target, as "Host" in internal/scope writes it. */
+export function hostOf(target: string) {
+	const host = target.replace(/^\w+:\/\//, '').replace(/\/.*$/, '').replace(/:\d*$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+	try {
+		return /[^\0-\x7f]/.test(host) ? new URL('http://' + host).hostname : host;
+	} catch {
+		return host; // it is being typed
+	}
+}
 
 /** The accounts whose secrets may go to a host. */
 export const accountsOf = (all: Identity[], host: string) =>

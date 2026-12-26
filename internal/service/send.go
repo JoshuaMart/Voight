@@ -331,12 +331,11 @@ type plan struct {
 // run checks the scope, records the sequence, plays it, and records what
 // happened. Everything that Voight sends on its own goes through it.
 func (s *Service) run(ctx context.Context, actor string, how plan, sequence engine.Sequence) (answer *Sequence, err error) {
-	inside, p, release, err := s.useFor(ctx, actor)
+	inside, p, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(p, &answer, &err)
+	defer done()
 	return s.play(inside, ctx, p, actor, how, sequence)
 }
 

@@ -1,6 +1,10 @@
 package mask
 
-import "testing"
+import (
+	"encoding/json/v2"
+	"os"
+	"testing"
+)
 
 func TestCommonWords(t *testing.T) {
 	x := New()
@@ -42,4 +46,23 @@ func TestCommonWords(t *testing.T) {
 	see("100003 100002 default", "[secret:bob.cookie.uid] [secret:cookie.uid] default")
 	x.Own("bob", "cookie", "theme", "default")
 	see("default", "[secret:bob.cookie.theme]")
+}
+
+// The interface sorts the cookies by their names too: its tests read the same cases.
+func TestSharedSessions(t *testing.T) {
+	var shared struct {
+		Sessions map[string]bool `json:"sessions"`
+	}
+	content, err := os.ReadFile("../../testdata/shared.json")
+	if err == nil {
+		err = json.Unmarshal(content, &shared)
+	}
+	if err != nil || len(shared.Sessions) == 0 {
+		t.Fatal(err)
+	}
+	for name, likely := range shared.Sessions {
+		if got := secretName.MatchString(name); got != likely {
+			t.Errorf("%s: got %v", name, got)
+		}
+	}
 }

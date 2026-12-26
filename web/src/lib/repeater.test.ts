@@ -19,7 +19,7 @@ vi.mock('./api.js', () => ({
 
 const { CallError } = await import('./api.js');
 const { history } = await import('./history.svelte.js');
-const { everyone, Tab } = await import('./repeater.svelte.js');
+const { everyone, repeater, Tab } = await import('./repeater.svelte.js');
 
 const turn = async () => {
 	for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -118,5 +118,123 @@ test('the accounts left out of a send are said', async () => {
 		await sent;
 		expect(tab.accounts.length).toBe(10);
 		expect(tab.error).toBe(count === 9 ? '' : 'Not sent as user9, user10: 10 accounts at most go together. Choose one to send as it.');
+	}
+});
+
+test('a refused change is not sent without a word', async () => {
+	const tab = fromExchange();
+	tab.apply(edit('1'));
+	await drafted();
+	tab.apply(edit('2'));
+	(await asked('draft')).refuse(new CallError('edit 2: no such parameter', 400));
+	await turn();
+	expect(tab.edits.length).toBe(1);
+	expect(tab.refused).toBe(1);
+
+	await tab.send();
+	expect(daemon.waiting.length).toBe(0);
+	expect(tab.error).toBe('Not sent, since this change was refused: no such parameter. Send again to do without it.');
+	const again = tab.send();
+	const { request, answer } = await asked('replay');
+	expect(request.edits?.length).toBe(1);
+	answer({ exchanges: [{ id: 'e2' }] });
+	await again;
+	expect(tab.sends).toEqual(['e2']);
+});
+
+test('undo gives back what was before, one change after the other', async () => {
+	const tab = fromExchange();
+	tab.apply(edit('1'));
+	await drafted();
+	tab.write('GET /typed');
+	tab.write('GET /typed more');
+	await vi.advanceTimersByTimeAsync(300);
+	await drafted();
+	(await asked('draft')).answer({ request: { text: 'GET /' } }); // the original, once
+	await turn();
+	expect(tab.raw?.text).toBe('GET /typed more');
+
+	tab.undo(); // what was typed in one go
+	await drafted();
+	expect(tab.raw).toBe(undefined);
+	expect(tab.edits.map((e) => e.value)).toEqual(['1']);
+	tab.undo();
+	await drafted();
+	expect(tab.edits).toEqual([]);
+	tab.undo();
+	await turn();
+	expect(daemon.waiting.length).toBe(0);
+});
+
+test('what was typed leaves with a send that does not wait for it', async () => {
+	const tab = new Tab();
+	tab.target = 'http://lab.test';
+	tab.write('GET /new');
+	const sent = tab.send();
+	await drafted();
+	const { request, answer } = await asked('send');
+	expect(request.raw?.text).toBe('GET /new');
+	answer({ exchanges: [{ id: 'e7' }] });
+	await sent;
+	expect(tab.from).toBe('e7'); // the next ones are its replays
+	expect([tab.shown, tab.dirty]).toEqual(['e7', false]);
+});
+
+test('one send at a time, and one that is cancelled is still to send', async () => {
+	const tab = fromExchange();
+	tab.apply(edit('1'));
+	await drafted();
+	const sent = tab.send();
+	const { refuse } = await asked('replay');
+	await tab.send();
+	expect(daemon.waiting.length).toBe(0);
+	tab.sending!.abort();
+	refuse(new Error('aborted'));
+	await sent;
+	expect(tab.error).toBe('Cancelled. What had left is in the history.');
+	expect([tab.dirty, tab.sending]).toEqual([true, undefined]);
+});
+
+test('an account goes only where its secrets may', async () => {
+	const tab = fromExchange();
+	tab.as = everyone;
+	history.identities = [{ name: 'bob', hosts: ['lab.test'] }, { name: 'eve', hosts: ['other.test'] }] as never;
+	const sent = tab.send();
+	const { request, answer } = await asked('replay');
+	expect(request.as).toEqual(['bob', 'anonymous']);
+	answer({
+		accounts: [
+			{ name: 'bob', replay: { exchanges: [{ id: 'e2' }], comparison: { same_body: true } } },
+			{ name: 'anonymous', error: { message: 'timeout', exchanges: ['e3'] } }
+		]
+	});
+	await sent;
+	expect(tab.accounts.map((a) => [a.name, a.id, a.same, a.error])).toEqual([['bob', 'e2', true, undefined], ['anonymous', 'e3', undefined, 'timeout']]);
+	expect(tab.sends).toEqual(['e3', 'e2']);
+});
+
+test('the open requests come back with the page, those of the project alone', async () => {
+	const stored = new Map<string, string>();
+	vi.stubGlobal('sessionStorage', { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v) });
+	try {
+		const exchange = { id: 'e1', scheme: 'http', host: 'lab.test', port: 80, method: 'GET', path: '/' } as never;
+		repeater.load('one');
+		const tab = repeater.open(exchange);
+		expect(repeater.open(exchange)).toBe(tab);
+		await drafted();
+		await drafted(); // the original
+		tab.apply(edit('1'));
+		await drafted();
+		expect(repeater.open(exchange)).not.toBe(tab); // it is no longer that of the exchange
+		repeater.close(repeater.current!);
+		expect(repeater.current).toBe(tab);
+
+		repeater.load('two');
+		expect(repeater.tabs).toEqual([]);
+		repeater.load('one');
+		expect(repeater.tabs.map((t) => [t.from, t.edits.length, t.dirty])).toEqual([['e1', 1, true]]);
+		expect(repeater.current).toBe(repeater.tabs[0]);
+	} finally {
+		vi.unstubAllGlobals();
 	}
 });

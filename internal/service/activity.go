@@ -299,8 +299,14 @@ func (r DraftRequest) Asks() (about, what string) {
 	if r.Raw != nil {
 		w.add("raw %s", requestLine(r.Raw, r.From))
 	}
+	if r.From != "" {
+		w.add("from %s", spoken(r.From))
+	}
 	if r.Protocol != "" {
 		w.add("over %s", spoken(r.Protocol))
+	}
+	if r.Target != nil {
+		w.add("to %s", addressOf(r.Target))
 	}
 	return r.ID, w.String()
 }
@@ -341,6 +347,9 @@ func (r SequenceRequest) Asks() (about, what string) {
 		}
 	}
 	w.add("%s", many(sends, "send"))
+	if r.TimeoutMS > 0 {
+		w.add("timeout %s", millis(r.TimeoutMS))
+	}
 	w.flag("literal", r.Literal)
 	return "", w.String()
 }
@@ -412,6 +421,7 @@ func (r ConfigureRequest) Asks() (about, what string) {
 	}
 	w.list("remove identity", r.RemoveIdentities)
 	w.flag("history", r.History)
+	w.number("before", r.Before)
 	return "", w.String()
 }
 
@@ -627,12 +637,11 @@ func (s *Service) Activity(ctx context.Context, actor string, r ActivityRequest)
 	if limit == 0 {
 		limit = defaultCalls
 	}
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(v, &answer, &err)
+	defer done()
 	answer = &Activity{Agents: []Agent{}, Calls: []Call{}}
 	if answer.Agents, err = v.agents(ctx); err != nil {
 		return nil, wrap(err, "")

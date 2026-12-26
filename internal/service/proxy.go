@@ -242,12 +242,11 @@ const (
 
 // ProxyStatus returns what goes on in the live proxy.
 func (s *Service) ProxyStatus(ctx context.Context, actor string, _ struct{}) (answer *ProxyStatus, err error) {
-	ctx, p, release, err := s.useFor(ctx, actor)
+	ctx, p, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(p, &answer, &err)
+	defer done()
 	v := &ProxyStatus{
 		Address: s.options.Proxy, Settings: p.currentSettings(), KeptConnections: p.keptConnections(),
 		Ignored: []IgnoredHost{}, Problems: []Problem{},

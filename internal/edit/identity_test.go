@@ -2,6 +2,8 @@ package edit
 
 import (
 	"bytes"
+	"encoding/json/v2"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -140,4 +142,23 @@ func FuzzAuthenticate(f *testing.F) {
 			}
 		}
 	})
+}
+
+// The interface knows the names too: its tests read the same cases.
+func TestSharedNames(t *testing.T) {
+	var shared struct {
+		Names map[string]bool `json:"names"`
+	}
+	content, err := os.ReadFile("../../testdata/shared.json")
+	if err == nil {
+		err = json.Unmarshal(content, &shared)
+	}
+	if err != nil || len(shared.Names) == 0 {
+		t.Fatal(err)
+	}
+	for text, known := range shared.Names {
+		if got := len(Placeholders([]byte(text))) == 1; got != known {
+			t.Errorf("%s: got %v", text, got)
+		}
+	}
 }

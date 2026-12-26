@@ -658,6 +658,11 @@ func (r *Recording) leftoverExchange(tx *sql.Tx, id int64, exchanges []int64, re
 	if n := len(exchanges); n > 0 {
 		return exchanges[n-1], nil
 	}
+	// The browser may have had its answers long before.
+	var answered sql.NullInt64
+	if err := tx.QueryRow("SELECT max(exchange_id) FROM response WHERE connection_id = ? AND interim = 0", id).Scan(&answered); err != nil || answered.Valid {
+		return answered.Int64, err
+	}
 	exchange, err := r.saveExchange(tx, id, 0, engine.Exchange{}, OutcomeUnread, "", tail{})
 	if err != nil || reading.LeftoverAt.IsZero() {
 		return exchange, err

@@ -31,7 +31,7 @@ The commands refuse this when `VOIGHT_AGENT` is set. That stops an accident, not
 | Anyone but the owner and an agent in clear reads through the mask | A new kind of actor is masked until someone decides otherwise |
 | Mask a content before anything is cut or split from it | Half a secret matches nothing. This goes for an excerpt, a range, the fields of a query |
 | In HTTP/2, learn from the fields and not from the listing (`secrets.head`) | A `cookie` may come in several fields, and a value may hold the line of another header |
-| Each operation defers `show`, right after `useFor` | It masks every other string of the answer or of the error, so a new field is safe by default. It learns nothing: a text cut inside a label would teach a piece of it |
+| An operation gets its reader from `enter`, which needs the results and gives `done`, to defer. It ends with `show` | The end cannot be forgotten, and `TestOperationsEnter` fails for an operation that gets the project another way. It masks every other string of the answer or of the error, so a new field is safe by default. It learns nothing: a text cut inside a label would teach a piece of it |
 | The value of a header shown without its name goes through `Field` | A common word is hidden by the name on its line, which the text alone does not have |
 | `mask:"-"` marks a field that has words of Voight only | A cookie named after a status would otherwise hide the status |
 | The host is not masked | The agent cannot work without it |

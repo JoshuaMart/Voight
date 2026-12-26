@@ -143,11 +143,13 @@ func TestRunningCall(t *testing.T) {
 	started, done := make(chan bool), make(chan error, 1)
 	go func() {
 		_, err := Follow(t.Context(), s, agent, "oob", OOBRequest{Wait: true, ID: "e1"}, func(ctx context.Context) (*OOB, error) {
-			ctx, _, release, err := s.useFor(ctx, agent)
+			var answer *OOB
+			var failure error
+			ctx, _, over, err := enter(ctx, s, agent, &answer, &failure)
 			if err != nil {
 				return nil, err
 			}
-			defer release()
+			defer over()
 			close(started)
 			<-ctx.Done()
 			return nil, stopped(context.Cause(ctx))

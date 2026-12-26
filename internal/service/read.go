@@ -197,12 +197,11 @@ func (s *Service) Read(ctx context.Context, actor string, r ReadRequest) (answer
 	if err := r.check(kind); err != nil {
 		return nil, err
 	}
-	ctx, p, release, err := s.useFor(ctx, actor)
+	ctx, p, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(p, &answer, &err)
+	defer done()
 	if kind == 's' {
 		sequence, err := p.sequence(ctx, id)
 		if err != nil {
@@ -600,12 +599,11 @@ func (s *Service) Raw(ctx context.Context, actor, id, side string, number int) (
 	if err != nil {
 		return raw, err
 	}
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &raw, &err)
 	if err != nil {
 		return raw, err
 	}
-	defer release()
-	defer show(v, &raw, &err)
+	defer done()
 	known, err := v.store.Exchange(ctx, exchange)
 	if err != nil {
 		return raw, wrap(err, id)
@@ -721,12 +719,11 @@ func (s *Service) Note(ctx context.Context, actor string, r NoteRequest) (answer
 			return nil, invalid("%q cannot be a tag: it is one word, without a comma", tag)
 		}
 	}
-	ctx, p, release, err := s.useFor(ctx, actor)
+	ctx, p, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(p, &answer, &err)
+	defer done()
 	if err := p.store.Annotate(id, actor, store.Annotation{Text: r.Text, Tag: r.Tag, Untag: r.Untag}); err != nil {
 		return nil, wrap(err, r.ID)
 	}

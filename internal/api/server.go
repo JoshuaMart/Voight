@@ -113,8 +113,9 @@ func authenticate(next http.Handler, actors Actors) http.Handler {
 type call[Request, Answer any] func(ctx context.Context, actor string, r Request) (Answer, error)
 
 // handle serves an operation. The name that its call has in the journal is that of the
-// route.
-func handle[Request, Answer any](s *service.Service, do call[Request, Answer], text func(Answer) string) http.Handler {
+// route. Without Asks, the call of an agent would not be in the journal, and nobody would
+// know: the compiler asks for it.
+func handle[Request service.Asker, Answer any](s *service.Service, do call[Request, Answer], text func(Answer) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request Request
 		actor, name := r.Context().Value(actorKey{}).(string), strings.TrimPrefix(r.URL.Path, "/api/")

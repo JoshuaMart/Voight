@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -261,5 +263,38 @@ func TestClient(t *testing.T) {
 	var failed *AnswerError
 	if _, err = c.Call(context.Background(), "wrong", struct{}{}); !errors.As(err, &failed) || string(failed.Answer) != "answer" {
 		t.Errorf("got %v", err)
+	}
+}
+
+// Each call of an agent is found by its kind, in the activity that the owner reads.
+func TestEachCallHasAKind(t *testing.T) {
+	source, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two are for the owner alone, and the others go on until the caller leaves.
+	others := []string{"release", "hold", "events"}
+	h := newServer(t)
+	as := func(r *http.Request) { r.Header.Set("Authorization", "Bearer agent-token") }
+	var made, sorted []string
+	for _, route := range regexp.MustCompile(`"POST /api/([a-z/-]+)"`).FindAllSubmatch(source, -1) {
+		if name := string(route[1]); !slices.Contains(others, name) {
+			made = append(made, name)
+			post(h, as, name, `{}`)
+		}
+	}
+	for _, kind := range []string{"read", "send", "note", "configure"} {
+		var got service.Activity
+		if err := json.Unmarshal(post(h, nil, "activity", `{"kind":"`+kind+`"}`).Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range got.Calls {
+			sorted = append(sorted, c.Name)
+		}
+	}
+	slices.Sort(made)
+	slices.Sort(sorted)
+	if len(made) < 20 || !slices.Equal(made, sorted) {
+		t.Errorf("made   %q\nsorted %q: a call is missing in the journal, or in \"kinds\" of internal/service/activity.go", made, sorted)
 	}
 }

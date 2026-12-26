@@ -166,12 +166,11 @@ func (s *Service) OOB(ctx context.Context, actor string, r OOBRequest) (answer *
 	if err := r.check(); err != nil {
 		return nil, err
 	}
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(v, &answer, &err)
+	defer done()
 	answer = &OOB{Asked: r.ID, Hooks: []Hook{}, Interactions: []Interaction{}}
 	if r.Create > 0 {
 		return answer, v.makeHooks(ctx, actor, r, answer)

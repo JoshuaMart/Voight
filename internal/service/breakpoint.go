@@ -34,6 +34,7 @@ func (r HoldRequest) Asks() (about, what string) {
 	w.value("host", r.Host)
 	w.value("method", r.Method)
 	w.value("path", r.Path)
+	w.number("seconds", int64(r.Seconds))
 	return "", w.String()
 }
 

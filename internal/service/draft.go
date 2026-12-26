@@ -55,12 +55,11 @@ func (s *Service) Draft(ctx context.Context, actor string, r DraftRequest) (answ
 	case !knownProtocol(r.Protocol) || !knownProtocol(r.From):
 		return nil, errProtocol
 	}
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(v, &answer, &err)
+	defer done()
 	from, target := cmp.Or(r.From, engine.ProtocolHTTP1), Target{Scheme: "https"}
 	stored := &store.Request{Listing: r.From == engine.ProtocolHTTP2}
 	if r.ID != "" {

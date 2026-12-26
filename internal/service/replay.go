@@ -139,12 +139,11 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		}
 	}
 	caller := ctx
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(v, &answer, &err)
+	defer done()
 	base, err := v.store.Exchange(ctx, id)
 	if err != nil {
 		return nil, wrap(err, r.ID)
@@ -404,12 +403,11 @@ func (s *Service) Compare(ctx context.Context, actor string, r CompareRequest) (
 		}
 	}
 	caller := ctx
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(v, &answer, &err)
+	defer done()
 	if _, err := v.store.Exchange(ctx, second); err != nil {
 		return nil, wrap(err, r.With)
 	}

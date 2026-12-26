@@ -227,6 +227,13 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 	}
 
 	reading := transcript.Read()
+	// An answer to nobody that was read as one has its exchange. Without one, it is only
+	// what came last, whatever it looks like.
+	if n := len(open); n < len(reading.Exchanges) && reading.Exchanges[n].Request == nil {
+		first := append(reading.Exchanges[n].Interim, reading.Exchanges[n].Response)[0]
+		reading.Leftover, reading.LeftoverAt = transcript.Received[first.Offset:], first.Start
+		reading.Exchanges = reading.Exchanges[:n]
+	}
 	missing := int64(0) // from the end of what came: of a tunnel, or of the last response
 	if len(reading.Leftover) > 0 {
 		missing, cut.response = cut.response, 0

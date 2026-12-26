@@ -133,9 +133,10 @@ func (s *Service) use(ctx context.Context) (_ context.Context, p *project, relea
 	}, nil
 }
 
-// useFor is use for an operation whose answer goes to an actor. The operation
-// defers show with the reader returned.
-func (s *Service) useFor(ctx context.Context, actor string) (_ context.Context, v *reader, release func(), err error) {
+// enter is use for an operation whose answer goes to an actor. It takes the results of
+// the operation, which defers done: what an agent may not see is then masked in them.
+// TestOperationsEnter fails for an operation that gets the project another way.
+func enter[Answer any](ctx context.Context, s *Service, actor string, answer *Answer, failure *error) (_ context.Context, v *reader, done func(), err error) {
 	ctx, p, release, err := s.use(ctx)
 	if err != nil {
 		return nil, nil, nil, err
@@ -144,7 +145,10 @@ func (s *Service) useFor(ctx context.Context, actor string) (_ context.Context, 
 		release()
 		return nil, nil, nil, err
 	}
-	return ctx, v, release, nil
+	return ctx, v, func() {
+		defer release()
+		show(v, answer, failure)
+	}, nil
 }
 
 // close stops what is running on the project, waits until its results are
@@ -354,12 +358,11 @@ type Export struct {
 // Export copies the open project to a new file, complete on its own. That of an
 // agent has stars in place of the secrets: a file is one more way to read them.
 func (s *Service) Export(ctx context.Context, actor, path string) (answer *Export, err error) {
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(v, &answer, &err)
+	defer done()
 	if !filepath.IsAbs(path) {
 		return nil, invalid("%q is not an absolute path", path)
 	}

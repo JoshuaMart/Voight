@@ -69,12 +69,11 @@ func (s *Service) Sequences(ctx context.Context, actor string, r SequencesReques
 	if limit == 0 {
 		limit = defaultLimit
 	}
-	ctx, v, release, err := s.useFor(ctx, actor)
+	ctx, v, done, err := enter(ctx, s, actor, &answer, &err)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	defer show(v, &answer, &err)
+	defer done()
 	found, err := v.store.Played(ctx, f, limit+1)
 	if err != nil {
 		return nil, wrap(err, "")
