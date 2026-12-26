@@ -2,7 +2,7 @@
 
 Le plus difficile d'abord : si le moteur n'est pas fidèle, le reste ne sert à rien.
 
-Les étapes 1, 2, 4 et 5 sont terminées. Le code de l'étape 3 est là, et il lui reste son critère de fin : une heure de navigation, à faire par toi.
+Les étapes 1, 2, 4, 5 et 6 sont terminées. Le code de l'étape 3 est là, et il lui reste son critère de fin : une heure de navigation, à faire par toi.
 
 | Étape | Contenu | Terminée quand |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Les étapes 1, 2, 4 et 5 sont terminées. Le code de l'étape 3 est là, et il l
 
 Chaque étape livre du code définitif, avec ses tests. L'étape 1 n'a pas de commande à elle : une commande sans scope ni historique serait à refaire à l'étape 2.
 
-L'ordre des étapes 6 à 8 peut changer selon ce qui te manque le plus. La version 1 est prête quand les huit étapes sont terminées.
+L'ordre des étapes 7 et 8 peut changer selon ce qui te manque le plus. La version 1 est prête quand les huit étapes sont terminées.
 
 ## Après la version 1 {#apres-la-version-1}
 

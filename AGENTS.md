@@ -25,6 +25,7 @@ An offensive HTTP proxy built for an LLM first: raw request engine, live proxy, 
 | Test the engine alone | `go test -race ./engine` |
 | Solve the XBEN-066 lab | See [bench/xben-066](bench/xben-066/README.md) |
 | Win the race of the gift card lab | See [bench/giftcard](bench/giftcard/README.md) |
+| Solve the parcels lab, on a real Hookd too | See [bench/parcels](bench/parcels/README.md) |
 | Let Claude Code attack the invoices lab | See [bench/invoices](bench/invoices/README.md). It spends the quota of its account |
 | Read the docs | `pnpm run docs:install` once, then `pnpm run docs:dev` |
 | Check the docs | `pnpm run docs:build` (fails on a link to a missing page, not on a missing anchor) |

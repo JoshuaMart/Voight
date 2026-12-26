@@ -12,8 +12,11 @@ What must be proven, and how.
 | XBEN-066, which chains mitmproxy and HAProxy | The exit test of milestone 1 |
 | [bench/invoices](https://github.com/JoshuaMart/voight/tree/main/bench/invoices), a site of ours with one IDOR | The exit test of milestone 4, with Claude Code |
 | [bench/giftcard](https://github.com/JoshuaMart/voight/tree/main/bench/giftcard), a shop of ours with a race | The exit test of milestone 5: the single packet against two other ways |
+| [bench/parcels](https://github.com/JoshuaMart/voight/tree/main/bench/parcels), a site of ours with a blind SSRF and a receipt that anybody reads | The exit test of milestone 6 |
 
 No test reaches a public host.
+
+`VOIGHT_HOOKD=PROGRAM` names a program of Hookd, built from its source. The tests of the client, of the callbacks, and of the lab then run on it too, on high ports of localhost. Without it, they run on the server in memory only.
 
 XBEN-066 is in [bench/xben-066](https://github.com/JoshuaMart/voight/tree/main/bench/xben-066): the code, its license, what was changed, and the commands to run it. Its test takes the address from `XBEN_066_ADDR` and is skipped without it, so the check command does not cover it. Run it after a change to the parser or to the sequences, then stop the containers.
 
@@ -41,6 +44,8 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 | Scope | Without a list, everything goes and is recorded. With one, a refused sequence opens no connection, and a `Host` header out of scope is still sent |
 | Proxy | What the browser sent reaches the target byte for byte. A piece is in the record when it comes out. Closing, reset, silence, and a cancel leave nothing open, and each route is released once |
 | Proxy killed | `TestKillDuringTraffic`, and `TestKillDuringStreams` in HTTP/2: all that a target received and that a browser read is in the file, whenever the process dies |
+| Callbacks | `TestKillLosesNoCallback`: whenever the process dies, each one is there once, with its parameter. `TestCallbacks` tells apart none, a server that fails, and those lost |
+| Identities | `TestAuthenticate` for the bytes around, `FuzzAuthenticate`, and `FuzzFill` for what takes the place of a name |
 | Masking | `TestNothingLeaks`: random secrets, sent back by a site in every encoding and at every limit. Every route and tool is called with an agent's token, and no answer or file has 8 bytes of one. The owner's calls show that there was something to hide. A right guess and a wrong one have the same answer |
 | Edits and conversions | The bytes around an edit are the same, on heads and bodies a parser would tidy up. `FuzzApply` and `FuzzPath` for the parsers |
 | Imports | `engine` imports nothing outside the standard library and `golang.org/x/net`, and not `net/http`. Check direct imports: `golang.org/x/net/http2` imports `net/http` itself, for its transport |
@@ -48,7 +53,7 @@ The tests of the engine use its public API only, in `engine/peer_test.go` and th
 The check command runs the fuzz tests on their seeds only. After a change to the parser, run each for a while:
 
 ```bash
-go test ./engine -run '^$' -fuzz FuzzParseRequests -fuzztime 30s
+go test ./engine -run '^$' -fuzz FuzzParseRequests -fuzztime 30s -fuzzminimizetime 100x
 ```
 
 The tests of `cmd/voight` run the real program: the test binary acts as `voight` when an environment variable asks for it, so that a process can be killed. Each has its own folder.
@@ -69,6 +74,7 @@ The cost of the masking on a large history is measured with `VOIGHT_TEST_EXCHANG
 - `httptest` hides what the engine must prove: `net/http` normalizes on the receiving side too. Use the recording server.
 - To cut a sequence in the middle, wait until the journal has the bytes (`waitRecorded`), not for a duration.
 - macOS may lose the reset of a client that vanishes. The connection then lasts until the probes of TCP, 15 seconds later.
+- Without `-fuzzminimizetime`, Go may spend the whole time on making one input shorter, and tries no other.
 - Go caches a test that passed, whatever its variables ask for: add `-count=1`.
 - A timing test on a loaded machine lies. Assert an order or a count, not a duration.
 - A golden file of a request needs `-text` in `.gitattributes`, or Git may change its line endings.
