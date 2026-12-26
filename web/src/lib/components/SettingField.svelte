@@ -1,5 +1,10 @@
 <script lang="ts">
-	let { label, value, placeholder, save, class: width = 'w-[calc(100%+10px)]', after = '' }: { label: string; value: string; placeholder: string; save: (text: string) => Promise<string>; class?: string; after?: string } = $props();
+	import { untrack } from 'svelte';
+
+	let { label, value, placeholder, save: given, class: width = 'w-[calc(100%+10px)]', after = '' }: { label: string; value: string; placeholder: string; save: (text: string) => Promise<string>; class?: string; after?: string } = $props();
+
+	// For the project that it shows, until the end.
+	const save = untrack(() => given);
 
 	let typed = $state<string>(); // nothing while it is not changed
 	let before = $state('');

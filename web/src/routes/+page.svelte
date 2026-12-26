@@ -10,6 +10,7 @@
 	import { keyed, repeat } from '#lib/actions.js';
 	import { actor } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
+	import { sizes } from '#lib/panes.js';
 
 	let tab = $state('content');
 	let wide = $state(false);
@@ -91,7 +92,7 @@
 			<InputGroup.Addon><SearchIcon /></InputGroup.Addon>
 		</InputGroup.Root>
 	</header>
-	<Resizable.PaneGroup direction="vertical" autoSaveId="voight-history" class="min-h-0 flex-1">
+	<Resizable.PaneGroup direction="vertical" autoSaveId="voight-history" storage={sizes} class="min-h-0 flex-1">
 		<Resizable.Pane bind:this={list} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ExchangeList {show} {repeat} /></Resizable.Pane>
 		{#if history.selected}
 			<Resizable.Handle class="bg-input" />

@@ -24,6 +24,30 @@ describe('what a replay changed', () => {
 		// The values are the same, and the bytes are not.
 		expect(said(json('{"a":1}'), json('{"a": 1}'))).toBe('body changed');
 	});
+	it('keeps each of the parameters given twice', () => {
+		const query = (text: string) => request(`GET /item${text} HTTP/1.1`);
+		expect(said(query('?id=1&id=2'), query('?id=9&id=2'))).toBe('id \u2192 9');
+		expect(said(query('?id=1'), query('?id=1&id=2'))).toBe('id (2) \u2192 2');
+		// The same value, written in another way.
+		expect(changes(query('?f=../a'), query('?f=%2e%2e/a'))).toEqual([{ where: 'query f', before: 'f=../a', after: 'f=%2e%2e/a' }]);
+		expect(said(query('?a=1&b=2'), query('?b=2&a=1'))).toBe('path \u2192 item?b=2&a=1');
+		expect(said(query(''), query('?'))).toBe('path \u2192 item?');
+	});
+	it('reads the values of a JSON body as they are written', () => {
+		const json = (body: string) => request('POST / HTTP/1.1', '', body);
+		expect(said(json('{"id":12345678901234567890,"n":1}'), json('{"id":12345678901234567891,"n":2}'))).toBe('id \u2192 12345678901234567891, n \u2192 2');
+		expect(said(json('{"role":"admin","n":1}'), json('{"role":"user","role":"admin","n":1}'))).toBe('role \u2192 user, role (2) \u2192 admin');
+		expect(said(json('{"id":null,"n":1}'), json('{"id":"null","n":1}'))).toBe('id \u2192 "null"');
+		expect(said(json('{"a":{},"b":"x, {y}"}'), json('{"a":[],"b":"x"}'))).toBe('a \u2192 [], b \u2192 x');
+		expect(said(json('[{"a":1}]'), json('[{"a":1},{"a":2}]'))).toBe('[1].a \u2192 2');
+	});
+	it('tells of a length only when it does not follow the body', () => {
+		const post = (headers: string, body: string) => request('POST / HTTP/1.1', headers, body);
+		expect(said(post('Content-Length: 3\r\n', 'one'), post('Content-Length: 5\r\n', 'three'))).toBe('body changed');
+		expect(said(post('Content-Length: 3\r\n', 'one'), post('Content-Length: 0\r\n', 'one'))).toBe('content-length \u2192 0');
+		expect(said(post('Content-Length: 3\r\n', 'one'), post('Content-Length: 4\r\n', 'three'))).toBe('content-length \u2192 4, body changed');
+		expect(said(post('Transfer-Encoding: chunked\r\n', 'x'), post('Transfer-Encoding: xchunked\r\n', 'x'))).toBe('transfer-encoding \u2192 xchunked');
+	});
 	it('compares the two versions of HTTP', () => {
 		const listing = 'HTTP/2\n:method: GET\n:scheme: https\n:authority: lab.test\n:path: /orders/1041?view=full\ncookie: s=alice\n\n';
 		expect(said(first, listing)).toBe('over HTTP/2');

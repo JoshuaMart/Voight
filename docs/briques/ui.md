@@ -34,7 +34,7 @@ Un rejeu dit ce qu'il a changé, par exemple `path → 1040`. Une séquence est 
 
 ## Le repeater {#le-repeater}
 
-« Open in Repeater », ou `r`, ouvre l'échange dans un onglet. Tu modifies la requête champ par champ ou en [octets bruts](repeater.md#dans-l-interface). ⌘Entrée ou Ctrl+Entrée envoie.
+« Open in Repeater », ou `r`, ouvre l'échange dans un onglet. Tu modifies la requête champ par champ ou en [octets bruts](repeater.md#dans-l-interface). ⌘Entrée ou Ctrl+Entrée envoie. Une modification refusée arrête l'envoi une fois.
 
 Les onglets restent quand tu recharges la page, pas quand tu la fermes.
 

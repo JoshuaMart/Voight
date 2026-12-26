@@ -23,15 +23,22 @@ type Asker interface {
 
 type callKey struct{}
 
+// A journaled is a call in the journal of its project.
+type journaled struct {
+	id      int64
+	project *project
+}
+
 // callOf is the call that an operation is made for, or 0.
 func callOf(ctx context.Context) int64 {
-	id, _ := ctx.Value(callKey{}).(int64)
-	return id
+	call, _ := ctx.Value(callKey{}).(journaled)
+	return call.id
 }
 
 // Follow makes a call, and records it when an agent asks. A transport makes all of
 // them here. The project stays open until the end of the call is written, so that
-// opening another one is not to be followed.
+// opening another one is not to be followed. The operation works on that project too,
+// even when another one opens meanwhile: see [Service.use].
 func Follow[Answer any](ctx context.Context, s *Service, actor, name string, request any, do func(context.Context) (Answer, error)) (Answer, error) {
 	asker, kept := request.(Asker)
 	if !kept || actor == Owner {
@@ -47,7 +54,7 @@ func Follow[Answer any](ctx context.Context, s *Service, actor, name string, req
 	if err != nil {
 		return do(ctx) // see BeginCall
 	}
-	answer, err := do(context.WithValue(ctx, callKey{}, id))
+	answer, err := do(context.WithValue(ctx, callKey{}, journaled{id, p}))
 	found, failure := "", ""
 	if err != nil {
 		failure = err.Error()

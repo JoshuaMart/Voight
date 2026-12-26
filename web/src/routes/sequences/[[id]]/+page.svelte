@@ -10,6 +10,7 @@
 	import { keyed, repeat } from '#lib/actions.js';
 	import { actor, date, millis, time } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
+	import { sizes } from '#lib/panes.js';
 	import { countsOf } from '#lib/sequence.js';
 	import { sequences } from '#lib/sequences.svelte.js';
 
@@ -50,6 +51,8 @@
 		if (exchange === selected) return close();
 		selected = exchange;
 		tab = 'content';
+		// The next sequence does not take the place of the one that is read.
+		if (!page.params.id) goto('/sequences/' + id, { replaceState: true, reset: false });
 	}
 
 	function step(by: 1 | -1) {
@@ -98,7 +101,7 @@
 					</a>
 				{/each}
 			</nav>
-			<Resizable.PaneGroup direction="vertical" autoSaveId="voight-sequence" class="min-h-0">
+			<Resizable.PaneGroup direction="vertical" autoSaveId="voight-sequence" storage={sizes} class="min-h-0">
 				<Resizable.Pane bind:this={top} order={1} defaultSize={50} minSize={15} collapsible collapsedSize={0}>
 					{#if sequences.missing}<p class="text-muted-foreground px-4 py-3">{sequences.missing}</p>
 					{:else if sequences.shown}<Timeline sequence={sequences.shown} chosen={selected} {open} />{/if}

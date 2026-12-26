@@ -60,13 +60,16 @@ export function isJSON(text: string) {
 	}
 }
 
+/** The parts of a JSON document, as they are written. */
+export const jsonTokens = (text: string): string[] => text.match(/"(?:[^"\\]|\\.)*"|[{}[\],:]|[^\s{}[\],:"]+/g) ?? [];
+
 /**
  * Indents a JSON document, or returns nothing if it is not one. The values keep their
  * text: parsing them would round the large numbers and drop the names given twice.
  */
 export function jsonPieces(text: string): Piece[] | undefined {
 	if (!isJSON(text)) return undefined;
-	const tokens = text.match(/"(?:[^"\\]|\\.)*"|[{}[\],:]|[^\s{}[\],:"]+/g) ?? [];
+	const tokens = jsonTokens(text);
 	const out: Piece[] = [];
 	const add = (text: string, kind?: Piece['kind']) => {
 		const last = out.at(-1);

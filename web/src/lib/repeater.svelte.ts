@@ -57,13 +57,16 @@ export class Tab {
 	past = $state.raw<Before[]>([]);
 
 	#last: Promise<unknown> = Promise.resolve();
+	/** The last change was refused, and nobody sent the request without it yet. */
+	#lacking = false;
 	#typing: ReturnType<typeof setTimeout> | undefined;
 
 	/** One change after the other: each starts from the result of the one before. */
-	#queue(change: () => Promise<void>) {
+	#queue(change: () => Promise<void>, reads = false) {
 		const next = this.#last.then(change).catch((e) => {
 			this.error = message(e);
 			this.refused++;
+			if (!reads) this.#lacking = true;
 		});
 		this.#last = next;
 		return next;
@@ -79,6 +82,7 @@ export class Tab {
 	#keep() {
 		this.past = [...this.past.slice(-99), { edits: this.edits, raw: this.raw, protocol: this.protocol }];
 		this.dirty = true;
+		this.#lacking = false;
 	}
 
 	/** Waits for the changes asked so far. */
@@ -91,13 +95,25 @@ export class Tab {
 		await this.#last;
 	}
 
+	/**
+	 * Waits for the changes asked so far, and reports whether the request is the one that
+	 * was asked for. When the last change was refused, it has to be sent a second time.
+	 */
+	async ready() {
+		await this.settled();
+		if (!this.#lacking) return true;
+		this.#lacking = false;
+		this.error = `Not sent, since this change was refused: ${this.error}. Send again to do without it.`;
+		return false;
+	}
+
 	/** Reads the request again, and the original the first time. */
 	load() {
 		return this.#queue(async () => {
 			this.draft = await this.#ask();
 			if (this.from && !this.original) this.original = await call<Draft>('draft', { id: this.from });
 			this.error = '';
-		});
+		}, true);
 	}
 
 	/** Applies edits, or none of them. */
@@ -168,6 +184,7 @@ export class Tab {
 			const before = this.past.at(-1);
 			if (!before) return;
 			Object.assign(this, before);
+			this.#lacking = false;
 			this.past = this.past.slice(0, -1);
 			this.draft = await this.#ask();
 			this.error = '';
@@ -183,9 +200,8 @@ export class Tab {
 	async send() {
 		if (this.sending) return;
 		const over = (this.sending = new AbortController());
-		await this.#last; // an edit may have just been typed
 		try {
-			if (this.error && !this.draft) return;
+			if (!(await this.ready()) || (this.error && !this.draft)) return;
 			this.error = '';
 			const answer = await this.#leave(over.signal);
 			this.dirty = false;
@@ -286,17 +302,19 @@ class Repeater {
 		return tab;
 	}
 
-	/** Opens the request of an exchange, or the tab that already has it. */
+	/** Opens the request of an exchange, or the tab that already has it as it was. */
 	open(e: Exchange, as = '') {
-		const known = this.tabs.find((t) => t.from === e.id && !t.dirty && !t.raw && t.as === as);
+		const [protocol, target] = [e.protocol || 'http/1.1', new URL(url({ ...e, path: '/' })).origin];
+		// One that was changed and sent is no longer the request of the exchange.
+		const known = this.tabs.find((t) => t.from === e.id && !t.dirty && !t.raw && t.edits.length === 0 && t.as === as && t.protocol === protocol && t.target === target);
 		if (known) {
 			this.show(known);
 			return known;
 		}
 		const tab = new Tab();
 		tab.from = tab.shown = e.id;
-		tab.protocol = e.protocol || 'http/1.1';
-		tab.target = new URL(url({ ...e, path: '/' })).origin;
+		tab.protocol = protocol;
+		tab.target = target;
 		tab.as = as;
 		return this.#add(tab);
 	}

@@ -1,7 +1,7 @@
 // What a replay changed in the request that it replays. The API compares answers only.
 
 import { raw } from './api.js';
-import { decode, isJSON } from './content.js';
+import { decode, isJSON, jsonTokens } from './content.js';
 
 export interface Change {
 	/** Where it is: "path", "query id", "body url", "Cookie". */
@@ -41,24 +41,86 @@ export function parse(text: string): Request {
 	return r;
 }
 
-function leaves(value: unknown, at = '', out = new Map<string, string>()) {
-	if (value && typeof value === 'object') {
-		for (const [key, inner] of Object.entries(value)) leaves(inner, Array.isArray(value) ? `${at}[${key}]` : at ? `${at}.${key}` : key, out);
-	} else out.set(at, typeof value === 'string' ? value : JSON.stringify(value));
+/** A value as it is written, which is what is compared, and as it is read. */
+interface Value {
+	raw: string;
+	shown: string;
+}
+
+/** Values by their names. One given again has its rank: a target may read any of them. */
+class Values extends Map<string, Value> {
+	put(name: string, raw: string, shown: string) {
+		let key = name;
+		for (let rank = 2; this.has(key); rank++) key = `${name} (${rank})`;
+		this.set(key, { raw, shown });
+	}
+}
+
+/** The values of a JSON document. Parsing it would round the large numbers and drop the names given twice. */
+function leaves(text: string): Values {
+	const tokens = jsonTokens(text);
+	const out = new Values();
+	let next = 0;
+	const read = (at: string) => {
+		const token = tokens[next++];
+		const [object, end] = [token === '{', token === '{' ? '}' : ']'];
+		if (token !== '{' && token !== '[') return out.put(at, token, token[0] === '"' ? JSON.parse(token) : token);
+		if (tokens[next] === end) {
+			next++;
+			return out.put(at, token + end, token + end);
+		}
+		for (let i = 0; ; i++) {
+			if (object) {
+				const name = JSON.parse(tokens[next]);
+				next += 2; // with its colon
+				read(at ? `${at}.${name}` : name);
+			} else read(`${at}[${i}]`);
+			if (tokens[next++] === end) return;
+		}
+	};
+	read('');
 	return out;
 }
 
-const parameters = (text: string) => new Map(new URLSearchParams(text));
-
-function between(what: string, a: Map<string, string>, b: Map<string, string>): Change[] {
-	return [...new Set([...a.keys(), ...b.keys()])]
-		.filter((name) => a.get(name) !== b.get(name))
-		.map((name) => ({ where: what ? `${what} ${name}` : name, before: a.get(name), after: b.get(name) }));
+/** The parameters of a query or of a form. */
+function parameters(text: string): Values {
+	const out = new Values();
+	for (const pair of text.split('&')) {
+		if (!pair) continue;
+		const [[name, value]] = new URLSearchParams('&' + pair); // which drops a "?" that comes first
+		out.put(name, pair, value);
+	}
+	return out;
 }
 
-// They follow the rest, or belong to one version.
-const derived = new Set(['content-length', 'transfer-encoding', 'connection']);
-const plain = (headers: Map<string, string>) => new Map([...headers].filter(([name]) => !derived.has(name)));
+const verbatim = (headers: Map<string, string>) => new Map([...headers].map(([name, value]): [string, Value] => [name, { raw: value, shown: value }]));
+
+function between(what: string, a: Map<string, Value>, b: Map<string, Value>): Change[] {
+	return [...new Set([...a.keys(), ...b.keys()])].flatMap((name) => {
+		const [before, after] = [a.get(name), b.get(name)];
+		if (before?.raw === after?.raw) return [];
+		// Two ways to write one value: only the bytes tell them apart.
+		const as = before?.shown === after?.shown ? 'raw' : 'shown';
+		return [{ where: [what, name].filter(Boolean).join(' '), before: before?.[as], after: after?.[as] }];
+	});
+}
+
+// They belong to one version of HTTP.
+const ofVersion = ['content-length', 'transfer-encoding', 'connection'];
+
+/** The headers to compare. A length that follows a body that changed is no change of anybody. */
+function compared(r: Request, other: Request): Map<string, Value> {
+	const out = verbatim(r.headers);
+	if (r.version !== other.version) for (const name of ofVersion) out.delete(name);
+	else if (r.body !== other.body && follows(r) && follows(other)) out.delete('content-length');
+	return out;
+}
+
+const follows = ({ headers, body }: Request) => {
+	const said = headers.get('content-length');
+	// The length of bytes that are not text is not known here.
+	return said === undefined || body.includes('\\x') || said === String(new TextEncoder().encode(body).length);
+};
 
 export function changes(before: string, after: string): Change[] {
 	const [a, b] = [parse(before), parse(after)];
@@ -68,12 +130,15 @@ export function changes(before: string, after: string): Change[] {
 	one('method', a.method, b.method);
 	const [pathA, queryA = ''] = a.path.split(/\?(.*)/s);
 	const [pathB, queryB = ''] = b.path.split(/\?(.*)/s);
+	const known = out.length;
 	one('path', pathA, pathB);
 	out.push(...between('query', parameters(queryA), parameters(queryB)));
-	out.push(...between('', plain(a.headers), plain(b.headers)));
+	// The order, or a separator.
+	if (out.length === known) one('path', a.path, b.path);
+	out.push(...between('', compared(a, b), compared(b, a)));
 	if (a.body !== b.body) {
 		const form = (r: Request) => r.headers.get('content-type')?.includes('x-www-form-urlencoded');
-		const inside = isJSON(a.body) && isJSON(b.body) ? between('body', leaves(JSON.parse(a.body)), leaves(JSON.parse(b.body)))
+		const inside = isJSON(a.body) && isJSON(b.body) ? between('body', leaves(a.body), leaves(b.body))
 			: form(a) && form(b) ? between('body', parameters(a.body), parameters(b.body)) : [];
 		out.push(...(inside.length > 0 ? inside : [{ where: 'body', before: a.body, after: b.body }]));
 	}

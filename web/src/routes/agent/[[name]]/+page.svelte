@@ -12,6 +12,7 @@
 	import * as Resizable from '#lib/components/ui/resizable/index.js';
 	import { span } from '#lib/format.js';
 	import { history } from '#lib/history.svelte.js';
+	import { sizes } from '#lib/panes.js';
 
 	const kinds = [
 		['', 'All'],
@@ -119,7 +120,7 @@
 			{#if history.agents.includes('agent:' + name)}<Button variant="outline" class="mt-3" onclick={inHistory}>What it sent, in the history</Button>{/if}
 		</div>
 	{:else}
-		<Resizable.PaneGroup direction="vertical" autoSaveId="voight-agent" class="min-h-0 flex-1">
+		<Resizable.PaneGroup direction="vertical" autoSaveId="voight-agent" storage={sizes} class="min-h-0 flex-1">
 			<Resizable.Pane bind:this={list} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ActivityList {line} {open} {now} /></Resizable.Pane>
 			{#if selected}
 				<Resizable.Handle class="bg-input" />

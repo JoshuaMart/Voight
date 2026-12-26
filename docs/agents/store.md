@@ -102,7 +102,7 @@ Every exchange has one: `owner`, `proxy`, or `agent:<name>`. The transport sets 
 
 ## Calls {#calls}
 
-`call` has what each agent asked, for the owner to follow it: `service.Follow` writes a row when a call starts, and completes it at its end. A sequence has the identifier of its call, so what a call sent is found even when it failed.
+`call` has what each agent asked, for the owner to follow it: `service.Follow` writes a row when a call starts, and completes it at its end. A sequence has the identifier of its call, so what a call sent is found even when it failed. The operation keeps the project of its call (`Service.use`): in another one, this identifier is that of another call.
 
 | Rule | Why |
 | --- | --- |

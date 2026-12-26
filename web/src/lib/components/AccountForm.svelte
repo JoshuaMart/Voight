@@ -6,9 +6,9 @@
 	import { linesOf, listOf, partsOf, takable, type Part } from '#lib/settings.js';
 	import type { Draft, Identity, Reading } from '#lib/types.js';
 
-	let { account, exchange = '', save, close }: { account?: Identity; exchange?: string; save: (r: Record<string, unknown>) => Promise<string>; close: () => void } = $props();
+	let { account, exchange = '', known = [], save: saved, close }: { account?: Identity; exchange?: string; known?: string[]; save: (r: Record<string, unknown>) => Promise<string>; close: () => void } = $props();
 
-	const given = untrack(() => account);
+	const [given, save] = untrack(() => [account, saved] as const);
 	const hostsNow = (given?.hosts ?? []).join(', ');
 	let name = $state(given?.name ?? '');
 	let from = $state(untrack(() => exchange));
@@ -47,6 +47,8 @@
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
+		// The API would put the values of this one in the place of those it has.
+		if (!given && known.includes(name.trim())) return void (refused = `${name.trim()} is an account already. Choose another name, or change that one.`);
 		const take = [...taken, ...listOf(others)];
 		const request: Record<string, unknown> = { name: name.trim() };
 		if (hosts.trim() !== hostsNow) request.hosts = listOf(hosts);

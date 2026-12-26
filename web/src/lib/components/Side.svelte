@@ -7,6 +7,7 @@
 
 	let { id, side, read, raw, marks = [] }: { id: string; side: 'request' | 'response'; read: Read; raw: boolean; marks?: string[] } = $props();
 
+	const which = $derived(id);
 	const body = $derived(textOf(read.body?.content));
 	const pieces = $derived.by((): Piece[] => {
 		const head = headPieces(textOf(read.head?.content));
@@ -20,7 +21,8 @@
 		for (const n of read.message?.notices ?? []) out.push(n.detail + (n.count > 1 ? ` (${n.count} times)` : ''));
 		return out;
 	});
-	const wire = $derived(raw ? readRaw(id, side) : undefined);
+	// Again when the bytes changed, and not at each event of the project.
+	const wire = $derived((void read, raw) ? readRaw(which, side) : undefined);
 </script>
 
 {#if raw}

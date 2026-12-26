@@ -13,7 +13,7 @@
 <!-- A tab of an exchange other than its messages. -->
 {#key e.id}
 	{#if tab === 'differences' && e.base}<Differences exchange={e} base={e.base} />
-	{:else if tab === 'callbacks'}<Callbacks id={e.id} />
+	{:else if tab === 'callbacks'}<Callbacks id={e.id} received={JSON.stringify(e.callbacks ?? {})} />
 	{:else if tab === 'messages'}<Messages id={e.id} count={reading.messages?.count ?? 0} />
 	{:else}<Notes {reading} />{/if}
 {/key}

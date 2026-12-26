@@ -180,6 +180,38 @@ func TestRunningCall(t *testing.T) {
 	}
 }
 
+// A call that another project overtakes sends nothing there, and nothing under the number
+// of another call.
+func TestCallOvertaken(t *testing.T) {
+	s, l := newTest(t), newLab(t, response("", "hello"))
+	raw, opened := NewBytes([]byte("GET / HTTP/1.1\r\nHost: a\r\n\r\n")), make(chan error, 1)
+	_, err := Follow(t.Context(), s, agent, "send", SendRequest{Raw: &raw}, func(ctx context.Context) (*Sequence, error) {
+		go func() {
+			_, err := s.Open("other", MustCreate)
+			opened <- err
+		}()
+		for {
+			s.mu.RLock()
+			name := s.project.name
+			s.mu.RUnlock()
+			if name == "other" {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return s.Send(ctx, agent, SendRequest{Raw: &raw, Target: &l.Target})
+	})
+	if !errors.Is(err, errProjectClosed) {
+		t.Errorf("got %v", err)
+	}
+	if err := <-opened; err != nil {
+		t.Fatal(err)
+	}
+	if got := search(t, s, SearchRequest{}); got != "" {
+		t.Errorf("the other project has %s", got)
+	}
+}
+
 // A disk without room keeps no agent from reading.
 func TestCallOnAFullDisk(t *testing.T) {
 	s, l := newTest(t), newLab(t, response("", "hello"))

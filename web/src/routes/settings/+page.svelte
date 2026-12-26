@@ -21,7 +21,7 @@
 	// The one that is open: "new", or the name of what is changed.
 	let rule = $state('');
 	let account = $state(page.url.searchParams.has('account') ? 'new' : '');
-	const exchange = page.url.searchParams.get('account') ?? '';
+	let exchange = $state(page.url.searchParams.get('account') ?? '');
 	let leaving = $state(''); // what a second click removes
 	let refused = $state<{ where: string; why: string }>();
 	let copied = $state(false);
@@ -40,15 +40,29 @@
 		if (c && exchange) untrack(() => accountsAt?.scrollIntoView({ block: 'start' }));
 	});
 
+	// What is open or typed is for one project: another one has rules with the same numbers.
+	let project = '';
+	$effect(() => {
+		const now = c?.project ?? '';
+		untrack(() => {
+			if (project && project !== now) {
+				rule = leaving = '';
+				refused = undefined;
+				closeAccount();
+			}
+			project = now;
+		});
+	});
+
 	const hosts = (list: string[] | null | undefined) => (list ?? []).join(', ');
-	const set = (name: string) => (text: string) => settings.change({ [name]: listOf(text) });
-	async function setRate(text: string) {
+	const set = (name: string, project: string) => (text: string) => settings.change({ [name]: listOf(text) }, project);
+	const setRate = (project: string) => async (text: string) => {
 		const rate = rateOf(text);
-		return rate === undefined ? 'The rate is a number of requests per second, or nothing for no limit.' : settings.change({ rate });
-	}
+		return rate === undefined ? 'The rate is a number of requests per second, or nothing for no limit.' : settings.change({ rate }, project);
+	};
 
 	async function change(where: string, request: Record<string, unknown>) {
-		const why = await settings.change(request);
+		const why = await settings.change(request, c!.project);
 		refused = why ? { where, why } : undefined;
 	}
 
@@ -59,12 +73,12 @@
 	}
 
 	function closeAccount() {
-		account = '';
+		account = exchange = '';
 		if (page.url.search) goto('/settings', { replaceState: true });
 	}
 
-	const saveRule = (old?: Rule) => (r: Rule) => settings.change({ add_rules: [r], ...(old && { remove_rules: [old.id] }) });
-	const saveAccount = (r: Record<string, unknown>) => settings.change({ identities: [r] });
+	const saveRule = (project: string, old?: Rule) => (r: Rule) => settings.change({ add_rules: [r], ...(old && { remove_rules: [old.id] }) }, project);
+	const saveAccount = (project: string) => (r: Record<string, unknown>) => settings.change({ identities: [r] }, project);
 
 	function download() {
 		const link = document.createElement('a');
@@ -102,20 +116,21 @@
 	<header class="flex h-[52px] shrink-0 items-center gap-3 border-b px-4"><h1 class="text-sm font-semibold">Settings</h1><span class="text-muted-foreground">of the project {c?.project ?? ''}</span></header>
 	{#if settings.error && !c}<p class="text-muted-foreground px-4 py-3">{settings.error}</p>{/if}
 	{#if c}
+		{#key c.project}
 		<div class="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pt-2 pb-8 [scrollbar-gutter:stable]">
 			<section>
 				{@render title('Scope')}
-				<SettingField label="Allowed" value={hosts(c.allowed)} placeholder="Every host" save={set('allowed')} />
-				<SettingField label="Excluded" value={hosts(c.excluded)} placeholder="None" save={set('excluded')} />
-				<SettingField label="Rate for each host" value={c.rate ? String(c.rate) : ''} placeholder="No limit" save={setRate} class="w-28" after="requests per second, except those of the browser" />
+				<SettingField label="Allowed" value={hosts(c.allowed)} placeholder="Every host" save={set('allowed', c.project)} />
+				<SettingField label="Excluded" value={hosts(c.excluded)} placeholder="None" save={set('excluded', c.project)} />
+				<SettingField label="Rate for each host" value={c.rate ? String(c.rate) : ''} placeholder="No limit" save={setRate(c.project)} class="w-28" after="requests per second, except those of the browser" />
 				{#if c.kept_connections}<p class="text-wait border-b border-border/60 py-2 pl-[190px]">{times(c.kept_connections, 'connection')} of the browser opened before a change and still follow{c.kept_connections === 1 ? 's' : ''} the old settings. Restart the browser to apply it to all.</p>{/if}
 			</section>
 
 			<section bind:this={accountsAt}>
 				{@render title('Accounts', () => (account = 'new'))}
-				{#if account === 'new'}<AccountForm {exchange} save={saveAccount} close={closeAccount} />{/if}
+				{#if account === 'new'}<AccountForm {exchange} known={accounts.map((i) => i.name)} save={saveAccount(c.project)} close={closeAccount} />{/if}
 				{#each accounts as i (i.name)}
-					{#if account === i.name}<AccountForm account={i} save={saveAccount} close={closeAccount} />
+					{#if account === i.name}<AccountForm account={i} save={saveAccount(c.project)} close={closeAccount} />
 					{:else}
 						<div class={row}>
 							<span class="truncate" title={i.name}>{i.name}</span>
@@ -133,7 +148,7 @@
 			<section>
 				{@render title('Rules of the proxy', () => (rule = 'new'))}
 				{#each rules as r (r.id)}
-					{#if rule === r.id}<RuleForm rule={r} save={saveRule(r)} close={() => (rule = '')} />
+					{#if rule === r.id}<RuleForm rule={r} save={saveRule(c.project, r)} close={() => (rule = '')} />
 					{:else}
 						<div class={row}>
 							<span class="text-muted-foreground">{r.id}</span>
@@ -145,7 +160,7 @@
 						</div>
 					{/if}
 				{:else}{#if rule !== 'new'}<p class="text-muted-foreground border-b border-border/60 py-2.5">None. A rule changes each request or response of the browser that matches.</p>{/if}{/each}
-				{#if rule === 'new'}<RuleForm save={saveRule()} close={() => (rule = '')} />{/if}
+				{#if rule === 'new'}<RuleForm save={saveRule(c.project)} close={() => (rule = '')} />{/if}
 				{@render wrong('rules')}
 			</section>
 
@@ -168,7 +183,7 @@
 						<div class="flex min-w-0 items-center gap-3"><code class="mr-auto min-w-0 truncate font-mono text-xs" title={command}>{command}</code><Button variant="ghost" size="sm" class="text-muted-foreground" onclick={copy}>{copied ? 'Copied' : 'Copy'}</Button></div>
 					</div>
 				{/if}
-				<SettingField label="Never decrypted" value={hosts(c.never_decrypt)} placeholder="None" save={set('never_decrypt')} />
+				<SettingField label="Never decrypted" value={hosts(c.never_decrypt)} placeholder="None" save={set('never_decrypt', c.project)} />
 				{#if proxy?.recording?.failing}<p class="text-fail border-b border-border/60 py-2 pl-[190px]">Nothing is recorded: {proxy.recording.failing}</p>{/if}
 				{#each proxy?.ignored ?? [] as h, n (h.host)}
 					<div class={row}>
@@ -210,5 +225,6 @@
 				{#if settings.left > 0}<Button variant="ghost" size="sm" class="text-muted-foreground mt-2 -ml-2.5" onclick={() => settings.more()}>Show older ones, {settings.left} left</Button>{/if}
 			</section>
 		</div>
+		{/key}
 	{/if}
 </div>

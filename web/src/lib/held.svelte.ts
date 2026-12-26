@@ -115,7 +115,7 @@ class Held {
 		if (!w || this.sending) return;
 		this.sending = true;
 		try {
-			if (changed) await w.tab.settled(); // an edit may have just been typed
+			if (changed && !(await w.tab.ready())) return; // it leaves only once
 			await call('release', { id: w.request.id, raw: changed && w.tab.dirty ? w.tab.raw : undefined });
 		} catch (e) {
 			// Of one that is gone, the event says more.

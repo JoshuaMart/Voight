@@ -101,16 +101,23 @@ func (s *Service) projectsDir() string { return filepath.Join(s.options.Dir, "pr
 
 // use returns the open project, which stays open until release. The context
 // returned ends with the project too.
+//
+// A call that [Follow] recorded keeps its project, which another one may have replaced
+// since: its number means nothing elsewhere.
 func (s *Service) use(ctx context.Context) (_ context.Context, p *project, release func(), err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	call, _ := ctx.Value(callKey{}).(journaled)
 	switch {
+	case call.project != nil:
+		p = call.project // open until the end of the call
 	case s.stopped:
 		return nil, nil, nil, errStopping
 	case s.project == nil:
 		return nil, nil, nil, &Error{Kind: KindNotFound, Message: "no project is open"}
+	default:
+		p = s.project
 	}
-	p = s.project
 	p.running.Add(1)
 	ctx, cancel := context.WithCancelCause(ctx)
 	stop := context.AfterFunc(p.ctx, func() { cancel(context.Cause(p.ctx)) })

@@ -2,18 +2,21 @@
 	import { call } from '#lib/api.js';
 	import { textOf } from '#lib/content.js';
 	import { date, time } from '#lib/format.js';
-	import { history } from '#lib/history.svelte.js';
 	import type { OOB } from '#lib/types.js';
 
-	let { id }: { id: string } = $props();
+	let { id, received }: { id: string; received: string } = $props();
 
 	let oob = $state.raw<OOB>();
 	let error = $state('');
+	// Asking reads the Hookd server, so not at each event: Voight reads it by itself too, and
+	// counts in the exchange what came.
+	const which = $derived(id);
+	const count = $derived(received);
 	$effect(() => {
-		void history.version;
-		const asked = id;
+		void count;
+		const asked = which;
 		call<OOB>('oob', { id: asked }).then(
-			(answer) => asked === id && ((oob = answer), (error = '')),
+			(answer) => asked === which && ((oob = answer), (error = '')),
 			(e) => (error = e.message)
 		);
 	});

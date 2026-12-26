@@ -29,6 +29,16 @@ function request(f: Filter): SearchRequest {
 	return r;
 }
 
+/** Waits until the page is seen, or closes. */
+const seen = (signal: AbortSignal) =>
+	new Promise<void>((done) => {
+		if (!document.hidden || signal.aborted) return done();
+		const over = new AbortController();
+		const look = () => (document.hidden && !signal.aborted) || (over.abort(), done());
+		document.addEventListener('visibilitychange', look, { signal: over.signal });
+		signal.addEventListener('abort', look, { signal: over.signal });
+	});
+
 class History {
 	project = $state('');
 	scope = $state('');
@@ -72,9 +82,16 @@ class History {
 		return rows;
 	});
 
-	/** Follows the project until the page closes. */
+	/**
+	 * Follows the project while the page is seen. A browser opens six connections to Voight
+	 * at most, for all its tabs together: hidden ones that kept theirs would block the others.
+	 */
 	async follow(signal: AbortSignal) {
 		for (let pause = 500; !signal.aborted; pause = Math.min(pause * 2, 5000)) {
+			await seen(signal);
+			const hidden = new AbortController();
+			const look = () => document.hidden && hidden.abort();
+			document.addEventListener('visibilitychange', look);
 			try {
 				await watch((project) => {
 					pause = 500;
@@ -82,14 +99,17 @@ class History {
 					if (project !== this.project) this.#reset(project);
 					this.version++;
 					this.refresh();
-				}, signal);
+				}, AbortSignal.any([signal, hidden.signal]));
 			} catch (e) {
 				if (isRefused(e)) {
 					this.trouble = 'refused';
 					return;
 				}
+			} finally {
+				document.removeEventListener('visibilitychange', look);
 			}
 			if (signal.aborted) return;
+			if (hidden.signal.aborted) continue;
 			this.trouble = 'silent';
 			await new Promise((over) => setTimeout(over, pause));
 		}

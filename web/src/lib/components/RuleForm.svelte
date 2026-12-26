@@ -6,9 +6,10 @@
 	import { ruleOf } from '#lib/settings.js';
 	import type { Condition, Rule } from '#lib/types.js';
 
-	let { rule, save, close }: { rule?: Rule; save: (r: Rule) => Promise<string>; close: () => void } = $props();
+	let { rule, save: saved, close }: { rule?: Rule; save: (r: Rule) => Promise<string>; close: () => void } = $props();
 
-	const given = untrack(() => rule);
+	// What it changes stays the same, whatever the page then shows.
+	const [given, save] = untrack(() => [rule, saved] as const);
 	let r = $state<Rule & { if: Partial<Record<Condition, string>> }>({ on: 'request', part: 'header', action: 'add', name: '', find: '', with: '', regexp: false, ...given, if: { ...given?.if } });
 	let refused = $state('');
 	let saving = $state(false);

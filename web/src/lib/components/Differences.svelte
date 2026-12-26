@@ -5,8 +5,12 @@
 
 	let { exchange, base }: { exchange: Exchange; base: string } = $props();
 
-	const request = $derived(changesOf(exchange.id, base));
-	const response = $derived(call<Comparison>('compare', { id: base, with: exchange.id }));
+	const id = $derived(exchange.id);
+	const from = $derived(base);
+	// Each event of the project gives another object: only an answer that grew is compared again.
+	const state = $derived([exchange.status, exchange.outcome, exchange.response_size].join());
+	const request = $derived(changesOf(id, from));
+	const response = $derived((void state, call<Comparison>('compare', { id: from, with: id })));
 	const hows: Record<string, string> = { unlike: 'The bodies have nothing in common.', bytes: 'The bodies differ, and are not text.', markup: 'Only the tags of the page differ.' };
 
 	function lines(c: Comparison): Difference[] {
