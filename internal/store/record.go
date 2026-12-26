@@ -619,14 +619,15 @@ func (r *Recording) saveReading(tx *sql.Tx, id int64, reading engine.Reading, ou
 		}
 		exchanges = append(exchanges, exchange)
 	}
-	return r.saveEnd(tx, id, exchanges, reading, outcome, reason, endedAt)
+	return r.saveEnd(tx, id, exchanges, reading, 0, outcome, reason, endedAt)
 }
 
-// saveEnd records the end of a connection, whose exchanges are recorded.
-func (r *Recording) saveEnd(tx *sql.Tx, id int64, exchanges []int64, reading engine.Reading, outcome, reason string, endedAt any) error {
+// saveEnd records the end of a connection, whose exchanges are recorded. missing is how
+// many bytes of the leftover were not kept.
+func (r *Recording) saveEnd(tx *sql.Tx, id int64, exchanges []int64, reading engine.Reading, missing int64, outcome, reason string, endedAt any) error {
 	var leftover, with any
 	if len(reading.Leftover) > 0 {
-		blob, err := putBlob(tx, reading.Leftover)
+		blob, err := putCut(tx, reading.Leftover, int64(len(reading.Leftover))+missing)
 		if err != nil {
 			return err
 		}

@@ -55,6 +55,6 @@ A credential replaced or removed keeps its row: its value stays masked.
 | `{{e412.header.X-Key}}` | Any header of the request |
 | `{{bob.token.csrf}}` | A token, for an identity only |
 
-For the same reason, the replay to another host of an agent that is not in clear is refused while the request still has a secret in it.
+For the same reason, the replay to another host of an agent that is not in clear is refused while the request still has a secret in it, its body read without its chunks and its compression.
 
 What an identity declares is hidden from an agent wherever it appears: see [Masking](masking.md).

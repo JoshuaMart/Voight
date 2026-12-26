@@ -840,3 +840,20 @@ func TestNotDetailed(t *testing.T) {
 		t.Errorf("%d exchanges, %d without detail", len(a.Exchanges), a.NotDetailed)
 	}
 }
+
+// A secret that nobody read before is shown by its name at once, not refused.
+func TestFirstReadOfAJSONSecret(t *testing.T) {
+	s := newTest(t)
+	l := newLab(t, response("Content-Type: application/json\r\n", `{"csrf":"Zk3v9QpL7xW2mT8r","a":1}`))
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Hosts: []string{"127.0.0.1"}, Tokens: []string{"csrf=another-value-1"}}}})
+	for range 2 {
+		r, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1", JSON: "csrf"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := shown(r.Value); !strings.Contains(got, "[secret:token.csrf]") {
+			t.Errorf("got %s", got)
+		}
+	}
+}

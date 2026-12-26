@@ -1004,6 +1004,20 @@ func TestRuleFails(t *testing.T) {
 	close(last)
 	b.expect("a")
 	b.end()
+	// So is it for an upload.
+	l.rules = compileRules(t, Rule{On: "request", Part: "body", Action: "replace", Find: "a", With: "b"})
+	uploaded := make(chan struct{})
+	l.target("upload.test:80", func(conn net.Conn) {
+		io.CopyN(io.Discard, conn, int64(len(large)))
+		close(uploaded)
+		io.Copy(io.Discard, conn)
+	})
+	b = l.browser()
+	b.say(fmt.Sprintf("POST http://upload.test/ HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s", 2*len(large), large))
+	<-uploaded
+	l.wait(func() bool { return l.proxy.held.left.Load() == maxHeld })
+	b.Close()
+	l.rules = compileRules(t, Rule{On: "response", Part: "body", Action: "replace", Find: "a", With: "b"})
 	const events = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: a\n\n"
 	l.target("events.test:80", func(conn net.Conn) {
 		hear(bufio.NewReader(conn), "\r\n\r\n")

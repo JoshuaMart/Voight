@@ -15,7 +15,6 @@
 	import { sizes } from '#lib/panes.js';
 
 	let tab = $state('content');
-	let wide = $state(false);
 	let text = $state('');
 	let field = $state<HTMLInputElement | null>(null);
 	let list = $state<Pane>();
@@ -47,15 +46,16 @@
 		if (id) history.select(id);
 		else {
 			history.selected = '';
-			wide = false;
+			history.wide = false;
 		}
 	}
 
-	function resize() {
-		wide = !wide;
-		if (wide) list?.collapse();
+	history.wide = false; // the page opens with its list
+	const resize = () => (history.wide = !history.wide);
+	$effect(() => {
+		if (history.wide) list?.collapse();
 		else list?.expand();
-	}
+	});
 
 	const key = (event: KeyboardEvent) =>
 		keyed(event, {
@@ -107,7 +107,7 @@
 		<Resizable.Pane bind:this={list} order={1} defaultSize={48} minSize={15} collapsible collapsedSize={0}><ExchangeList {show} {repeat} /></Resizable.Pane>
 		{#if history.selected}
 			<Resizable.Handle class="bg-input" />
-			<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={history.selected} bind:tab {wide} {show} {resize} {repeat} /></Resizable.Pane>
+			<Resizable.Pane order={2} defaultSize={52} minSize={20}><ExchangePanel id={history.selected} bind:tab wide={history.wide} {show} {resize} {repeat} /></Resizable.Pane>
 		{/if}
 	</Resizable.PaneGroup>
 </div>

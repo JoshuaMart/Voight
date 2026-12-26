@@ -431,6 +431,9 @@ func harURL(e store.Exchange) string {
 // writes from the other fields: when the head it makes is not the one recorded,
 // something is lost.
 func (h *harMessage) set(v *reader, m *message, startLine string, lose func(string)) {
+	if v.secrets != nil {
+		learnHead(v.secrets, m.head(), m.listed()) // it may have come since the start of the export
+	}
 	h.Cookies, h.Headers = []harCookie{}, []harField{}
 	written := startLine + "\r\n"
 	for _, header := range m.Headers {

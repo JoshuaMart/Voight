@@ -366,8 +366,9 @@ func (p *reader) read(ctx context.Context, id int64, r ReadRequest) (*Reading, e
 			return nil, err
 		}
 		// A secret may be a number, whose label is no JSON: it is masked last.
-		value := content[place.Start:place.End]
-		if !p.masked(value, false).Changed() && p.masked(content, false).Hides(place.Start, place.End) {
+		// The content comes first: it teaches the names of the values that it has.
+		whole, value := p.masked(content, false), content[place.Start:place.End]
+		if !p.masked(value, false).Changed() && whole.Hides(place.Start, place.End) {
 			return nil, invalid("the value at %s is a piece of a secret", r.JSON)
 		}
 		v.Value = excerpt(p.text(value, false), r.From, length)

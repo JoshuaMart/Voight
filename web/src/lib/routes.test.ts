@@ -103,3 +103,18 @@ test('those set apart are asked for alone', () => {
 	expect(daemon.waiting[0].request).toMatchObject({ probed: true });
 	expect(daemon.waiting[0].request.not_tried).toBeUndefined();
 });
+
+test('an exchange of another project does not stay enlarged', async () => {
+	vi.stubGlobal('document', { hidden: false, addEventListener: () => {}, removeEventListener: () => {} });
+	history.follow(new AbortController().signal);
+	await vi.advanceTimersByTimeAsync(0);
+	daemon.changed('one');
+	history.selected = 'e1';
+	history.wide = true;
+	daemon.changed('one');
+	expect(history.wide).toBe(true);
+	daemon.changed('two');
+	expect(history.selected).toBe('');
+	expect(history.wide).toBe(false);
+	vi.unstubAllGlobals();
+});

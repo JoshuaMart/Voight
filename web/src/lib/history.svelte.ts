@@ -61,6 +61,8 @@ class History {
 	unwritten = $state<string[]>([]);
 	unfolded = $state<string[]>([]);
 	selected = $state('');
+	/** Its panel hides the list. */
+	wide = $state(false);
 	/** Counts the changes of the project, for what is shown beside the list. */
 	version = $state(0);
 
@@ -131,6 +133,7 @@ class History {
 		this.exchanges = [];
 		this.loaded = false;
 		this.selected = '';
+		this.wide = false;
 		this.hosts = this.agents = this.unfolded = [];
 		this.#before = undefined;
 	}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JoshuaMart/voight/engine"
@@ -435,10 +436,13 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 	pause := up.route.pause(x.asked)
 	data := head
 	var problem error
+	give := func() {}
 	if (len(body) > 0 || pause != nil) && sent.Framing != engine.FramingNone {
 		var held []byte
 		held, problem = c.hold(req, up)
-		defer c.proxy.held.give(cap(held))
+		size := cap(held)
+		give = sync.OnceFunc(func() { c.proxy.held.give(size) })
+		defer give()
 		data = append(slices.Clip(head), held...)
 	} else {
 		body = nil
@@ -513,6 +517,7 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 	up.record.Request(sent, data, original, notes)
 	done(up.record.Exchange(), "")
 	_, err := up.conn.Write(data)
+	give() // the rest may take hours
 	for err == nil && !whole {
 		var n int
 		var failure error

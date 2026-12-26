@@ -714,3 +714,70 @@ func TestStreamsWithOthers(t *testing.T) {
 	transport.CloseIdleConnections()
 	l.ended(1)
 }
+
+// The reason that a target gives when it ends a connection is in its record.
+func TestTargetSaysWhyItLeaves(t *testing.T) {
+	l := newLab(t)
+	l.serveStreams(0, func(s *engine.Session, st *engine.Stream, head engine.StreamHead) {
+		if head.Fields[3].Value == "/angry" {
+			s.Leave(0, 11, []byte("too many"))
+		} else {
+			s.Leave(st.ID(), 0, []byte("bye"))
+			st.WriteHead(fields(":status", "204"), true)
+		}
+		time.Sleep(20 * time.Millisecond)
+		s.Close()
+	})
+	for i, path := range []string{"/angry", "/last"} {
+		openStream(t, l.session(), true, asking("GET", path)).ReadHead()
+		c := l.ended(i + 1)
+		if said := strings.Contains(c.reason, "ENHANCE_YOUR_CALM") && strings.Contains(c.reason, "too many"); c.outcome != "closed" || said != (i == 0) || i == 1 && c.reason != "" {
+			t.Errorf("%s: got %q, %q", path, c.outcome, c.reason)
+		}
+	}
+}
+
+// There is no 101 in HTTP/2: the response comes after it.
+func TestStatus101OnAStream(t *testing.T) {
+	l := newLab(t)
+	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) {
+		st.WriteHead(fields(":status", "101"), false)
+		st.WriteHead(fields(":status", "200", "x", "final"), false)
+		st.Write([]byte("body"))
+		st.End(nil)
+	})
+	st := openStream(t, l.session(), true, asking("GET", "/"))
+	for _, want := range []string{"101", "200"} {
+		if head, err := st.ReadHead(); err != nil || head.Fields[0].Value != want {
+			t.Fatalf("got %v, %v, want %s", head.Fields, err, want)
+		}
+	}
+	if body, err := io.ReadAll(st); string(body) != "body" || err != nil {
+		t.Errorf("got %q, %v", body, err)
+	}
+}
+
+// What a rule held is free once it left, however long the answer lasts.
+func TestStreamGivesBackWhatItHeld(t *testing.T) {
+	l := newLab(t)
+	l.rules = compileRules(t, Rule{On: "request", Part: "body", Action: "replace", Find: "user", With: "admin"})
+	last := make(chan struct{})
+	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) {
+		body, _ := io.ReadAll(st)
+		st.WriteHead(fields(":status", "200", "content-type", "text/event-stream"), false)
+		st.Write(body[:5])
+		<-last
+		st.End(nil)
+	})
+	st := openStream(t, l.session(), false, asking("POST", "/events"))
+	st.Write(append([]byte("user"), make([]byte, 100_000)...))
+	st.End(nil)
+	st.ReadHead()
+	got := make([]byte, 5)
+	if _, err := io.ReadFull(st, got); string(got) != "admin" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	l.wait(func() bool { return l.proxy.held.left.Load() == maxHeld })
+	close(last)
+	io.ReadAll(st)
+}

@@ -83,6 +83,11 @@ func TestEditsOnTheHead(t *testing.T) {
 			t.Errorf("%s: %v\ngot  %q\nwant %q", test.edit, err, got, want)
 		}
 	}
+	// The last cookies of a header leave no separator after those that stay.
+	last := "GET / HTTP/1.1\r\nCookie: b=1; a=1; a=2\r\n\r\n"
+	if got, _, err := apply(t, last, `{"op":"remove","part":"cookie","name":"a","all":true}`); got != strings.Replace(last, "; a=1; a=2", "", 1) || err != nil {
+		t.Errorf("got %q, %v", got, err)
+	}
 	// A request with little.
 	for edit, want := range map[string]string{
 		`{"op":"add","part":"query","name":"a b","value":"1"}`: "GET /?a%20b=1 HTTP/1.1\r\n\r\n",
@@ -112,6 +117,9 @@ func TestEditsOnBodies(t *testing.T) {
 		{js, document, `{"op":"set","part":"json","name":"n[\"é/\"][1]","value":{"a": [1]}}`, "null", `{"a": [1]}`},
 		{js, document, `{"op":"set","part":"json","name":"last","value":"it's \u00e9"}`, `"x"`, `"it's \u00e9"`},
 		{js, document, `{"op":"set","part":"json","name":"last","value":"{","raw":true}`, `"x"`, `{`},
+		{js, document, `{"op":"set","part":"json","name":"last","base64":"/yJcCg=="}`, `"x"`, "\"\xff\\\"\\\\\\u000A\""},
+		{js, document, `{"op":"add","part":"json","name":"n.role","base64":"/w=="}`, `"":""`, "\"\":\"\",\"role\":\"\xff\""},
+		{js, document, `{"op":"set","part":"json","name":"last","base64":"/w==","raw":true}`, `"x"`, "\xff"},
 		{js, document, `{"op":"set","part":"json","name":"n[\"\"]","value":null}`, `"":""`, `"":null`},
 		{js, document, `{"op":"remove","part":"json","name":"a"}`, `"a" : 1e400, `, ""},
 		{js, document, `{"op":"remove","part":"json","name":"id","all":true}`, `, "id":9007199254740993,"id":2`, ""},

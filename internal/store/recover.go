@@ -185,7 +185,7 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 		if err := r.recoverBrowserStreams(tx, id, outcome); err != nil {
 			return err
 		}
-		return r.saveEnd(tx, id, nil, engine.Reading{}, outcome, reason, ended)
+		return r.saveEnd(tx, id, nil, engine.Reading{}, 0, outcome, reason, ended)
 	}
 	open, err := openExchanges(tx, id)
 	if err != nil {
@@ -227,6 +227,10 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 	}
 
 	reading := transcript.Read()
+	missing := int64(0) // from the end of what came: of a tunnel, or of the last response
+	if len(reading.Leftover) > 0 {
+		missing, cut.response = cut.response, 0
+	}
 	var exchanges []int64
 	lastRequest, lastResponse := -1, -1
 	for i, e := range reading.Exchanges {
@@ -280,7 +284,7 @@ func (r *Recording) recoverBrowser(tx *sql.Tx, id int64, outcome, reason string)
 			return err
 		}
 	}
-	return r.saveEnd(tx, id, exchanges, reading, outcome, reason, ended)
+	return r.saveEnd(tx, id, exchanges, reading, missing, outcome, reason, ended)
 }
 
 // An openExchange is an exchange of the browser without an end.

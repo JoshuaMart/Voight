@@ -278,6 +278,7 @@ func (s *Store) ExportBlank(ctx context.Context, path, work string, learn func(*
 var blanked = []struct{ table, key, column, cut string }{
 	{"blob", "id", "data", "size > length(data)"},
 	{"response", "id", "head", "NOT complete AND blob_id IS NULL"},
+	{"response", "id", "method", "0"},
 	{"exchange", "id", "method", "0"},
 	{"exchange", "id", "path", "0"},
 	{"exchange", "id", "type", "0"},

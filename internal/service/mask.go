@@ -118,7 +118,7 @@ func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
 	learn := func(all []store.Heads) {
 		for _, h := range all {
 			for _, head := range h.Heads {
-				s.head(head, h.Listing)
+				learnHead(s.index, head, h.Listing)
 			}
 			s.index.Content(h.Leftover)
 			if h.Open {
@@ -150,7 +150,7 @@ func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
 	}
 	s.sent, err = from.Sent(ctx, s.sent, func(data []byte, listing bool) {
 		if listing {
-			s.head(data, true)
+			learnHead(s.index, data, true)
 			return
 		}
 		requests, rest := engine.ParseRequests(data)
@@ -163,9 +163,9 @@ func (s *secrets) refresh(ctx context.Context, from *store.Store) error {
 }
 
 // head learns the secrets of a head, which a body may follow.
-func (s *secrets) head(data []byte, listing bool) {
+func learnHead(index *mask.Index, data []byte, listing bool) {
 	if !listing {
-		s.index.Head(headOf(data))
+		index.Head(headOf(data))
 		return
 	}
 	// A line break in a field makes other headers, once written in HTTP/1.1. So does a
@@ -175,7 +175,7 @@ func (s *secrets) head(data []byte, listing bool) {
 	for _, f := range slices.Concat(fields, trailers) {
 		lines = append(lines, f.Name+": "+f.Value+"\n"...)
 	}
-	s.index.Head(lines)
+	index.Head(lines)
 }
 
 // headOf cuts the body that follows a head. One without an end is all head.

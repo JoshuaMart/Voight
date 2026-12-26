@@ -157,6 +157,9 @@ func (c *client) relayStreams(to target, route *Route, conn *engine.Conn, opened
 	outcome, reason := string(engine.OutcomeClosed), broken
 	if ended != nil {
 		outcome, reason = endOf(ended)
+		if away := r.target.GoAway(); reason == "" && away != nil && away.Number() != codeNone {
+			reason = away.Error()
+		}
 	}
 	if cause := r.cancelled(); cause != nil {
 		outcome, reason = string(engine.OutcomeCancelled), cause.Error()
@@ -229,13 +232,6 @@ func (r *relayed) cancelled() error {
 
 // endOf names the way a connection to a target in HTTP/2 ended.
 func endOf(err error) (outcome, reason string) {
-	var away *engine.GoAway
-	if errors.As(err, &away) {
-		if away.Number() != codeNone {
-			reason = err.Error()
-		}
-		return string(engine.OutcomeClosed), reason
-	}
 	if outcome = outcomeOf(err); outcome == string(engine.OutcomeFailed) {
 		reason = why(err)
 	}
@@ -293,11 +289,13 @@ func (x *stream) serve() {
 	first, body := x.route.Rules().matching(onRequest, x.asked, &req.Message, 0)
 	pause := x.route.pause(x.asked)
 	var problem error
+	give := func() {}
 	if (len(body) > 0 || pause != nil) && !m.end {
 		place()
 		var held int
 		held, problem = x.hold(&m, x.near, body, onRequest, "")
-		defer x.proxy.held.give(held)
+		give = sync.OnceFunc(func() { x.proxy.held.give(held) })
+		defer give()
 		if x.near.Err() != nil {
 			return
 		}
@@ -343,6 +341,8 @@ func (x *stream) serve() {
 	go func() {
 		defer close(uploaded)
 		x.request(&m)
+		m = message{} // the answer may last for hours
+		give()
 	}()
 	answered := x.answer()
 	if answered {

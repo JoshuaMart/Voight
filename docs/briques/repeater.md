@@ -21,7 +21,7 @@ Dans les deux cas, ce qui n'est pas modifié reste identique à l'original : ord
 
 - « Structured » : une valeur part comme tu l'écris. Seul ce qui la couperait est encodé, comme une espace ou `&` dans un paramètre, et les caractères non ASCII. Si elle contient un nom comme `{{bob.cookie}}`, elle est encodée en entier.
 - « Raw » : une longueur fausse est signalée, avec un bouton pour la corriger. Entrée écrit CRLF, et Maj+Entrée un LF seul, affiché `␊`.
-- Le compte se choisit à côté de l'envoi : celui d'origine, une [identité](identites.md), anonyme, ou tous côte à côte. Une requête modifiée en « Raw » n'a pas ce choix : écris-y `{{bob.cookie}}`.
+- Le compte se choisit à côté de l'envoi : celui d'origine, une [identité](identites.md), anonyme, ou tous côte à côte : neuf au plus avec anonyme, et la page nomme ceux qui restent. Une requête modifiée en « Raw » n'a pas ce choix : écris-y `{{bob.cookie}}`.
 
 ## Conversions
 

@@ -159,7 +159,8 @@ type Response struct {
 }
 
 // Interim reports whether the response only announces another one. A 101 does
-// not: it is the last response of its connection in this protocol.
+// not: it is the last response of its connection in this protocol. HTTP/2 has no 101,
+// and a response comes after one that is sent all the same.
 func (r *Response) Interim() bool {
-	return r.Status >= 100 && r.Status <= 199 && r.Status != 101
+	return r.Status >= 100 && r.Status <= 199 && (r.Status != 101 || r.Framing == FramingStream)
 }

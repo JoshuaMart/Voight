@@ -112,13 +112,13 @@ Without tests, comments, blank lines and copied components. A Git hook updates t
 | [Sitemap](docs/briques/sitemap.md) | 2,109 |
 | [Callbacks](docs/briques/oob.md) | 1,994 |
 | [Agent interface](docs/briques/interface-agent.md) | 1,283 |
-| [Identities and masking](docs/briques/identites.md) | 3,234 |
-| [Live proxy](docs/briques/proxy.md) | 4,235 |
-| [Repeater](docs/briques/repeater.md) | 3,993 |
-| [History](docs/briques/historique.md) | 5,626 |
-| [Web interface](docs/briques/ui.md) | 4,598 |
+| [Identities and masking](docs/briques/identites.md) | 3,235 |
+| [Live proxy](docs/briques/proxy.md) | 4,246 |
+| [Repeater](docs/briques/repeater.md) | 3,998 |
+| [History](docs/briques/historique.md) | 5,633 |
+| [Web interface](docs/briques/ui.md) | 4,620 |
 | Shared: daemon, API, command line | 3,145 |
-| Total | 35,168 |
+| Total | 35,214 |
 <!-- loc:end -->
 
 ## License

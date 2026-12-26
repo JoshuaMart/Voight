@@ -295,7 +295,7 @@ func (r *Recording) recoverStreams(tx *sql.Tx, id int64) (last int64, err error)
 		}
 		exchanges = append(exchanges, exchange)
 	}
-	return last, r.saveEnd(tx, id, exchanges, reading, OutcomeInterrupted, "", last)
+	return last, r.saveEnd(tx, id, exchanges, reading, 0, OutcomeInterrupted, "", last)
 }
 
 // recoverBrowserStreams completes the exchanges in progress on a connection of the

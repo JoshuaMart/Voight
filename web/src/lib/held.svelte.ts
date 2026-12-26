@@ -2,6 +2,7 @@
 // is open: the daemon lets everything go when the page leaves.
 
 import { call, CallError, stream } from './api.js';
+import { history } from './history.svelte.js';
 import { Tab } from './repeater.svelte.js';
 import type { HeldRequest, HoldEvent, HoldRequest, Left } from './types.js';
 
@@ -20,6 +21,8 @@ export interface Gone extends Left {
 	request?: HeldRequest;
 	/** What was written for it and came too late. */
 	unsent?: Tab;
+	/** Its identifiers are of this one. */
+	project: string;
 }
 
 const stored = 'voight-held';
@@ -30,12 +33,13 @@ class Held {
 	waiting = $state.raw<Waiting[]>([]);
 	/** The one shown. The others wait as well. */
 	current = $state('');
-	last = $state.raw<Gone>();
+	#gone = $state.raw<Gone>();
 	error = $state('');
 	sending = $state(false);
 
 	#over: AbortController | undefined;
 
+	last = $derived(this.#gone?.project === history.project ? this.#gone : undefined);
 	shown = $derived(this.waiting.find((w) => w.request.id === this.current) ?? this.waiting[0]);
 	/** The first one to leave by itself. */
 	first = $derived(this.waiting.reduce<Waiting | undefined>((a, b) => (a && a.until <= b.until ? a : b), undefined));
@@ -68,10 +72,11 @@ class Held {
 		const over = (this.#over = new AbortController());
 		this.on = true;
 		this.error = '';
+		const project = history.project; // a hold ends with it
 		const asked = Object.fromEntries(Object.entries(this.when).filter(([, value]) => value));
 		let why = 'Nothing is held any more: Voight stopped, or the project changed.';
 		try {
-			await stream<HoldEvent>('hold', asked, (event) => this.#take(event), over.signal);
+			await stream<HoldEvent>('hold', asked, (event) => this.#take(event, project), over.signal);
 		} catch (e) {
 			if (e instanceof CallError) why = e.message;
 		}
@@ -92,7 +97,7 @@ class Held {
 		for (const w of this.waiting) call('release', { id: w.request.id }).catch(() => {}); // it left by itself meanwhile
 	}
 
-	#take({ held, left }: HoldEvent) {
+	#take({ held, left }: HoldEvent, project: string) {
 		if (held) {
 			const tab = new Tab();
 			tab.raw = held.request;
@@ -105,8 +110,15 @@ class Held {
 		if (left) {
 			const gone = this.waiting.find((w) => w.request.id === left.id);
 			this.waiting = this.waiting.filter((w) => w !== gone);
-			this.last = { ...left, request: gone?.request, unsent: (left.expired || left.not_sent) && gone?.tab.dirty ? gone.tab : undefined };
+			this.#gone = { ...left, project, request: gone?.request, unsent: (left.expired || left.not_sent) && gone?.tab.dirty ? gone.tab : undefined };
 		}
+	}
+
+	/** Gives what came too late for the last one, once. */
+	takeUnsent() {
+		const unsent = this.last?.unsent;
+		if (unsent) this.#gone = { ...this.last!, unsent: undefined };
+		return unsent;
 	}
 
 	/** Lets the request shown go, with its changes or as it was. */

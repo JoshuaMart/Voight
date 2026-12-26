@@ -28,9 +28,7 @@
 	const seconds = $derived(held.when.seconds ?? 60);
 
 	function keep() {
-		const { unsent, exchange } = held.last!;
-		repeater.take(unsent!, exchange);
-		held.last = { ...held.last!, unsent: undefined };
+		repeater.take(held.takeUnsent()!, held.last!.exchange);
 		goto('/repeater');
 	}
 

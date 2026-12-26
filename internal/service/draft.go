@@ -97,13 +97,17 @@ func (s *Service) Draft(ctx context.Context, actor string, r DraftRequest) (answ
 	return v.draft(request, p), nil
 }
 
+func wholeRequest(request []byte, listing bool) *message {
+	m := newRequest(parseRequest(request, listing), &store.Request{Bytes: request, Size: int64(len(request)), Complete: true, Listing: listing})
+	m.record = request // whatever the parser thinks of its end
+	return m
+}
+
 // draft describes a request. Its fields are read in what the caller may see: a secret
 // cut in several of them would not be found in each.
 func (v *reader) draft(request []byte, p *prepared) *Draft {
 	listing := p.protocol == engine.ProtocolHTTP2
-	m := newRequest(parseRequest(request, listing), &store.Request{Bytes: request, Size: int64(len(request)), Complete: true, Listing: listing})
-	m.record = request // whatever the parser thinks of its end
-	shown, note := v.raw(m)
+	shown, note := v.raw(wholeRequest(request, listing))
 	parsed := parseRequest(shown, listing)
 	d := &Draft{Request: NewBytes(shown), Protocol: p.protocol, Method: parsed.Method.String(), Path: parsed.Target.String(), Lost: p.lost, Note: note}
 	for _, f := range edit.Fields(shown, listing) {

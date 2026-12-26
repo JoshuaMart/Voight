@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/JoshuaMart/voight/internal/store"
 )
 
 // packed repeats a line, so that the packed bytes do not have it as it is.
@@ -235,5 +237,65 @@ func TestSecretAtACut(t *testing.T) {
 	c, err := s.Compare(t.Context(), agent, CompareRequest{ID: "e1", With: "e2"})
 	if err != nil || strings.Contains(differences(c.Body), "0123") {
 		t.Errorf("got %+v, %v", c, err)
+	}
+}
+
+// A secret does not leave for another host because its bytes are compressed, or cut
+// between two chunks: that host reads it all the same.
+func TestHiddenSecretStaysOnItsHost(t *testing.T) {
+	const session = "Zk3v9QpL7xW2mT8r-and-the-rest"
+	s, l := newTest(t), newLab(t, response("", "ok"))
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: session="+session+"\r\n\r\n"))
+	packed := packed(t, session+"\n")
+	mustSend(t, s, rawRequest(l.Target, fmt.Sprintf("POST / HTTP/1.1\r\nHost: a\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(packed), packed)))
+	mustSend(t, s, rawRequest(l.Target, fmt.Sprintf("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n%s\r\n%x\r\n%s\r\n0\r\n\r\n", session[:8], len(session)-8, session[8:])))
+	mustSend(t, s, rawRequest(l.Target, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nnone"))
+	other := Target{Scheme: "http", Host: "localhost", Port: l.Port}
+	for _, id := range []string{"e2", "e3"} {
+		before := l.connections.Load()
+		_, err := s.Replay(t.Context(), agent, ReplayRequest{ID: id, Target: &other})
+		if err == nil || !strings.Contains(err.Error(), "has secrets of 127.0.0.1") || l.connections.Load() != before {
+			t.Errorf("%s: got %v", id, err)
+		}
+	}
+	for id, actor := range map[string]string{"e2": Owner, "e4": agent} {
+		if _, err := s.Replay(t.Context(), actor, ReplayRequest{ID: id, Target: &other}); err != nil {
+			t.Errorf("%s by %s: got %v", id, actor, err)
+		}
+	}
+}
+
+// An answer that comes while the file is written may bring a new session.
+func TestExportHARLearnsMeanwhile(t *testing.T) {
+	const session = "Zk3v9QpL7xW2mT8r"
+	s := newTest(t)
+	ctx, v, release, err := s.useFor(t.Context(), agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	l := newLab(t, response("Set-Cookie: session="+session+"; Path=/\r\n", "you are "+session))
+	mustSend(t, s, rawRequest(l.Target, "POST /login HTTP/1.1\r\nHost: a\r\nX-Key: 1\r\nCookie: before="+session+"-old\r\n\r\n"))
+	found, err := v.store.Search(ctx, store.Filter{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file strings.Builder
+	if err := v.writeHAR(ctx, &file, found, &HARExport{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := file.String(); strings.Contains(got, session) || !strings.Contains(got, "[secret:cookie.session]") {
+		t.Errorf("got %s", got)
+	}
+}
+
+// A session sent in the place of the method is in two columns.
+func TestCopyBlanksTheMethod(t *testing.T) {
+	const session = "0123456789abcdef"
+	s, l := newTest(t), newLab(t, response("", "ok"))
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: session="+session+"\r\n\r\n"))
+	mustSend(t, s, rawRequest(l.Target, session+" / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	if strings.Contains(exported(t, s, agent), session) {
+		t.Error("the copy of an agent has the session")
 	}
 }

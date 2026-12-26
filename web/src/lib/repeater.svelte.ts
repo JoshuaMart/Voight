@@ -10,6 +10,9 @@ import type { Applied, Bytes, Draft, Edit, Exchange, Loss, Reading, Replay } fro
 /** The one of [Tab.as] that sends as each account, side by side. */
 export const everyone = '*';
 
+/** How many go with anonymous, as "maxAccounts" in internal/service/replay.go. */
+const most = 9;
+
 export interface Account {
 	name: string;
 	id?: string;
@@ -79,6 +82,15 @@ export class Tab {
 		return call<Draft>('draft', { id: this.from, protocol, edits: [...all, ...edits], target });
 	}
 
+	/** Asks again when bytes were typed meanwhile: the answer is about those before. */
+	async #latest(next: Partial<Before> = {}, edits: Edit[] = []): Promise<Draft> {
+		for (;;) {
+			const { raw } = this;
+			const draft = await this.#ask(next, edits);
+			if (raw === this.raw) return draft;
+		}
+	}
+
 	#keep() {
 		this.past = [...this.past.slice(-99), { edits: this.edits, raw: this.raw, protocol: this.protocol }];
 		this.dirty = true;
@@ -126,7 +138,7 @@ export class Tab {
 		return this.#queue(async () => {
 			const edits = make();
 			if (edits.length === 0) return;
-			const draft = await this.#ask({}, edits);
+			const draft = await this.#latest({}, edits);
 			this.#keep();
 			if (this.raw) this.raw = draft.request;
 			else this.edits = [...this.edits, ...edits];
@@ -163,7 +175,7 @@ export class Tab {
 	setProtocol(protocol: string) {
 		if (protocol === this.protocol) return;
 		return this.#queue(async () => {
-			const draft = await this.#ask({ protocol });
+			const draft = await this.#latest({ protocol });
 			this.#keep();
 			if (this.raw) this.raw = draft.request;
 			this.protocol = protocol;
@@ -200,11 +212,14 @@ export class Tab {
 	async send() {
 		if (this.sending) return;
 		const over = (this.sending = new AbortController());
+		let unsent = false;
 		try {
 			if (!(await this.ready()) || (this.error && !this.draft)) return;
 			this.error = '';
+			const left = this.as === everyone && !this.raw ? this.identities.slice(most) : [];
+			unsent = this.dirty;
+			this.dirty = false; // what changes from now on is for the next send
 			const answer = await this.#leave(over.signal);
-			this.dirty = false;
 			const all = answer.accounts ?? [{ name: '', replay: answer }];
 			const ids: string[] = [];
 			for (const { replay, error } of all) {
@@ -223,8 +238,10 @@ export class Tab {
 				marks: replay?.comparison?.body?.flatMap((d) => (d.after ? [d.after] : [])),
 				error: error?.message
 			}));
+			if (left.length > 0) this.error = `Not sent as ${left.join(', ')}: ${most + 1} accounts at most go together. Choose one to send as it.`;
 			this.#sent(ids);
 		} catch (e) {
+			this.dirty ||= unsent;
 			const recorded = e instanceof CallError ? e.exchanges : [];
 			// An exchange that did not leave says why itself.
 			this.error = over.signal.aborted ? 'Cancelled. What had left is in the history.' : recorded.length > 0 ? '' : message(e);
@@ -247,7 +264,7 @@ export class Tab {
 		const { raw, protocol, target } = this;
 		if (raw && !this.from) return call<Replay>('send', { raw, protocol, target }, signal);
 		if (raw) return call<Replay>('replay', { id: this.from, raw, protocol, target }, signal);
-		const as = this.as === everyone ? [...this.identities.slice(0, 9), 'anonymous'] : this.as ? [this.as] : [];
+		const as = this.as === everyone ? [...this.identities.slice(0, most), 'anonymous'] : this.as ? [this.as] : [];
 		return call<Replay>('replay', { id: this.from, edits: this.edits, protocol, target, as }, signal);
 	}
 }

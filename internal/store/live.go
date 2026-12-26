@@ -620,6 +620,14 @@ func (l *Live) Close(outcome, reason string) {
 	}
 	waiting := slices.Clone(l.waiting)
 	leftover, sum, last := c.in.size()-int64(head), c.in.sum(), l.last
+	if finish == nil && tunnel == nil && leftover > 0 && slices.ContainsFunc(waiting, func(w *liveExchange) bool { return w.conn == c }) {
+		// A head without its end was never reported as a response. The transcript finds
+		// it, as it does for a sequence.
+		o := l.opened
+		r := &Recording{store: l.store, clock: l.clock, plan: Plan{Actor: o.Actor, Scheme: o.Scheme, Host: o.Host, Port: o.Port}}
+		l.add(c, 0, func(tx *sql.Tx) error { return r.recoverBrowser(tx, c.id, outcome, reason) })
+		return
+	}
 	l.add(c, 0, func(tx *sql.Tx) error {
 		if finish != nil {
 			if err := finish(tx); err != nil {

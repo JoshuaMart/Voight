@@ -462,3 +462,55 @@ func TestLiveUnsent(t *testing.T) {
 		t.Errorf("got %+v", e)
 	}
 }
+
+// A target that closes in the middle of a head answered the request that waits, as it
+// does in a sequence.
+func TestLiveCutHead(t *testing.T) {
+	const cut = "HTTP/1.1 500 Oops\r\nX-Error: SQLSTATE near"
+	s := openTest(t)
+	first, second := s.Live(opened), s.Live(opened)
+	asks(first, page, 100)
+	first.Receiving([]byte(cut), false)
+	first.Close(string(engine.OutcomeClosed), "")
+	asks(second, page, 100)
+	answers(second, html, "GET", 100, true)
+	asks(second, post, 100)
+	second.Receiving([]byte(cut), false)
+	second.Close(string(engine.OutcomeClosed), "")
+	written(t, s)
+	got := history(t, s)
+	for _, want := range []string{"e1 GET / 500", "e2 GET / 200", "e3 POST /form 500"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is not in\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "leftover") || strings.Contains(got, "e4") || strings.Count(got, `received "HTTP/1.1 500 Oops`) != 2 {
+		t.Errorf("got\n%s", got)
+	}
+	if n := count(t, s, "SELECT count(*) FROM journal") + count(t, s, "SELECT count(*) FROM connection WHERE ended_at IS NULL"); n != 0 {
+		t.Errorf("%d rows are left", n)
+	}
+}
+
+// After a crash, what a tunnel brought is not the body of the response that opened it,
+// and the bytes that were not kept are said.
+func TestLargeTunnelSurvives(t *testing.T) {
+	s := openTest(t)
+	l := s.Live(opened)
+	asks(l, page, 100)
+	answers(l, "HTTP/1.1 101 Switching\r\nUpgrade: other\r\n\r\n", "GET", 100, true)
+	piece := bytes.Repeat([]byte("x"), 1<<20)
+	for range 20 {
+		l.Receiving(piece, false)
+	}
+	s.Close()
+	s = reopen(t, s.Path())
+	e := must[Exchange](t)(s.Exchange(t.Context(), 1))
+	if e.Status != 101 || e.ResponseSize != 0 {
+		t.Errorf("got %d, %d bytes", e.Status, e.ResponseSize)
+	}
+	left := must[*Leftover](t)(s.Leftover(t.Context(), 1))
+	if left == nil || left.Size <= int64(len(left.Bytes)) || len(left.Bytes) != MaxBody {
+		t.Errorf("got %+v", left)
+	}
+}

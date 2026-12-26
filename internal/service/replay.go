@@ -258,8 +258,9 @@ func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchan
 		return nil, err
 	}
 	if v.secrets != nil && scope.Host(target.Host) != base.Host {
-		// An agent cannot read a secret, and must not send it elsewhere either.
-		if hidden := v.masked(request, false); hidden.Changed() {
+		// An agent cannot read a secret, and must not send it elsewhere either. The other
+		// host would undo the chunks and the compression.
+		if _, note := v.raw(wholeRequest(request, p.protocol == engine.ProtocolHTTP2)); note != "" {
 			return nil, invalid("not sent: the request has secrets of %s, which do not go to %s: remove them from it, such as the cookies and Authorization", base.Host, target.Host)
 		}
 	}

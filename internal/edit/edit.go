@@ -555,13 +555,13 @@ func (d *draft) cookie(r *request, e Edit) error {
 		return nil
 	}
 	type cookie struct {
-		header     int
-		span            // from the start of its name to its end, in the header value
-		value      span // what follows the =
-		assigned   bool // it has an =
-		first, end bool // of its header
-		before     int  // where the one before ends
-		after      int  // where the next one starts
+		header   int
+		span          // from the start of its name to its end, in the header value
+		value    span // what follows the =
+		assigned bool // it has an =
+		first    bool // of its header
+		before   int  // where the one before ends
+		after    int  // where the next one starts
 	}
 	var found []cookie
 	var names []string
@@ -572,7 +572,7 @@ func (d *draft) cookie(r *request, e Edit) error {
 			if at := bytes.IndexByte(text[start:], ';'); at >= 0 {
 				end = start + at
 			}
-			c := cookie{header: i, first: start == 0, end: end == len(text), before: start - 1, after: end + 1}
+			c := cookie{header: i, first: start == 0, before: start - 1, after: end + 1}
 			for c.after < len(text) && text[c.after] == ' ' {
 				c.after++
 			}
@@ -612,7 +612,7 @@ func (d *draft) cookie(r *request, e Edit) error {
 				text = slices.Replace(text, c.value.start, c.value.end, value...)
 			case e.Op == opSet:
 				text = slices.Insert(text, c.span.end, append([]byte("="), value...)...)
-			case !c.end: // with the semicolon that follows
+			case bytes.IndexByte(text[c.start:], ';') >= 0: // with the semicolon that follows
 				text = slices.Delete(text, c.start, min(c.after, len(text)))
 			case !c.first:
 				text = slices.Delete(text, c.before, len(text))
@@ -724,10 +724,12 @@ func (e *Edit) json(content []byte) ([]byte, error) {
 	var value []byte
 	switch {
 	case e.Op == opRemove:
-	case e.Raw || e.Base64 != nil:
+	case e.Raw:
 		if value, err = e.Text(); err != nil {
 			return nil, err
 		}
+	case e.Base64 != nil:
+		value = append(append([]byte{'"'}, escapeJSON(e.Base64)...), '"')
 	default:
 		value = remark(bytes.TrimSpace(e.Value), e.Mark, "j", false)
 	}
