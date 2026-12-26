@@ -388,7 +388,7 @@ func TestChrome(t *testing.T) {
 	}
 	for name, how := range map[string]struct{ secure, http2 bool }{"http": {}, "https": {secure: true}, "https with HTTP/2": {secure: true, http2: true}} {
 		t.Run(name, func(t *testing.T) {
-			plain := newSite(t, how.secure, false)
+			plain := newSite(t, how.secure, how.http2)
 			direct, saved := visitWithChrome(t, chrome, plain, "--ignore-certificate-errors-spki-list="+plain.key)
 
 			through := newSite(t, how.secure, how.http2)
@@ -438,11 +438,6 @@ func TestChrome(t *testing.T) {
 					a[i] = strings.Replace(a[i], "  Connection: keep-alive\n", "", 1)
 				}
 			}
-			if how.http2 {
-				// What is out of the scope goes on in HTTP/2, with its own headers.
-				outside := func(r string) bool { return strings.Contains(r, " localhost ") }
-				a, b = slices.DeleteFunc(a, outside), slices.DeleteFunc(b, outside)
-			}
 			for i := range max(len(a), len(b)) {
 				if i >= len(a) || i >= len(b) || a[i] != strings.ReplaceAll(b[i], port(through), port(plain)) {
 					t.Errorf("the server saw %d requests, %d without the proxy; the first that differs: got\n%s\nwant\n%s", len(b), len(a), slices.Concat(b, make([]string, i+1))[i], slices.Concat(a, make([]string, i+1))[i])
@@ -466,6 +461,19 @@ func TestChrome(t *testing.T) {
 					recorded++
 				}
 			}
+			inHTTP2 := 0
+			for _, e := range result.Exchanges {
+				if e.Protocol == "h2" {
+					inHTTP2++
+				} else if how.http2 && e.Path != "/socket" && e.Path != "/status/403" {
+					t.Errorf("not in HTTP/2: %+v", e)
+				}
+			}
+			// Chrome opens a connection in HTTP/1.1 for a WebSocket: one is refused with a
+			// 403.
+			if how.http2 != (inHTTP2 > 0) {
+				t.Errorf("%d of %d exchanges are in HTTP/2", inHTTP2, len(result.Exchanges))
+			}
 			if recorded != inScope {
 				t.Errorf("%d exchanges are recorded, the server saw %d", recorded, inScope)
 			}
@@ -483,7 +491,7 @@ func TestChrome(t *testing.T) {
 			if len(state.Ignored) == 0 || state.Ignored[0].Host != "localhost" && len(backend.other) == 0 {
 				t.Errorf("got %+v", state.Ignored)
 			}
-			t.Logf("%d steps, %d requests, %d recorded; other hosts asked by Chrome and refused: %d", len(direct), len(b), recorded, len(backend.other))
+			t.Logf("%d steps, %d requests, %d recorded, %d in HTTP/2; other hosts asked by Chrome and refused: %d", len(direct), len(b), recorded, inHTTP2, len(backend.other))
 			for _, problem := range state.Problems {
 				t.Logf("problem: %+v", problem)
 			}

@@ -131,9 +131,13 @@ func newBlockReader() *blockReader {
 		}
 		r.fields = append(r.fields, Field{f.Name, f.Value})
 	})
-	r.decoder.SetMaxStringLength(MaxHead)
+	r.decoder.SetMaxStringLength(maxString)
 	return r
 }
+
+// maxString is the largest name or value. A longer one ends the connection: the
+// decoder cannot go past it, and nothing after it could be read.
+const maxString = 4 * MaxHead
 
 // tableSize is that of the dynamic table until a peer says otherwise.
 const tableSize = 4096

@@ -207,6 +207,7 @@ type record struct {
 	received []byte
 	outcome  string
 	reason   string
+	streams  []*recordedStream
 }
 
 func (r *record) add(format string, args ...any) { r.log = append(r.log, fmt.Sprintf(format, args...)) }
@@ -491,7 +492,7 @@ func TestRefusals(t *testing.T) {
 func TestSecured(t *testing.T) {
 	l := newLab(t)
 	var hello atomic.Pointer[tls.ClientHelloInfo]
-	config := &tls.Config{NextProtos: []string{"h2", "http/1.1"}, GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) { hello.Store(h); return nil, nil }}
+	config := &tls.Config{NextProtos: []string{"http/1.1"}, GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) { hello.Store(h); return nil, nil }}
 	l.secure("a.test:443", config, echo)
 	b := l.secured("a.test:443", "www.a.test", "h2", "http/1.1")
 	const request = "GeT /%zz?\xff HTTP/1.1\r\nx-B : 1\r\nX-a:2\r\n\r\n"
@@ -500,7 +501,7 @@ func TestSecured(t *testing.T) {
 	if state := b.Conn.(*tls.Conn).ConnectionState(); state.NegotiatedProtocol != "http/1.1" {
 		t.Errorf("got %q", state.NegotiatedProtocol)
 	}
-	if h := hello.Load(); h.ServerName != "www.a.test" || strings.Join(h.SupportedProtos, ",") != "http/1.1" {
+	if h := hello.Load(); h.ServerName != "www.a.test" || strings.Join(h.SupportedProtos, ",") != "h2,http/1.1" {
 		t.Errorf("the target saw %q, %q", h.ServerName, h.SupportedProtos)
 	}
 	b.Close()
@@ -620,14 +621,14 @@ func TestUnreadable(t *testing.T) {
 		b.say(first)
 		b.expect(first)
 	}
-	l.secure("h2.test:443", &tls.Config{NextProtos: []string{"h2"}}, func(conn net.Conn) { relayed(conn) })
-	conn := tls.Client(l.tunnel("h2.test:443").raw, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}})
+	l.secure("other.test:443", &tls.Config{NextProtos: []string{"other"}}, func(conn net.Conn) { relayed(conn) })
+	conn := tls.Client(l.tunnel("other.test:443").raw, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"other"}})
 	io.WriteString(conn, "PRI")
-	if err := conn.Handshake(); err != nil || conn.ConnectionState().NegotiatedProtocol != "h2" {
+	if err := conn.Handshake(); err != nil || conn.ConnectionState().NegotiatedProtocol != "other" {
 		t.Errorf("got %v", err)
 	}
 	got := l.reported()
-	if strings.Count(got, "unreadable") != 5 || !strings.Contains(got, "ssh.test the server speaks first") || !strings.Contains(got, "h2.test it only speaks h2") {
+	if strings.Count(got, "unreadable") != 5 || !strings.Contains(got, "ssh.test the server speaks first") || !strings.Contains(got, "other.test it only speaks other") {
 		t.Errorf("got %q", got)
 	}
 }
@@ -1095,6 +1096,11 @@ func TestNothingLeaks(t *testing.T) {
 	l := newLab(t)
 	l.target("a.test:80", echo)
 	l.secure("a.test:443", nil, echo)
+	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) {
+		st.WriteHead(fields(":status", "200"), false)
+		io.Copy(st, st)
+		st.End(nil)
+	})
 	l.target("ws.test:80", upgrade(acceptWebSocket, func(conn net.Conn, r *bufio.Reader) { r.ReadByte() }))
 	before := runtime.NumGoroutine()
 	var wg sync.WaitGroup
@@ -1104,7 +1110,7 @@ func TestNothingLeaks(t *testing.T) {
 				var b *browser
 				ask := "GET / HTTP/1.1\r\n\r\n"
 				say := ask
-				switch (i + j) % 3 {
+				switch (i + j) % 4 {
 				case 0:
 					b = l.browser()
 					say = "GET http://a.test/ HTTP/1.1\r\n\r\n"
@@ -1116,6 +1122,25 @@ func TestNothingLeaks(t *testing.T) {
 					b.expect(acceptWebSocket)
 					b.say(string(frame(0x81, true, "a")))
 					b.Close()
+					continue
+				case 3:
+					b = l.secured("target.test:443", "target.test", "h2")
+					s := engine.NewSession(b.Conn, engine.SessionOptions{Client: true})
+					for k := range 10 {
+						st, err := s.Open(nil, asking("POST", "/"), false)
+						if err != nil {
+							t.Error(err)
+							break
+						}
+						st.Write([]byte("hello"))
+						if k < 7 { // the others are still open at the end
+							st.End(nil)
+							if got := answerOf(st); got != "HTTP/2\n:status: 200\n\nhello" {
+								t.Errorf("got %s", got)
+							}
+						}
+					}
+					s.Close()
 					continue
 				}
 				for range 10 {

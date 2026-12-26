@@ -319,3 +319,67 @@ func TestSessionWithClient(t *testing.T) {
 	}
 	clients.Wait()
 }
+
+// A connection that closes in the middle of an answer is not the end of the answer.
+func TestSessionCutInABody(t *testing.T) {
+	client, server := pair(t, engine.SessionOptions{})
+	st, err := client.Open(nil, []engine.Field{{Name: ":method", Value: "GET"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	far, err := server.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	far.WriteHead([]engine.Field{{Name: ":status", Value: "200"}}, false)
+	far.Write([]byte("half"))
+	if _, err := st.ReadHead(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(st, make([]byte, 4)); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	if n, err := st.Read(make([]byte, 10)); n > 0 || err == nil || err == io.EOF {
+		t.Errorf("got %d, %v", n, err)
+	}
+	<-st.Cut()
+	if st.Err() == nil {
+		t.Error("nothing says why")
+	}
+}
+
+// A number can be taken before the request is known to leave.
+func TestSessionReserve(t *testing.T) {
+	client, server := pair(t, engine.SessionOptions{MaxStreams: 2})
+	one, err := client.Reserve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := client.Reserve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	close(done)
+	if _, err := client.Reserve(done); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a third one: got %v", err)
+	}
+	one.Reset(8) // the peer knows nothing of it
+	if err := two.Start([]engine.Field{{Name: ":method", Value: "GET"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	far, err := server.Accept()
+	if err != nil || far.ID() != 3 {
+		t.Fatalf("got %v, %v", far, err)
+	}
+	server.Leave(3, 0, nil)
+	away, err := client.NextGoAway(nil)
+	if err != nil || away.Last != 3 || away.Number() != 0 {
+		t.Errorf("got %+v, %v", away, err)
+	}
+	server.Close()
+	if _, err := client.NextGoAway(away); err == nil {
+		t.Error("another one came")
+	}
+}

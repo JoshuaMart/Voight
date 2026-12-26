@@ -26,8 +26,8 @@ Au premier lancement, Voight crée une autorité de certification, à faire acce
 | Protocole | Prise en charge |
 | --- | --- |
 | HTTP/1.1, HTTPS | Oui |
-| HTTP/2 | À l'étape 5. D'ici là, le navigateur passe en HTTP/1.1 |
-| WebSocket | Oui, message par message |
+| HTTP/2 | Oui, gRPC compris. Le navigateur parle la version que la cible a choisie |
+| WebSocket | Oui, message par message, toujours en HTTP/1.1 |
 | Flux continus (SSE) | Oui, transmis au fil de l'eau |
 | HTTP/3 | Non. Le navigateur revient seul à HTTP/2 |
 

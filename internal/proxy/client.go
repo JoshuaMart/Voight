@@ -275,7 +275,7 @@ func (c *client) connect(req *engine.Request) {
 		backend.Report(ReportUnreadable, host, why)
 		relay(browser, far)
 	}
-	if server {
+	if server && !(startsWithSettings(far.first) && startsHTTP2(browser)) {
 		unread("the server speaks first: this is not HTTP")
 		return
 	}
@@ -286,7 +286,7 @@ func (c *client) connect(req *engine.Request) {
 			unread("neither TLS nor HTTP")
 			return
 		}
-		if n := len(hello.SupportedProtos); n > 0 && !slices.Contains(hello.SupportedProtos, "http/1.1") {
+		if len(hello.SupportedProtos) > 0 && len(spoken(hello.SupportedProtos)) == 0 {
 			unread("it only speaks " + strings.Join(hello.SupportedProtos, ", "))
 			return
 		}
@@ -306,9 +306,7 @@ func (c *client) connect(req *engine.Request) {
 		}
 		opened.Offered = hello.SupportedProtos
 		destination.TLS = engine.TLSConfig(hello.ServerName)
-		if len(hello.SupportedProtos) == 0 {
-			destination.TLS.NextProtos = nil
-		}
+		destination.TLS.NextProtos = spoken(hello.SupportedProtos)
 	}
 	securing, stop := context.WithTimeout(route.Context, openTimeout)
 	defer stop()
@@ -320,9 +318,14 @@ func (c *client) connect(req *engine.Request) {
 	opened.Info = conn.Info()
 	opened.Info.DialStart, opened.Info.Connected = start, connected
 	c.wire, c.conn, c.tunneled = browser, browser, true
+	version := ""
+	if hello == nil && startsHTTP2(browser) {
+		version = engine.ProtocolHTTP2
+	}
 	if hello != nil {
+		version = opened.Info.TLS.NegotiatedProtocol
 		check := c.proxy.verifier.start(opened.Info.TLS, name)
-		secured := tls.Server(browser, c.serverConfig(name, hello))
+		secured := tls.Server(browser, c.serverConfig(name, version))
 		if err := secured.HandshakeContext(securing); err != nil {
 			conn.Close()
 			if context.Cause(route.Context) == nil {
@@ -333,11 +336,25 @@ func (c *client) connect(req *engine.Request) {
 		state := secured.ConnectionState()
 		opened.Client, opened.Certificate = &state, check.wait()
 		c.conn = secured
+		if version == "" { // some clients then speak HTTP/2 without asking
+			after := &peeked{Conn: secured}
+			secured.SetReadDeadline(time.Now().Add(prefaceTimeout))
+			if startsHTTP2(after) {
+				version = engine.ProtocolHTTP2
+			}
+			secured.SetReadDeadline(time.Time{})
+			c.conn = after
+		}
+	}
+	released = true
+	watch() // what follows does it, and says why
+	watchTarget()
+	if version == engine.ProtocolHTTP2 {
+		opened.Protocol = version
+		c.relayStreams(to, route, conn, opened)
+		return
 	}
 	c.in = engine.NewRequestReader(c.conn)
-	released = true
-	watch() // the upstream does it, and says why
-	watchTarget()
 	c.start(to, route, conn, opened)
 	for {
 		req, err := c.in.ReadRequest()
@@ -351,17 +368,17 @@ func (c *client) connect(req *engine.Request) {
 	}
 }
 
-// serverConfig is how the browser's side of a TLS connection is answered. It
-// takes old clients, as the target would.
-func (c *client) serverConfig(name string, hello *tls.ClientHelloInfo) *tls.Config {
+// serverConfig is how the browser's side of a TLS connection is answered: with the
+// protocol that the target chose, if any. It takes old clients, as the target would.
+func (c *client) serverConfig(name, protocol string) *tls.Config {
 	config := &tls.Config{
 		GetCertificate:         func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return c.proxy.authority.Leaf(name) },
 		MinVersion:             tls.VersionTLS10,
 		CipherSuites:           engine.TLSConfig("").CipherSuites,
 		SessionTicketsDisabled: true,
 	}
-	if len(hello.SupportedProtos) > 0 {
-		config.NextProtos = []string{"http/1.1"}
+	if protocol != "" {
+		config.NextProtos = []string{protocol}
 	}
 	return config
 }
@@ -424,7 +441,7 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 		data = append(slices.Clip(head), held...)
 		whole = req.Complete()
 		if problem == nil {
-			changed, more := applyBody(body, data, "")
+			changed, more := applyBody(body, data, "", false)
 			notes = more
 			if !bytes.Equal(changed, data) {
 				original, data = append(slices.Clip(raw), held...), changed
@@ -440,7 +457,7 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 		data = append(slices.Clip(head), c.ready(req)...)
 		whole = req.Complete()
 	}
-	if changed, more := applyHead(first, head); len(more) > 0 {
+	if changed, more := applyHead(first, head, false); len(more) > 0 {
 		notes = append(notes, more...)
 		if !bytes.Equal(changed, head) {
 			if original == nil {
@@ -450,7 +467,7 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 			head = changed
 		}
 	}
-	up.tell(notes)
+	c.proxy.tell(up.to.host, notes)
 	if !bytes.Equal(head, from) {
 		sent = parseHead(head, sent)
 	}

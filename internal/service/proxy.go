@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/scope"
 	"github.com/JoshuaMart/voight/internal/store"
@@ -95,16 +96,23 @@ func (s *Service) Route(host string) (*proxy.Route, error) {
 			defer p.mu.RUnlock()
 			return p.compiled
 		},
-		Open: func(c proxy.Connection) proxy.Record { return p.store.Live(opened(c)) },
+		Open: func(c proxy.Connection) proxy.Record { return liveRecord{p.store.Live(opened(c))} },
 		Unsent: func(c proxy.Connection, request []byte, reason string) {
 			p.store.Unsent(opened(c), request, reason)
 		},
 	}, nil
 }
 
+// A liveRecord gives the streams of a record the type that the proxy knows.
+type liveRecord struct{ *store.Live }
+
+func (r liveRecord) Stream(id uint32, fields []engine.Field, original []byte, notes []string) proxy.StreamRecord {
+	return r.Live.Stream(id, fields, original, notes)
+}
+
 func opened(c proxy.Connection) store.Opened {
 	return store.Opened{
-		Actor: proxyActor, Scheme: c.Scheme, Host: scope.Host(c.Host), Port: c.Port,
+		Actor: proxyActor, Scheme: c.Scheme, Host: scope.Host(c.Host), Port: c.Port, Protocol: c.Protocol,
 		Info: c.Info, Client: c.Client, Offered: c.Offered, Certificate: c.Certificate,
 	}
 }

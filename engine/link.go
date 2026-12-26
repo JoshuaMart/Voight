@@ -42,6 +42,9 @@ type GoAway struct {
 	code uint32
 }
 
+// Number is the code as sent.
+func (g *GoAway) Number() uint32 { return g.code }
+
 // Error implements error.
 func (g *GoAway) Error() string {
 	s := fmt.Sprintf("the peer sent GOAWAY %s, last stream %d", g.Code, g.Last)

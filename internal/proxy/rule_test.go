@@ -94,7 +94,7 @@ func TestRulesOnHeads(t *testing.T) {
 				m, status = &resp.Message, resp.Status
 			}
 			head, body := compileRules(t, test.rule).matching(on, asked{"www.lab.test", "GET", "/a?x=1"}, m, status)
-			got, notes := applyHead(head, []byte(test.head))
+			got, notes := applyHead(head, []byte(test.head), false)
 			if string(got) != test.want || strings.Join(notes, "|") != test.notes || len(body) != 0 {
 				t.Errorf("got %q, %q", got, notes)
 			}
@@ -111,7 +111,7 @@ func TestRulesInOrder(t *testing.T) {
 	const raw = "GET /one HTTP/1.1\r\n\r\n"
 	req, _ := engine.ParseRequest([]byte(raw))
 	head, _ := set.matching("request", asked{}, &req.Message, 0)
-	got, notes := applyHead(head, []byte(raw))
+	got, notes := applyHead(head, []byte(raw), false)
 	t.Logf("%q", notes)
 	if !strings.HasPrefix(string(got), "GET /three HTTP/1.1\r\n") || len(notes) != 3 {
 		t.Errorf("got %q, %q", got, notes)
@@ -143,7 +143,7 @@ func TestRulesOnBodies(t *testing.T) {
 		"more":                         {"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na", Rule{On: "response", Part: "body", Action: "add", With: "$1"}, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na$1", "r1 changed the response"},
 		"less":                         {"POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\na1b22", Rule{On: "request", Part: "body", Action: "remove", Regexp: true, Find: `\d+`}, "POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\nab", "r1 changed the request"},
 	} {
-		got, notes := applyBody(compileRules(t, test.rule).rules, []byte(test.raw), "GET")
+		got, notes := applyBody(compileRules(t, test.rule).rules, []byte(test.raw), "GET", false)
 		want := test.want
 		if want == "" {
 			want = test.raw
@@ -158,7 +158,7 @@ func TestRulesOnBodies(t *testing.T) {
 func TestRuleThatInflates(t *testing.T) {
 	raw := []byte("HTTP/1.1 200 OK\r\n\r\n" + strings.Repeat("a", 1<<20))
 	rule := Rule{On: "response", Part: "body", Action: "replace", Find: "a", With: strings.Repeat("b", 100)}
-	got, notes := applyBody(compileRules(t, rule).rules, raw, "GET")
+	got, notes := applyBody(compileRules(t, rule).rules, raw, "GET", false)
 	if !bytes.Equal(got, raw) || len(notes) != 1 || !strings.Contains(notes[0], "larger than") {
 		t.Errorf("got %d bytes, %q", len(got), notes)
 	}

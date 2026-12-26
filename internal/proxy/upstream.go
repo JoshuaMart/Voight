@@ -180,10 +180,10 @@ func (u *upstream) leave(outcome, reason string) {
 }
 
 // tell reports the rules that failed.
-func (u *upstream) tell(notes []string) {
+func (p *Proxy) tell(host string, notes []string) {
 	for _, note := range notes {
 		if strings.Contains(note, failedOn) {
-			u.proxy.backend.Report(ReportRule, u.to.host, note)
+			p.backend.Report(ReportRule, host, note)
 		}
 	}
 }
@@ -307,7 +307,7 @@ func (u *upstream) respond(resp *engine.ResponseStream) bool {
 		u.mu.Unlock()
 		data = append(slices.Clip(data), held...)
 		if problem == nil {
-			after, more := applyBody(body, data, resp.Method())
+			after, more := applyBody(body, data, resp.Method(), false)
 			if notes = more; !bytes.Equal(after, data) {
 				changed = after
 			}
@@ -329,7 +329,7 @@ func (u *upstream) respond(resp *engine.ResponseStream) bool {
 		parsed, _ := engine.ParseResponse(changed, resp.Method())
 		out, headSize = changed, len(changed)-len(parsed.Body.Bytes)
 	}
-	if after, more := applyHead(first, out[:headSize]); len(more) > 0 {
+	if after, more := applyHead(first, out[:headSize], false); len(more) > 0 {
 		notes = append(notes, more...)
 		if !bytes.Equal(after, out[:headSize]) {
 			out = append(slices.Clip(after), out[headSize:]...)
@@ -340,7 +340,7 @@ func (u *upstream) respond(resp *engine.ResponseStream) bool {
 			}
 		}
 	}
-	u.tell(notes)
+	u.proxy.tell(u.to.host, notes)
 	complete := resp.Complete()
 	u.record.Response(head, data, complete, changed, notes)
 	sent := u.write(out)
@@ -432,3 +432,6 @@ func (nothing) Receiving([]byte, bool)                                    {}
 func (nothing) Message(bool, int, []byte, int64, string)                  {}
 func (nothing) Left()                                                     {}
 func (nothing) Close(string, string)                                      {}
+
+// Stream is never called: a tunnel out of the scope is not read.
+func (nothing) Stream(uint32, []engine.Field, []byte, []string) StreamRecord { return nil }

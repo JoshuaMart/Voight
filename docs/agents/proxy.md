@@ -17,9 +17,24 @@ Each connection has two goroutines, `client` for the requests and `upstream` for
 
 ## Protocol choice
 
-Connect to the target first, with the browser's ALPN list limited to what Voight speaks, and offer the browser the one the target chose. The other order leads to translating between versions, which hides real behaviour and adds bugs of our own. Record the version of each side. A browser that offers no protocol we speak, such as gRPC with `h2` alone, goes through unread.
+Connect to the target first, with the browser's ALPN list limited to what Voight speaks, and offer the browser the one the target chose. The other order leads to translating between versions, which hides real behaviour and adds bugs of our own. Record the version of each side. A browser that offers no protocol we speak goes through unread, and one that offers `h2` alone, such as gRPC, is read. A client may also start HTTP/2 without a word, in a plain tunnel or when TLS chose nothing: its preface tells.
 
 `h3` disappears by itself: a browser does not use QUIC through an HTTP proxy. Leave `Alt-Svc` as it is.
+
+## HTTP/2 {#http2}
+
+`relayStreams` puts a session on each side: numbers, windows and header tables are their own, and a stream of the browser is one of the target.
+
+| Point | Rule |
+| --- | --- |
+| Fields, trailers, interim responses | Passed as they are, in their order, bodies as they come. The frames are not the same: padding, priorities and sizes are lost |
+| Order | The target gets the requests in the order of the browser. One that waits for a rule lets the others pass |
+| Limit of streams | The browser gets that of the target, up to 250 |
+| `RST_STREAM` | Goes to the other side with its code, after what was said before it. The exchange keeps it |
+| `GOAWAY` | Goes to the browser with the last stream in its own numbers. What the target did not take is refused, so the browser sends it again itself |
+| Target closes | The browser sees it once all that came has gone through |
+| WebSocket | Extended CONNECT is not offered, so a browser opens a connection in HTTP/1.1 for it |
+| Head past 256 KB | HTTP/2 cannot pass it unread: the stream is reset, and it is reported |
 
 ## Forwarding
 
@@ -42,6 +57,7 @@ A rule has a side, a part, an action, a text to find, a text to put, and conditi
 
 - A rule on a body needs all of it: the message waits, up to 10 MB and 10 seconds. The body is decompressed, and leaves so once changed. A message without a body is left alone.
 - `text/event-stream` has no end, so a rule on a body fails there.
+- In HTTP/2 the first line is `GET /path HTTP/2` or `HTTP/2 200`, and `Host` is `:authority`. A line that loses this form is a failure. An added name is written in lower case.
 - A rule that fails lets the message through as it was. The exchange has the sentence, and `voight proxy` counts it.
 - When a rule changes a message, both forms are recorded, and the exchange shows the one the target sent or received. The other is read with the sides `browser-request` and `browser-response`, whose body is absent when only the head changed.
 
@@ -59,6 +75,8 @@ The proxy does not know what comes next, and an exchange may stay open for hours
 | The request has left whole | `send` takes its bytes out of the journal |
 | The response ends | `response` takes its own, and the exchange gets its outcome |
 | A WebSocket message ends | `message`. Its frames do not go to the journal, and the exchange of the handshake stays open |
+
+In HTTP/2 the same happens for each stream (`store.LiveStream`), which is recorded before its number is used on the wire.
 
 One change writes a fact and removes its pieces of the journal.
 

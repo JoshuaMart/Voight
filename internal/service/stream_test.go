@@ -400,3 +400,55 @@ func TestSecretsOfARunningStream(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A secret that the frames cut, on its way through the proxy, leaves in no copy.
+func TestExportWhileAStreamArrives(t *testing.T) {
+	const session, token = "0123456789abcdefghij", "tok-klmnopqrstuv"
+	s, address := withProxy(t)
+	next := make(chan struct{})
+	l := newStreamLab(t, func(st *engine.Stream, request string) {
+		st.WriteHead(pairs(":status", "200"), false)
+		io.WriteString(st, "start 0123456789")
+		<-next
+		io.WriteString(st, "abcdefghij end")
+		<-next
+		st.End(nil)
+	})
+	v := visitThrough(t, address)
+	v.ask(fmt.Sprintf("CONNECT 127.0.0.1:%d HTTP/1.1\r\n\r\n", l.Port), "HTTP/1.1 200 Connection established\r\n\r\n")
+	browser := engine.NewSession(v.Conn, engine.SessionOptions{Client: true})
+	defer browser.Close()
+	st, err := browser.Open(nil, pairs(":method", "POST", ":scheme", "http", ":authority", "a", ":path", "/", "cookie", "theme=dark", "cookie", "session="+session, "authorization", "Bearer "+token), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, parts ...string) {
+		t.Helper()
+		file, whole := exported(t, s, agent), exported(t, s, Owner)
+		for _, part := range append(parts, session, token) {
+			if strings.Contains(file, part) {
+				t.Errorf("%s: the file has %q", when, part)
+			}
+		}
+		for _, part := range append(parts, token) {
+			if !strings.Contains(whole, part) {
+				t.Errorf("%s: that of the owner has not %q: the test proves nothing", when, part)
+			}
+		}
+	}
+	waitRecorded(t, s, "start 0123456789")
+	check("one piece", "0123456789")
+	next <- struct{}{}
+	waitRecorded(t, s, "abcdefghij end")
+	check("two pieces", "0123456789", "abcdefghij")
+	next <- struct{}{}
+	st.ReadHead()
+	if body, err := io.ReadAll(st); err != nil || string(body) != "start "+session+" end" {
+		t.Errorf("got %q, %v", body, err)
+	}
+	read, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1"})
+	if err != nil || shown(read.Response.Body) != "start [secret:cookie.session] end" || read.Exchange.Protocol != "h2" {
+		t.Errorf("got %+v, %v", read, err)
+	}
+	check("whole")
+}

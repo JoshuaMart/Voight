@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/proxy"
 )
 
@@ -67,7 +68,7 @@ func TestSoak(t *testing.T) {
 		{On: "request", Part: "header", Action: "add", Name: "X-Rule", With: "1"},
 		{On: "response", Part: "body", Action: "replace", Find: "0123", With: "3210", If: proxy.When{Path: "/ruled"}},
 	}})
-	plain, secured := newSite(t, false, false), newSite(t, true, false)
+	plain, secured, modern := newSite(t, false, false), newSite(t, true, false), newSite(t, true, true)
 	port := func(s *site) string { return s.url[strings.LastIndexByte(s.url, ':')+1:] }
 
 	var requests, failures atomic.Int64
@@ -136,6 +137,68 @@ func TestSoak(t *testing.T) {
 			}
 		}
 	}
+	// several uses HTTP/2, with several streams at once.
+	several := func() {
+		conn, err := net.Dial("tcp", address)
+		if err != nil {
+			failures.Add(1)
+			time.Sleep(100 * time.Millisecond)
+			return
+		}
+		defer conn.Close()
+		if rand.IntN(3) == 0 {
+			defer conn.(*net.TCPConn).SetLinger(0)
+		}
+		fmt.Fprintf(conn, "CONNECT 127.0.0.1:%s HTTP/1.1\r\n\r\n", port(modern))
+		if _, err := io.ReadFull(conn, make([]byte, len("HTTP/1.1 200 Connection established\r\n\r\n"))); err != nil {
+			failures.Add(1)
+			return
+		}
+		session := engine.NewSession(tls.Client(conn, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}}), engine.SessionOptions{Client: true})
+		defer session.Close()
+		var streams sync.WaitGroup
+		defer streams.Wait()
+		for range 1 + rand.IntN(30) {
+			body := strings.Repeat("0123456789", rand.IntN(5000))
+			path := []string{"/chunked", "/gzip", "/hash", "/hash", "/echo/ruled", "/status/404", "/item/1"}[rand.IntN(7)]
+			end := rand.IntN(40)
+			switch end {
+			case 0:
+				path = "/large"
+			case 1:
+				path = "/endless"
+			}
+			requests.Add(1)
+			st, err := session.Open(nil, engine.RequestFields("POST", "https", "a", path, nil, nil), false)
+			if err != nil {
+				t.Errorf("%s: %v", path, err)
+				failures.Add(1)
+				return
+			}
+			st.SetReadDeadline(time.Now().Add(30 * time.Second))
+			streams.Go(func() {
+				io.WriteString(st, body)
+				if end == 2 { // an upload given up
+					st.Reset(8)
+					return
+				}
+				st.End(nil)
+				_, err := st.ReadHead()
+				if end < 2 {
+					io.CopyN(io.Discard, st, 100_000)
+					st.Reset(8)
+					return
+				}
+				if err == nil {
+					_, err = io.Copy(io.Discard, st)
+				}
+				if err != nil {
+					t.Errorf("%s: %v", path, err)
+					failures.Add(1)
+				}
+			})
+		}
+	}
 	const parts = 6
 	var all []measure
 	for part := range parts {
@@ -144,7 +207,11 @@ func TestSoak(t *testing.T) {
 		for range 32 {
 			wg.Go(func() {
 				for ctx.Err() == nil {
-					one()
+					if rand.IntN(3) == 0 {
+						several()
+					} else {
+						one()
+					}
 					time.Sleep(20 * time.Millisecond) // the ports of this machine are few
 				}
 			})
@@ -153,6 +220,7 @@ func TestSoak(t *testing.T) {
 		cancel()
 		plain.forget()
 		secured.forget()
+		modern.forget()
 		all = append(all, quiet(t, s))
 		t.Logf("part %d: %d requests, %+v", part+1, requests.Load(), all[part])
 	}

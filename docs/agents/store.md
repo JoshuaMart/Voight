@@ -27,7 +27,7 @@ Connections, sends, responses, and messages are facts. A request is a range of t
 | Bytes after the last response expected | On the connection, and read with the last exchange answered before them |
 | A refused request | An exchange without a send, with its bytes and the reason |
 | A replay | A link to the exchange it replays, on the sequence and on its exchanges |
-| A request of HTTP/2 | A `send` per stream, with its [listing](http2.md#a-message): the frames mix the streams, and their blocks need all those before. `exchange.protocol` says it, and `exchange.stream` and `exchange.reset` go with it. What was written byte for byte (`Send`, `Frames`) is kept as such |
+| A message of HTTP/2 | Its [listing](http2.md#a-message), on a `send` for each stream of a sequence and on the request itself for the browser: the frames mix the streams, and their blocks need all those before. `exchange.protocol` says it, and `exchange.stream` and `exchange.reset` go with it. What was written byte for byte (`Send`, `Frames`) is kept as such |
 | A send with [placeholders](identities.md#placeholders) | The bytes sent, and the template beside them |
 
 The schema and its comments are in `internal/store/schema.go`. A send has its offset in the bytes of its connection, so that one request is found without reading the others.

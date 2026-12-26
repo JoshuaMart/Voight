@@ -81,4 +81,4 @@ The result gives, for each stream, the order and time of its response. Response 
 
 ## Through the proxy
 
-See [Proxy](proxy.md#protocol-choice): the version used on each side is recorded, since a request seen in HTTP/2 and replayed in HTTP/1.1 may behave differently.
+See [Proxy](proxy.md#http2): the version used on each side is recorded, since a request seen in HTTP/2 and replayed in HTTP/1.1 may behave differently.

@@ -157,7 +157,25 @@ func (s *Session) Leave(last, code uint32, debug []byte) error {
 	return p.err
 }
 
-// ErrNoStream is returned by [Session.Open] when the peer takes no new stream on
+// NextGoAway waits for a GOAWAY other than the one given, which may be nil. A peer
+// often sends two of them: it announces its end, then says which stream was the
+// last. The error is why the connection ended.
+func (s *Session) NextGoAway(seen *GoAway) (*GoAway, error) {
+	for {
+		s.mu.Lock()
+		away, err, changed := s.away, s.err, s.changed
+		s.mu.Unlock()
+		switch {
+		case away != seen:
+			return away, nil
+		case err != nil:
+			return nil, err
+		}
+		<-changed
+	}
+}
+
+// ErrNoStream is returned by [Session.Open] and [Session.Reserve] when the peer takes no new stream on
 // this connection: it sent a GOAWAY, or the numbers are all used.
 var ErrNoStream = errors.New("engine: the peer takes no new stream on this connection")
 
@@ -165,6 +183,32 @@ var ErrNoStream = errors.New("engine: the peer takes no new stream on this conne
 // follows. It waits while the peer has as many streams open as it accepts, until
 // done.
 func (s *Session) Open(done <-chan struct{}, fields []Field, end bool) (*Stream, error) {
+	st, err := s.reserve(done)
+	if err != nil {
+		return nil, err
+	}
+	// The number and the head leave in the same order.
+	p := st.start(fields, end)
+	s.mu.Unlock()
+	<-p.done
+	return st, p.err
+}
+
+// Reserve takes the number of the next stream without sending anything, for a caller
+// that needs it before. It waits as [Session.Open] does. The streams must then
+// [Stream.Start] in the order of their numbers. One that never does is Reset.
+func (s *Session) Reserve(done <-chan struct{}) (*Stream, error) {
+	st, err := s.reserve(done)
+	if err != nil {
+		return nil, err
+	}
+	st.idle = true
+	s.mu.Unlock()
+	return st, nil
+}
+
+// reserve adds the next stream. It holds the lock then, unless it fails.
+func (s *Session) reserve(done <-chan struct{}) (*Stream, error) {
 	for {
 		s.mu.Lock()
 		if s.err != nil || s.away != nil || s.next > math.MaxInt32 {
@@ -190,21 +234,37 @@ func (s *Session) Open(done <-chan struct{}, fields []Field, end bool) (*Stream,
 	}
 	st := s.newStream(s.next)
 	s.next += 2
+	return st, nil
+}
+
+// Start sends the head of the request of a stream that was reserved, as
+// [Session.Open] does.
+func (st *Stream) Start(fields []Field, end bool) error {
+	st.mu.Lock()
+	if st.err != nil {
+		defer st.mu.Unlock()
+		return st.err
+	}
+	st.idle = false
+	p := st.start(fields, end)
+	st.mu.Unlock()
+	<-p.done
+	return p.err
+}
+
+func (st *Stream) start(fields []Field, end bool) *packet {
+	link := st.session.link
 	st.closed = end
-	// The number and the head leave in the same order.
-	p := s.link.post(false, func(f *http2.Framer) []byte {
-		s.link.windows[st.id] = s.link.initial
-		s.link.writeHead(f, st.id, fields, end)
+	return link.post(false, func(f *http2.Framer) []byte {
+		link.windows[st.id] = link.initial
+		link.writeHead(f, st.id, fields, end)
 		return nil
 	})
-	s.mu.Unlock()
-	<-p.done
-	return st, p.err
 }
 
 // newStream adds a stream. The caller holds the lock.
 func (s *Session) newStream(id uint32) *Stream {
-	st := &Stream{session: s, id: id, window: streamWindow, changed: make(chan struct{})}
+	st := &Stream{session: s, id: id, window: streamWindow, changed: make(chan struct{}), cut: make(chan struct{})}
 	s.streams[id] = st
 	return st
 }
@@ -368,6 +428,9 @@ func (h *sessionHandler) ended(err error) {
 	}
 	s.notify()
 	s.mu.Unlock()
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF // for a stream, it would be a good end
+	}
 	for _, st := range all {
 		st.stop(err)
 	}
@@ -402,7 +465,9 @@ type Stream struct {
 	trailers []Field
 	ended    bool  // the peer has nothing more to say
 	closed   bool  // nor do we
+	idle     bool  // nothing was sent: the peer does not know it
 	err      error // why it was cut
+	cut      chan struct{}
 	deadline time.Time
 }
 
@@ -421,9 +486,17 @@ func (st *Stream) stop(err error) {
 	st.update(func() {
 		if st.err == nil {
 			st.err = err
+			close(st.cut)
 		}
 	})
 }
+
+// Cut is closed when a side ends the stream before its end, or the connection does.
+// Err says why.
+func (st *Stream) Cut() <-chan struct{} { return st.cut }
+
+// Err is why the stream was cut, or nil.
+func (st *Stream) Err() error { return st.writable() }
 
 // SetReadDeadline bounds the reads, those in progress included. One past it fails
 // with [os.ErrDeadlineExceeded] and loses nothing.
@@ -634,13 +707,15 @@ func (st *Stream) wrote(end bool, err error) error {
 // Reset ends the stream both ways, with a code. What waits on it fails.
 func (st *Stream) Reset(code uint32) {
 	st.mu.Lock()
-	over := st.err != nil || st.ended && st.closed
+	over, idle := st.err != nil || st.ended && st.closed, st.idle
 	st.mu.Unlock()
 	if over {
 		return
 	}
 	st.stop(&StreamError{Reason: resetReason(code), Code: code, Local: true})
-	st.session.link.control(func(f *http2.Framer) { f.WriteRSTStream(st.id, http2.ErrCode(code)) })
+	if !idle {
+		st.session.link.control(func(f *http2.Framer) { f.WriteRSTStream(st.id, http2.ErrCode(code)) })
+	}
 	st.session.drop(st)
 }
 

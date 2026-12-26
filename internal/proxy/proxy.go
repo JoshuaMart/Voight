@@ -73,7 +73,9 @@ type Connection struct {
 	Scheme string
 	Host   string
 	Port   int
-	Info   engine.ConnInfo
+	// Protocol is [engine.ProtocolHTTP2] when both sides speak it, else empty.
+	Protocol string
+	Info     engine.ConnInfo
 	// Client is the TLS state on the browser's side, and Offered the protocols that
 	// the browser proposed.
 	Client  *tls.ConnectionState
@@ -99,6 +101,10 @@ type Record interface {
 	Response(r *engine.Response, data []byte, complete bool, changed []byte, notes []string)
 	// Receiving is the next bytes received, of this response or of a tunnel.
 	Receiving(data []byte, complete bool)
+	// Stream starts an exchange of HTTP/2, on a stream of the target. original is the
+	// listing of what the browser sent when a rule changed it. On such a connection,
+	// only this method and Close are called.
+	Stream(id uint32, fields []engine.Field, original []byte, notes []string) StreamRecord
 	// Message is a WebSocket message, before its last byte goes on.
 	Message(outgoing bool, opcode int, data []byte, size int64, problem string)
 	// Left tells that the browser has closed its side: what the target still says may

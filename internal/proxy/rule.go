@@ -210,11 +210,11 @@ func (r *compiled) noteFailed(err error) string {
 }
 
 // applyHead applies rules to a head, each to what the one before left. It returns
-// the head as given when none changed it.
-func applyHead(rules []compiled, head []byte) (changed []byte, notes []string) {
+// the head as given when none changed it. That of a message in HTTP/2 is a listing.
+func applyHead(rules []compiled, head []byte, listed bool) (changed []byte, notes []string) {
 	for i := range rules {
 		r := &rules[i]
-		after, err := r.applyHead(head)
+		after, err := r.applyHead(head, listed)
 		if err != nil {
 			notes = append(notes, r.noteFailed(err))
 		} else if !bytes.Equal(after, head) {
@@ -224,10 +224,15 @@ func applyHead(rules []compiled, head []byte) (changed []byte, notes []string) {
 	return head, notes
 }
 
-func (r *compiled) applyHead(head []byte) ([]byte, error) {
+func (r *compiled) applyHead(head []byte, listed bool) ([]byte, error) {
 	var m *engine.Message
 	var line engine.Part
-	if r.On == onRequest {
+	if listed {
+		m = listedMessage(r.On, head, "")
+		if r.Part == partLine {
+			return r.applyLine(m)
+		}
+	} else if r.On == onRequest {
 		req, _ := engine.ParseRequest(head)
 		m, line = &req.Message, between(head, req.Method.Offset, req.Version.End())
 	} else {
@@ -239,9 +244,17 @@ func (r *compiled) applyHead(head []byte) ([]byte, error) {
 		return patch.Replace(line, r.replace(line.Bytes)).Bytes()
 	}
 	if r.Action == actionAdd {
-		return patch.AddHeader(r.Name, r.With).Bytes()
+		name := r.Name
+		if listed {
+			name = strings.ToLower(name) // HTTP/2 has no other
+		}
+		return patch.AddHeader(name, r.With).Bytes()
 	}
-	for _, h := range m.Lookup(r.Name) {
+	found := m.Lookup(r.Name)
+	if listed && len(found) == 0 && strings.EqualFold(r.Name, "Host") {
+		found = m.Lookup(":authority")
+	}
+	for _, h := range found {
 		switch {
 		case r.Action == actionReplace:
 			patch.Replace(h.Value, r.replace(h.Value.Bytes))
@@ -252,6 +265,50 @@ func (r *compiled) applyHead(head []byte) ([]byte, error) {
 	return patch.Bytes()
 }
 
+func listedMessage(on string, listing []byte, method string) *engine.Message {
+	if on == onRequest {
+		return &engine.ParseListedRequest(listing, true).Message
+	}
+	return &engine.ParseListedResponse(listing, method, true).Message
+}
+
+// applyLine applies a rule to the first line that a message of HTTP/2 would have:
+// "GET /path HTTP/2", or "HTTP/2 200". Its parts go back to the pseudo-headers.
+func (r *compiled) applyLine(m *engine.Message) ([]byte, error) {
+	const version = "HTTP/2"
+	value := func(name string) engine.Part {
+		if found := m.Lookup(name); len(found) > 0 {
+			return found[0].Value
+		}
+		return engine.Part{}
+	}
+	patch := m.Patch()
+	set := func(name string, to string) {
+		if part := value(name); part.String() != to {
+			patch.Replace(part, []byte(to))
+		}
+	}
+	if r.On == onResponse {
+		after := string(r.replace([]byte(version + " " + value(":status").String())))
+		start, rest, _ := strings.Cut(after, " ")
+		status, _, _ := strings.Cut(rest, " ") // HTTP/2 has no reason phrase
+		if start != version || status == "" || len(m.Lookup(":status")) == 0 {
+			return nil, fmt.Errorf("the first line would be %q, and HTTP/2 needs %q", after, version+" 200")
+		}
+		set(":status", status)
+		return patch.Bytes()
+	}
+	after := string(r.replace([]byte(value(":method").String() + " " + value(":path").String() + " " + version)))
+	method, rest, found := strings.Cut(after, " ")
+	path, whole := strings.CutSuffix(rest, " "+version)
+	if !found || !whole || len(m.Lookup(":method")) == 0 || len(m.Lookup(":path")) == 0 {
+		return nil, fmt.Errorf("the first line would be %q, and HTTP/2 needs %q", after, "GET /path "+version)
+	}
+	set(":method", method)
+	set(":path", path)
+	return patch.Bytes()
+}
+
 func between(raw []byte, from, to int) engine.Part {
 	return engine.Part{Offset: from, Bytes: raw[from:to:to]}
 }
@@ -259,7 +316,7 @@ func between(raw []byte, from, to int) engine.Part {
 // applyBody applies rules to the body of a whole message, whose lengths follow. A
 // body that was compressed no longer is once changed. The message is returned as
 // given when nothing changed.
-func applyBody(rules []compiled, raw []byte, method string) (changed []byte, notes []string) {
+func applyBody(rules []compiled, raw []byte, method string, listed bool) (changed []byte, notes []string) {
 	fail := func(err error) ([]byte, []string) {
 		notes = nil
 		for i := range rules {
@@ -268,7 +325,9 @@ func applyBody(rules []compiled, raw []byte, method string) (changed []byte, not
 		return raw, notes
 	}
 	var m *engine.Message
-	if rules[0].On == onRequest {
+	if listed {
+		m = listedMessage(rules[0].On, raw, method)
+	} else if rules[0].On == onRequest {
 		req, _ := engine.ParseRequest(raw)
 		m = &req.Message
 	} else {
