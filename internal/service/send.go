@@ -51,6 +51,25 @@ type SendRequest struct {
 	Literal bool `json:"literal,omitzero"`
 }
 
+// Asks implements [Asker].
+func (r SendRequest) Asks() (about, what string) {
+	var w words
+	if r.Raw != nil {
+		w.add("raw %s", requestLine(r.Raw, r.Protocol))
+	} else {
+		w.add("%s", strings.TrimSpace(r.Method+" "+brief(r.URL)))
+	}
+	if r.Target != nil {
+		w.add("to %s", addressOf(r.Target))
+	}
+	if r.Protocol != "" {
+		w.add("over %s", spoken(r.Protocol))
+	}
+	w.flag("literal", r.Literal)
+	w.reads(r.Responses, r.TimeoutMS)
+	return "", w.String()
+}
+
 // A SequenceRequest is one or several connections with their steps.
 type SequenceRequest struct {
 	Target      Target              `json:"target"`
@@ -59,6 +78,30 @@ type SequenceRequest struct {
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
 	// Literal is as in a [SendRequest].
 	Literal bool `json:"literal,omitzero"`
+}
+
+// Asks implements [Asker].
+func (r SequenceRequest) Asks() (about, what string) {
+	var w words
+	w.add("to %s", addressOf(&r.Target))
+	w.add("%s", many(len(r.Connections), "connection"))
+	sends := 0
+	for _, c := range r.Connections {
+		for _, step := range c.Steps {
+			switch {
+			case step.Send != nil, len(step.Frames) > 0:
+				sends++
+			case step.Request != nil:
+				sends += max(step.Request.Times, 1)
+			}
+		}
+	}
+	w.add("%s", many(sends, "send"))
+	if r.TimeoutMS > 0 {
+		w.add("timeout %s", millis(r.TimeoutMS))
+	}
+	w.flag("literal", r.Literal)
+	return "", w.String()
 }
 
 // A ConnectionRequest is the plan of one connection.

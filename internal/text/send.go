@@ -1,0 +1,126 @@
+package text
+
+import (
+	"strings"
+
+	"github.com/JoshuaMart/voight/internal/edit"
+	"github.com/JoshuaMart/voight/internal/service"
+)
+
+func (w *writer) answer(a *service.Answer) {
+	w.line("%s", Exchange(&a.Exchange))
+	if len(a.Secrets) > 0 {
+		w.line("sent with the value of %s: the request has %d bytes, its body %d", strings.Join(a.Secrets, ", "), a.RequestSize, a.RequestBodySize)
+	}
+	w.hooks(a.Hooks, a.MoreHooks, a.ID)
+	w.notices("request", a.RequestNotices)
+	w.notices("response", a.ResponseNotices)
+	if a.Location != "" {
+		w.line("location: %s", inline(a.Location))
+	}
+	if len(a.SetCookies) > 0 {
+		w.line("sets the cookies: %s", inline(strings.Join(a.SetCookies, ", ")))
+	}
+	if a.Body != nil {
+		w.excerpt("body", a.Body, "read "+a.ID+" --body")
+	}
+	for _, r := range a.Reflections {
+		if r.Around == nil {
+			w.line("%s is reflected at offset %d of the body: read %s --body --from %[2]d", inline(r.Value), r.Offset, a.ID)
+			continue
+		}
+		w.line("%s is reflected at offset %d of the body:", inline(r.Value), r.Offset)
+		if around, err := r.Around.Data(); err == nil {
+			w.data(around)
+		}
+	}
+	if a.ReflectionsCut != "" {
+		w.line("cut: %s, find one with: read %s --grep VALUE", a.ReflectionsCut, a.ID)
+	}
+}
+
+// answers writes the exchanges of a sequence.
+func (w *writer) answers(s *service.Sequence) {
+	for i := range s.Exchanges {
+		w.answer(&s.Exchanges[i])
+	}
+	if n := s.NotDetailed; n > 0 {
+		first := s.Exchanges[len(s.Exchanges)-n].ID
+		w.line("cut: the notices and the bodies of the last %d exchanges are not shown, read each with: read %s", n, first)
+	}
+}
+
+// Send writes the answer to a send: its exchanges, and what is unusual.
+func Send(s *service.Sequence) string {
+	w := newWriter()
+	if s.WaitedMS > 0 {
+		w.line("held back %s by the rate", millis(s.WaitedMS))
+	}
+	w.answers(s)
+	for _, c := range s.Connections {
+		if len(s.Exchanges) == 0 {
+			w.line("%s  no request found in the bytes  ended by: %s", s.ID, c.Outcome)
+		}
+		w.streamFindings(&c)
+		w.connectionEnd(&c)
+	}
+	w.hooks(s.Hooks, s.MoreHooks, s.ID)
+	return w.String()
+}
+
+// streamFindings says what a send alone does not show of its steps.
+func (w *writer) streamFindings(c *service.Connection) {
+	for _, t := range c.Steps {
+		if t.Unsent > 0 {
+			w.line("%d bytes of the body did not leave: the target gave no window for them, or ended the stream", t.Unsent)
+		}
+	}
+}
+
+// Replay writes the answer to a replay: what differs from the original first.
+func Replay(r *service.Replay) string {
+	w := newWriter()
+	if len(r.Accounts) > 0 {
+		w.accounts(r.Accounts)
+		return w.String()
+	}
+	w.applied(r.As)
+	w.comparison(r.Comparison, false)
+	w.lost(r.Lost)
+	rest := Send(r.Sequence)
+	return rest + w.String()
+}
+
+// lost writes what the conversions could not keep.
+func (w *writer) lost(all []edit.Loss) {
+	for i, l := range all {
+		if i == maxLost {
+			w.line("cut: %d more losses of the conversion", len(all)-i)
+			break
+		}
+		field := ""
+		if l.Field != "" {
+			field = inline(l.Field) + ": "
+		}
+		w.line("lost in the conversion: %s%s", field, inline(l.What))
+	}
+}
+
+// Draft writes a request that did not leave.
+func Draft(d *service.Draft) string {
+	w := newWriter()
+	w.line("not sent: this is what a replay would send")
+	w.lost(d.Lost)
+	if d.Note != "" {
+		w.line("%s", d.Note)
+	}
+	content, err := d.Request.Data()
+	if err != nil {
+		w.line("%s", inline(err.Error()))
+	}
+	w.data(content)
+	return w.String()
+}
+
+// maxLost bounds the losses shown.
+const maxLost = 20

@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +21,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+
 	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/mask"
 	"github.com/JoshuaMart/voight/internal/store"
@@ -33,6 +34,16 @@ import (
 type HARRequest struct {
 	File string `json:"file"`
 	SearchRequest
+}
+
+// Asks implements [Asker].
+func (r HARRequest) Asks() (about, what string) {
+	var w words
+	w.value("to", r.File)
+	if _, filter := r.SearchRequest.Asks(); filter != "" {
+		w.add("%s", filter)
+	}
+	return "", w.String()
 }
 
 // A HARExport is a HAR file just written.

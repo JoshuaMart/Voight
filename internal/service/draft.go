@@ -23,6 +23,25 @@ type DraftRequest struct {
 	Target   *Target     `json:"target,omitzero"`
 }
 
+// Asks implements [Asker].
+func (r DraftRequest) Asks() (about, what string) {
+	var w words
+	w.edits(r.Edits)
+	if r.Raw != nil {
+		w.add("raw %s", requestLine(r.Raw, r.From))
+	}
+	if r.From != "" {
+		w.add("from %s", spoken(r.From))
+	}
+	if r.Protocol != "" {
+		w.add("over %s", spoken(r.Protocol))
+	}
+	if r.Target != nil {
+		w.add("to %s", addressOf(r.Target))
+	}
+	return r.ID, w.String()
+}
+
 // A Draft is a request that did not leave. The names that a value replaces, such as
 // {{bob.cookie}}, are still there.
 type Draft struct {

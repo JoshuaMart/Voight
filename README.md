@@ -107,18 +107,18 @@ Without tests, comments, blank lines and copied components. A Git hook updates t
 <!-- loc:start -->
 | Brick | Lines |
 | --- | ---: |
-| [Raw engine](docs/briques/moteur.md) | 4,789 |
+| [Raw engine](docs/briques/moteur.md) | 4,809 |
 | [Scope and rate](docs/briques/scope.md) | 132 |
-| [Sitemap](docs/briques/sitemap.md) | 2,108 |
-| [Callbacks](docs/briques/oob.md) | 1,987 |
-| [Agent interface](docs/briques/interface-agent.md) | 1,301 |
-| [Identities and masking](docs/briques/identites.md) | 3,226 |
-| [Live proxy](docs/briques/proxy.md) | 4,242 |
-| [Repeater](docs/briques/repeater.md) | 3,996 |
-| [History](docs/briques/historique.md) | 5,602 |
+| [Sitemap](docs/briques/sitemap.md) | 2,132 |
+| [Callbacks](docs/briques/oob.md) | 1,931 |
+| [Agent interface](docs/briques/interface-agent.md) | 1,254 |
+| [Identities and masking](docs/briques/identites.md) | 3,305 |
+| [Live proxy](docs/briques/proxy.md) | 4,284 |
+| [Repeater](docs/briques/repeater.md) | 4,217 |
+| [History](docs/briques/historique.md) | 5,669 |
 | [Web interface](docs/briques/ui.md) | 4,643 |
-| Shared: daemon, API, command line | 3,148 |
-| Total | 35,174 |
+| Shared: daemon, API, command line | 3,182 |
+| Total | 35,558 |
 <!-- loc:end -->
 
 ## License

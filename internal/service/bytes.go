@@ -1,12 +1,13 @@
 package service
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 )
 
 // Bytes is a string of bytes in JSON: as text when it is valid UTF-8, else in
@@ -107,4 +108,10 @@ func (n *NamedStep) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 	}
 	type object NamedStep
 	return json.UnmarshalDecode(decoder, (*object)(n))
+}
+
+// jsonText is the text of a JSON string.
+func jsonText(value []byte) []byte {
+	text, _ := jsontext.AppendUnquote(nil, value) // the best it can, for invalid text
+	return text
 }

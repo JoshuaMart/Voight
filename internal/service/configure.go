@@ -2,14 +2,15 @@ package service
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/scope"
@@ -130,6 +131,45 @@ type ConfigureRequest struct {
 	// one, to read on.
 	History bool  `json:"history,omitzero"`
 	Before  int64 `json:"before,omitzero"`
+}
+
+// Asks implements [Asker]. A value of an identity is never there: its name is.
+func (r ConfigureRequest) Asks() (about, what string) {
+	var w words
+	hosts := func(name string, all *[]string) {
+		switch {
+		case all == nil:
+		case len(*all) == 0:
+			w.add("%s: none", name)
+		default:
+			w.list(name, *all)
+		}
+	}
+	hosts("allowed", r.Allowed)
+	hosts("excluded", r.Excluded)
+	hosts("never decrypt", r.NeverDecrypt)
+	if r.Rate != nil {
+		w.add("rate %v", *r.Rate)
+	}
+	for _, rule := range r.AddRules {
+		w.add("%s", strings.TrimSpace(fmt.Sprintf("rule: %s %s of the %s %s", brief(rule.Action), brief(rule.Part), brief(rule.On), brief(rule.Name))))
+	}
+	w.list("remove rule", r.RemoveRules)
+	for _, i := range r.Identities {
+		parts := words{"identity " + brief(i.Name)}
+		parts.value("from", i.From)
+		parts.list("take", i.Take)
+		parts.list("cookies", names(i.Cookies, "="))
+		parts.list("headers", names(i.Headers, ":"))
+		parts.list("tokens", names(i.Tokens, "="))
+		parts.list("remove", i.Remove)
+		parts.list("hosts", i.Hosts)
+		w.add("%s", strings.Join(parts, ", "))
+	}
+	w.list("remove identity", r.RemoveIdentities)
+	w.flag("history", r.History)
+	w.number("before", r.Before)
+	return "", w.String()
 }
 
 // A Configuration is the settings in force.

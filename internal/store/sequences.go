@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -107,6 +108,167 @@ func (s *Store) Spans(ctx context.Context, sequence int64) (map[int64]Span, erro
 			return nil, err
 		}
 		all[id] = Span{toTime(times[0]), toTime(times[1]), toTime(times[2]), toTime(times[3])}
+	}
+	return all, rows.Err()
+}
+
+// A Sequence is a sequence as recorded.
+type Sequence struct {
+	ID          int64
+	Actor       string
+	At, End     time.Time // End is zero while it runs
+	Scheme      string
+	Host        string
+	Port        int
+	Outcome     string
+	Error       string
+	Connections []Connection
+	Exchanges   []Exchange
+}
+
+// A Connection is a connection as recorded.
+type Connection struct {
+	ID            int64
+	Name          string
+	Local, Remote string
+	Dialed        time.Time
+	Connected     time.Time
+	Ready         time.Time
+	End           time.Time
+	TLS           *TLS
+	// Protocol is the one spoken with the target, and ClientProtocol with the
+	// browser. The second is empty without TLS, or for a sequence.
+	Protocol, ClientProtocol string
+	Outcome, Error           string
+	Steps                    []Step
+	// Unparsed is how many bytes were sent in which no request was read.
+	Unparsed int64
+	// Leftover is the exchange that has what came after the last response
+	// expected, or 0.
+	Leftover int64
+}
+
+// A Step is a step as recorded. The last fields are those of a send.
+type Step struct {
+	Kind       string
+	Detail     StepDetail
+	Outcome    string // empty while the sequence runs
+	Error      string
+	Start, End time.Time
+	Responses  int
+	Size       int64
+	Written    int64 // -1 when unknown
+	Writes     int
+	Stream     uint32 // that the step opened, in HTTP/2
+	Found      StepFinding
+}
+
+// Sequence returns one sequence with its steps and its exchanges.
+func (s *Store) Sequence(ctx context.Context, id int64) (*Sequence, error) {
+	q := Sequence{ID: id}
+	// Asked first: results written meanwhile are in the answer.
+	unwritten := s.whyUnwritten(id)
+	var at, end sql.NullInt64
+	err := s.reads.QueryRowContext(ctx, "SELECT actor, at, ended_at, scheme, host, port, coalesce(outcome, ''), error FROM sequence WHERE id = ?", id).
+		Scan(&q.Actor, &at, &end, &q.Scheme, &q.Host, &q.Port, &q.Outcome, &q.Error)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	q.At, q.End = toTime(at), toTime(end)
+	if q.End.IsZero() && unwritten != nil {
+		q.Outcome = OutcomeUnwritten
+		q.Error = "it is over, and its results cannot be written yet: " + unwritten.Error()
+	}
+	if q.Connections, err = s.connections(ctx, "c.sequence_id = ? ORDER BY c.position", id); err != nil {
+		return nil, err
+	}
+	for i := range q.Connections {
+		if q.Connections[i].Steps, err = s.steps(ctx, q.Connections[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	list, err := s.reads.QueryContext(ctx, "SELECT "+exchangeColumns+" FROM exchange e WHERE e.sequence_id = ? ORDER BY e.id", id)
+	if err != nil {
+		return nil, err
+	}
+	defer list.Close()
+	for list.Next() {
+		e, err := scanExchange(list)
+		if err != nil {
+			return nil, err
+		}
+		q.Exchanges = append(q.Exchanges, e)
+	}
+	return &q, list.Err()
+}
+
+// Connection returns one connection, without its steps.
+func (s *Store) Connection(ctx context.Context, id int64) (*Connection, error) {
+	all, err := s.connections(ctx, "c.id = ?", id)
+	if err == nil && len(all) == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &all[0], nil
+}
+
+func (s *Store) connections(ctx context.Context, where string, args ...any) ([]Connection, error) {
+	rows, err := s.reads.QueryContext(ctx, `SELECT c.id, c.name, c.local, c.remote, c.dialed_at, c.connected_at, c.ready_at, c.ended_at, c.tls,
+		coalesce(c.outcome, ''), c.error, c.unparsed, coalesce(c.leftover_exchange_id, 0),
+		c.protocol, c.client_protocol FROM connection c WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []Connection
+	for rows.Next() {
+		var c Connection
+		var dialed, connected, ready, end sql.NullInt64
+		var secured sql.NullString
+		if err := rows.Scan(&c.ID, &c.Name, &c.Local, &c.Remote, &dialed, &connected, &ready, &end, &secured,
+			&c.Outcome, &c.Error, &c.Unparsed, &c.Leftover, &c.Protocol, &c.ClientProtocol); err != nil {
+			return nil, err
+		}
+		c.Dialed, c.Connected, c.Ready, c.End = toTime(dialed), toTime(connected), toTime(ready), toTime(end)
+		if secured.Valid {
+			if err := json.Unmarshal([]byte(secured.String), &c.TLS); err != nil {
+				return nil, err
+			}
+		}
+		all = append(all, c)
+	}
+	return all, rows.Err()
+}
+
+func (s *Store) steps(ctx context.Context, connection int64) ([]Step, error) {
+	rows, err := s.reads.QueryContext(ctx, `SELECT t.kind, t.detail, coalesce(t.outcome, ''), t.error, t.started_at, t.ended_at, t.responses,
+		coalesce(b.size, 0), coalesce(s.written, -1), coalesce(json_array_length(s.writes), 0), coalesce(s.stream, 0), t.result
+		FROM step t LEFT JOIN send s ON s.connection_id = t.connection_id AND s.step = t.position LEFT JOIN blob b ON b.id = s.blob_id
+		WHERE t.connection_id = ? ORDER BY t.position`, connection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []Step
+	for rows.Next() {
+		var t Step
+		var detail, found string
+		var start, end sql.NullInt64
+		if err := rows.Scan(&t.Kind, &detail, &t.Outcome, &t.Error, &start, &end, &t.Responses, &t.Size, &t.Written, &t.Writes, &t.Stream, &found); err != nil {
+			return nil, err
+		}
+		t.Start, t.End = toTime(start), toTime(end)
+		if err := json.Unmarshal([]byte(detail), &t.Detail); err != nil {
+			return nil, err
+		}
+		if found != "" {
+			if err := json.Unmarshal([]byte(found), &t.Found); err != nil {
+				return nil, err
+			}
+		}
+		all = append(all, t)
 	}
 	return all, rows.Err()
 }

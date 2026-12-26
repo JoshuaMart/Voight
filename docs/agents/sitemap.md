@@ -10,7 +10,7 @@ flowchart LR
   V -->|masked for an agent| A[API, CLI, tool, screen]
 ```
 
-`internal/sitemap` groups and counts, without bytes nor database. `internal/service/surface.go` reads the exchanges for it, and `sitemap.go` beside it writes the answers. Only the corrections are stored: a better rule then applies to old projects.
+`internal/sitemap` groups and counts, without bytes nor database. `internal/service/surface.go` reads the exchanges for it, and `sitemap.go` and `mapped.go` beside it write the answers. Only the corrections are stored: a better rule then applies to old projects.
 
 ## Routes
 

@@ -1,0 +1,212 @@
+package sitemap
+
+import (
+	"maps"
+	"slices"
+)
+
+// A Route is the calls of one method on the paths of one template.
+type Route struct {
+	Origin   Origin
+	Method   string
+	Template Template
+	// Fix is the correction that made it, or 0.
+	Fix int
+	// Example is an exchange to start from: the last one that is no replay and that
+	// succeeded, else the best there is.
+	Example int64
+	// Statuses counts the calls by account and by status.
+	Statuses map[string]map[int]int
+	Params   []*Tried
+	// Replays are by actor, and ReplaysAs by account.
+	Replays   map[string]*Replays
+	ReplaysAs map[string]int
+	Replayed  int
+	// Written counts by actor the requests that somebody made up.
+	Written        map[string]int
+	Types, Formats []string
+
+	path   string // the key of the template
+	calls  []int32
+	rank   int // of the example
+	params map[Param]*Tried
+	fields map[*Fields]bool // those seen, true when something else than a replay had them
+	// real is true when something says that the route is there, and absent when an answer
+	// said that it is not.
+	real, absent bool
+}
+
+// Probed reports whether only tries made the route up, a replay or a request that somebody
+// wrote, and every answer was that the path or the method is not there.
+func (r *Route) Probed() bool { return r.absent && !r.real }
+
+// Exchanges is how many calls the route has.
+func (r *Route) Exchanges() int { return len(r.calls) }
+
+// Tried is a parameter of a route, with how many replays sent another value than the
+// original's.
+type Tried struct {
+	Param
+	Count int
+	As    map[string]int
+	// Added is true for one that only replays have.
+	Added bool
+	// Seen is an exchange that has it.
+	Seen int64
+}
+
+// Replays are those of an actor.
+type Replays struct {
+	Count int
+	// Changed counts them by what they changed, and Same those that changed nothing.
+	Changed map[Param]*Changed
+	Same    int
+}
+
+// Changed counts the replays that changed a value. Seen is the last one.
+type Changed struct {
+	Count int
+	Seen  int64
+}
+
+// add counts a call.
+func (r *Route) add(at int32, c *Call, path []string, original *compared) {
+	r.calls = append(r.calls, at)
+	replay := c.Original != nil
+	if absent := c.Status == 404 || c.Status == 405; absent && (replay || c.Written) {
+		r.absent = true
+	} else if absent || c.Status != 0 || !replay && !c.Written {
+		r.real = true
+	}
+	success := c.Status >= 200 && c.Status < 300
+	rank := 1
+	switch {
+	case !replay && success:
+		rank = 4
+	case !replay:
+		rank = 3
+	case success:
+		rank = 2
+	}
+	if rank >= r.rank {
+		r.Example, r.rank = c.ID, rank
+	}
+	for _, as := range c.As {
+		if r.Statuses[as] == nil {
+			r.Statuses[as] = map[int]int{}
+		}
+		r.Statuses[as][c.Status]++
+	}
+	add := func(list *[]string, value string) {
+		if value != "" && !slices.Contains(*list, value) {
+			*list = append(*list, value)
+		}
+	}
+	add(&r.Types, c.Type)
+	add(&r.Formats, c.Format)
+	// Most of the calls have the fields of another one.
+	if known, seen := r.fields[c.Fields]; !seen || !known && !replay {
+		r.fields[c.Fields] = !replay
+		for i, s := range r.Template {
+			if s.Kind != Literal {
+				r.param(Param{Part: PartPath, At: i}, c.ID, replay)
+			}
+		}
+		if c.Fields != nil {
+			for _, p := range c.Fields.Params {
+				r.param(p, c.ID, replay)
+			}
+		}
+	}
+	if c.Written {
+		r.Written[c.Actor]++
+	}
+	if !replay {
+		return
+	}
+	r.Replayed++
+	for _, as := range c.As {
+		r.ReplaysAs[as]++
+	}
+	by := r.Replays[c.Actor]
+	if by == nil {
+		by = &Replays{Changed: map[Param]*Changed{}}
+		r.Replays[c.Actor] = by
+	}
+	by.Count++
+	changed := slices.Concat(r.changed(path, original), c.Changed)
+	if len(changed) == 0 {
+		by.Same++
+	}
+	for _, p := range changed {
+		if by.Changed[p] == nil {
+			by.Changed[p] = &Changed{}
+		}
+		by.Changed[p].Count++
+		by.Changed[p].Seen = c.ID
+		if p.Part == PartHeader || p.Part == PartCookie {
+			continue // no parameter: a request has too many of them
+		}
+		t := r.param(p, c.ID, true)
+		t.Count++
+		for _, as := range c.As {
+			t.As[as]++
+		}
+	}
+}
+
+// changed returns the places of the path with another value than the original's. One is
+// compared only when what comes before it is the same: the number of an order says
+// nothing of the one of an invoice.
+func (r *Route) changed(path []string, original *compared) (all []Param) {
+	for i, s := range r.Template {
+		if i >= len(original.template) {
+			break
+		}
+		if s.Kind != Literal {
+			if i >= len(path) || path[i] != original.path[i] {
+				all = append(all, Param{Part: PartPath, At: i})
+			}
+			continue
+		}
+		if original.template[i] != s {
+			break
+		}
+	}
+	return all
+}
+
+func (r *Route) param(p Param, id int64, replay bool) *Tried {
+	t := r.params[p]
+	if t == nil {
+		t = &Tried{Param: p, As: map[string]int{}, Added: true, Seen: id}
+		r.params[p] = t
+		r.Params = append(r.Params, t)
+	}
+	t.Added = t.Added && replay
+	return t
+}
+
+// Untried returns the parameters without a replay that changed them, as an account
+// unless it is empty.
+func (r *Route) Untried(as string) (all []*Tried) {
+	for _, p := range r.Params {
+		if as == "" && p.Count == 0 || as != "" && p.As[as] == 0 {
+			all = append(all, p)
+		}
+	}
+	return all
+}
+
+// Uncalled keeps the accounts that never called the route.
+func (r *Route) Uncalled(accounts []string) (all []string) {
+	for _, name := range accounts {
+		if len(r.Statuses[name]) == 0 {
+			all = append(all, name)
+		}
+	}
+	return all
+}
+
+// Actors returns those that replayed the route, in order.
+func (r *Route) Actors() []string { return slices.Sorted(maps.Keys(r.Replays)) }

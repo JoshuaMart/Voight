@@ -3,8 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +36,20 @@ type ReadRequest struct {
 	Grep string `json:"grep,omitzero"`
 	// JSON is the path of a value in a JSON body, such as user.roles[0].
 	JSON string `json:"json,omitzero"`
+}
+
+// Asks implements [Asker].
+func (r ReadRequest) Asks() (about, what string) {
+	var w words
+	if part := strings.TrimSpace(r.Side + " " + r.View); part != "" {
+		w.add("%s", brief(part))
+	}
+	w.number("message", int64(r.Message))
+	w.value("grep", r.Grep)
+	w.value("json", r.JSON)
+	w.number("from", int64(r.From))
+	w.number("length", int64(r.Length))
+	return r.ID, w.String()
 }
 
 const (
@@ -130,23 +142,6 @@ type WebSocketMessage struct {
 	Content  *Excerpt  `json:"content"`
 }
 
-func (r *reader) webSocketMessage(m store.Message, from, length int) WebSocketMessage {
-	kinds := map[int]string{1: "text", 2: "binary", 8: "close", 9: "ping", 10: "pong"}
-	v := WebSocketMessage{Number: m.Number, At: m.At, Outgoing: m.Outgoing, Kind: kinds[m.Opcode], Size: m.Size, Content: excerpt(r.messageData(m), from, length)}
-	if v.Kind == "" {
-		v.Kind = fmt.Sprintf("opcode %d", m.Opcode)
-	}
-	v.Content.Problem = m.Problem
-	if kept := int64(len(m.Data)); m.Size > kept {
-		v.Content.Problem = strings.TrimPrefix(m.Problem+fmt.Sprintf("; only the first %d of %d bytes were kept", kept, m.Size), "; ")
-	}
-	return v
-}
-
-func (r *reader) messageData(m store.Message) []byte {
-	return r.text(m.Data, m.Size > int64(len(m.Data)) || m.Problem != "")
-}
-
 // Interim is the heads of the interim responses, one after the other.
 type Interim struct {
 	Count   int      `json:"count"`
@@ -160,13 +155,6 @@ type Times struct {
 	RequestEnd    time.Time `json:"request_end,omitzero"`
 	ResponseStart time.Time `json:"response_start,omitzero"`
 	ResponseEnd   time.Time `json:"response_end,omitzero"`
-}
-
-// A Note is a comment.
-type Note struct {
-	Actor string    `json:"actor" mask:"-"`
-	At    time.Time `json:"at"`
-	Text  string    `json:"text"`
 }
 
 // A Message is a part of a request or of a response.
@@ -252,237 +240,157 @@ func (r *ReadRequest) check(kind byte) error {
 
 var errSide = invalid(`the side is "request", "response", "interim", "leftover", "messages", "browser-request" or "browser-response"`)
 
+// read answers a selection, or describes the whole.
 func (p *reader) read(ctx context.Context, id int64, r ReadRequest) (*Reading, error) {
-	exchange, err := p.store.Exchange(ctx, id)
+	s, err := p.sides(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	line := newExchange(exchange)
+	line := newExchange(s.exchange)
 	v := &Reading{Exchange: &line}
-	responses, err := p.store.Responses(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	resp := final(responses)
-	req, err := p.request(ctx, id, resp)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-	leftover, err := p.store.Leftover(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	interim := p.interim(responses)
-	sent, received, err := p.store.BrowserSide(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	messages, err := p.store.CountMessages(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	sides := []struct {
-		name    string
-		message *message
-		view    **Message
-	}{{sideRequest, req, &v.Request}, {sideResponse, resp, &v.Response}}
 	length := r.Length
 	if length == 0 {
 		length = readBudget
 	}
-
 	switch {
-	case r.Side == sideInterim && interim == nil, r.Side == sideLeftover && leftover == nil, r.Side == sideMessages && messages < max(r.Message, 1):
+	case r.Side == sideInterim && s.interim == nil, r.Side == sideLeftover && s.leftover == nil, r.Side == sideMessages && s.messages < max(r.Message, 1):
 		return nil, invalid("%s has no %s", r.ID, strings.TrimSuffix(r.Side, "s"))
-	case r.Side == sideBrowserRequest && sent == nil, r.Side == sideBrowserResponse && received == nil:
+	case r.Side == sideBrowserRequest && s.sent == nil, r.Side == sideBrowserResponse && s.received == nil:
 		return nil, invalid("%s has no %s of its own: no rule changed it", r.ID, r.Side)
 	case r.Grep != "":
-		v.Matches, v.Found = []Match{}, new(int)
-		wanted := func(side string) bool { return r.Side == "" || r.Side == side }
-		for _, side := range sides {
-			if side.message != nil && wanted(side.name) {
-				content, _, _ := p.body(side.message)
-				v.grep(side.name, viewHead, p.head(side.message), r)
-				v.grep(side.name, viewBody, content, r)
-			}
-		}
-		if interim != nil && wanted(sideInterim) {
-			v.grep(sideInterim, "", interim.bytes, r)
-		}
-		if leftover != nil && wanted(sideLeftover) {
-			data, _ := p.leftover(leftover)
-			v.grep(sideLeftover, "", data, r)
-		}
-		if sent != nil && wanted(sideBrowserRequest) {
-			v.grep(sideBrowserRequest, "", p.form(sent, false), r)
-		}
-		if received != nil && wanted(sideBrowserResponse) {
-			v.grep(sideBrowserResponse, "", p.form(received, true), r)
-		}
-		if messages == 0 || !wanted(sideMessages) {
-			return v, nil
-		}
-		return v, p.store.Messages(ctx, id, 1, func(m store.Message) bool {
-			shown := len(v.Matches)
-			v.grep(sideMessages, "", p.messageData(m), r)
-			for i := range v.Matches[shown:] {
-				v.Matches[shown+i].Message = m.Number
-			}
-			return ctx.Err() == nil
-		})
+		return v, p.grepSides(ctx, s, v, r)
 	case r.Side == sideBrowserRequest:
-		v.BrowserRequest = p.browserForm(sent, false, r.From, length)
-		return v, nil
+		v.BrowserRequest = p.browserForm(s.sent, false, r.From, length)
 	case r.Side == sideBrowserResponse:
-		v.BrowserResponse = p.browserForm(received, true, r.From, length)
-		return v, nil
+		v.BrowserResponse = p.browserForm(s.received, true, r.From, length)
 	case r.Side == sideMessages && r.Message > 0:
-		v.Messages = &Messages{Count: messages, Shown: []WebSocketMessage{}}
+		v.Messages = &Messages{Count: s.messages, Shown: []WebSocketMessage{}}
 		return v, p.store.Messages(ctx, id, r.Message, func(m store.Message) bool {
 			v.Messages.Shown = append(v.Messages.Shown, p.webSocketMessage(m, r.From, length))
 			return false
 		})
 	case r.Side == sideMessages:
-		v.Messages, err = p.messages(ctx, id, messages, r.From, readBudget)
+		v.Messages, err = p.messages(ctx, id, s.messages, r.From, readBudget)
 		return v, err
 	case r.Side == sideInterim:
-		v.Interim = interim.view(r.From, length)
-		return v, nil
+		v.Interim = s.interim.view(r.From, length)
 	case r.Side == sideLeftover:
-		v.Leftover = p.leftoverExcerpt(leftover, r.From, length)
-		return v, nil
+		v.Leftover = p.leftoverExcerpt(s.leftover, r.From, length)
 	case r.JSON != "":
-		from := resp
+		from := s.response
 		if r.Side == sideRequest {
-			from = req
+			from = s.request
 		}
 		if from == nil {
 			return nil, invalid("%s has no such message", r.ID)
 		}
-		content, _, problem := from.content()
-		place, err := jsonValue(content, r.JSON)
-		if err != nil {
+		if v.Value, err = p.jsonExcerpt(from, r.JSON, r.From, length); err != nil {
 			return nil, err
 		}
-		// A secret may be a number, whose label is no JSON: it is masked last.
-		// The content comes first: it teaches the names of the values that it has.
-		whole, value := p.masked(content, false), content[place.Start:place.End]
-		if !p.masked(value, false).Changed() && whole.Hides(place.Start, place.End) {
-			return nil, invalid("the value at %s is a piece of a secret", r.JSON)
-		}
-		v.Value = excerpt(p.text(value, false), r.From, length)
-		v.Value.Problem = problem
-		return v, nil
 	case r.View != "":
-		for _, side := range sides {
-			asked := r.Side == side.name || r.Side == "" && (r.View == viewHead || side.name == sideResponse)
-			if side.message != nil && asked {
+		for _, side := range s.main(v) {
+			if r.Side == side.name || r.Side == "" && (r.View == viewHead || side.name == sideResponse) {
 				*side.view = p.view(side.message, r.View, r.From, length)
 			}
 		}
-		return v, nil
+	default:
+		if err := p.overview(ctx, s, v, r.Side); err != nil {
+			return nil, err
+		}
 	}
+	return v, nil
+}
 
-	if v.Hooks, v.MoreHooks, err = p.hooksOf(ctx, store.HookFilter{Exchange: id}); err != nil {
+// jsonExcerpt is a part of a value in the body of a message.
+func (p *reader) jsonExcerpt(m *message, path string, from, length int) (*Excerpt, error) {
+	content, _, problem := m.content()
+	place, err := jsonValue(content, path)
+	if err != nil {
 		return nil, err
+	}
+	// A secret may be a number, whose label is no JSON: it is masked last.
+	// The content comes first: it teaches the names of the values that it has.
+	whole, value := p.masked(content, false), content[place.Start:place.End]
+	if !p.masked(value, false).Changed() && whole.Hides(place.Start, place.End) {
+		return nil, invalid("the value at %s is a piece of a secret", path)
+	}
+	v := excerpt(p.text(value, false), from, length)
+	v.Problem = problem
+	return v, nil
+}
+
+// overview describes the exchange, with the start of each side, or of the one asked for.
+func (p *reader) overview(ctx context.Context, s *sides, v *Reading, only string) (err error) {
+	id := s.exchange.ID
+	if v.Hooks, v.MoreHooks, err = p.hooksOf(ctx, store.HookFilter{Exchange: id}); err != nil {
+		return err
 	}
 	if v.Secrets, _, err = p.named(ctx, id); err != nil {
-		return nil, err
+		return err
 	}
-	for base := exchange.Base; base != 0 && len(v.Chain) < maxChain; {
+	for base := s.exchange.Base; base != 0 && len(v.Chain) < maxChain; {
 		e, err := p.store.Exchange(ctx, base)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		v.Chain = append(v.Chain, newExchange(e))
 		base = e.Base
 	}
 	v.Times = &Times{}
-	if req != nil {
-		v.Times.RequestStart, v.Times.RequestEnd = req.start, req.end
+	if s.request != nil {
+		v.Times.RequestStart, v.Times.RequestEnd = s.request.start, s.request.end
 	}
-	if resp != nil {
-		v.Times.ResponseStart, v.Times.ResponseEnd = resp.start, resp.end
+	if s.response != nil {
+		v.Times.ResponseStart, v.Times.ResponseEnd = s.response.start, s.response.end
 	}
 	notes, err := p.store.Notes(ctx, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, n := range notes {
 		v.Notes = append(v.Notes, Note(n))
 	}
-	if exchange.Sequence == 0 && exchange.Connection != 0 {
-		connection, err := p.store.Connection(ctx, exchange.Connection)
+	if s.exchange.Sequence == 0 && s.exchange.Connection != 0 {
+		connection, err := p.store.Connection(ctx, s.exchange.Connection)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		v.Connection = &BrowserConnection{Remote: connection.Remote, TLS: connection.TLS}
 	}
-	if r.Side == "" {
-		if sent != nil {
-			v.BrowserRequest = p.browserForm(sent, false, 0, headBudget/2)
+	if only == "" {
+		if s.sent != nil {
+			v.BrowserRequest = p.browserForm(s.sent, false, 0, headBudget/2)
 		}
-		if received != nil {
-			v.BrowserResponse = p.browserForm(received, true, 0, headBudget/2)
+		if s.received != nil {
+			v.BrowserResponse = p.browserForm(s.received, true, 0, headBudget/2)
 		}
-		if messages > 0 {
-			if v.Messages, err = p.messages(ctx, id, messages, 1, answerBudget); err != nil {
-				return nil, err
+		if s.messages > 0 {
+			if v.Messages, err = p.messages(ctx, id, s.messages, 1, answerBudget); err != nil {
+				return err
 			}
 		}
 	}
-	if r.Side != sideRequest {
-		if interim != nil {
-			v.Interim = interim.view(0, minExcerpt)
+	if only != sideRequest {
+		if s.interim != nil {
+			v.Interim = s.interim.view(0, minExcerpt)
 		}
-		if leftover != nil {
-			v.Leftover = p.leftoverExcerpt(leftover, 0, minExcerpt)
+		if s.leftover != nil {
+			v.Leftover = p.leftoverExcerpt(s.leftover, 0, minExcerpt)
 		}
 	}
-	for _, side := range sides {
-		if side.message == nil || r.Side != "" && r.Side != side.name {
+	for _, side := range s.main(v) {
+		if only != "" && only != side.name {
 			continue
 		}
 		budget := readBudget - 2*headBudget
-		if r.Side != "" {
+		if only != "" {
 			budget = readBudget - headBudget
 		}
 		view := p.view(side.message, viewHead, 0, headBudget)
 		view.Body = p.view(side.message, viewBody, 0, budget).Body
 		*side.view = view
 	}
-	return v, nil
-}
-
-// messages returns those from a number, while they fit in a budget.
-func (p *reader) messages(ctx context.Context, id int64, count, from, budget int) (*Messages, error) {
-	// line is what each one takes beside its content.
-	const line = 60
-	v := &Messages{Count: count, Shown: []WebSocketMessage{}}
-	err := p.store.Messages(ctx, id, from, func(m store.Message) bool {
-		shown := p.webSocketMessage(m, 0, minExcerpt)
-		if budget -= shown.Content.Length() + line; budget < 0 && len(v.Shown) > 0 {
-			return false
-		}
-		v.Shown = append(v.Shown, shown)
-		return true
-	})
-	return v, err
-}
-
-func (v *reader) browserForm(stored *store.Request, response bool, from, length int) *BrowserForm {
-	f := &BrowserForm{Excerpt: excerpt(v.form(stored, response), from, length)}
-	if kept := int64(len(stored.Bytes)); stored.Size > kept {
-		f.Problem = fmt.Sprintf("only the first %d of %d bytes were kept", kept, stored.Size)
-	}
-	if response {
-		parsed := parseResponse(stored.Bytes, stored.Listing, "")
-		f.BodyUnchanged = !parsed.Complete && len(parsed.Body.Bytes) == 0
-	} else {
-		parsed := parseRequest(stored.Bytes, stored.Listing)
-		f.BodyUnchanged = !parsed.Complete && len(parsed.Body.Bytes) == 0
-	}
-	return f
+	return nil
 }
 
 func (r *reader) view(m *message, name string, from, length int) *Message {
@@ -497,41 +405,6 @@ func (r *reader) view(m *message, name string, from, length int) *Message {
 		v.Body.Encoding, v.Body.Problem = encoding, problem
 	}
 	return v
-}
-
-// interimHeads is the heads of the interim responses, one after the other.
-type interimHeads struct {
-	count   int
-	bytes   []byte
-	notices []Notice
-}
-
-func (v *reader) interim(responses []store.Response) *interimHeads {
-	var all interimHeads
-	for i := range responses {
-		if !responses[i].Interim {
-			continue
-		}
-		all.count++
-		head := v.masked(responses[i].Head, false)
-		for _, n := range newNotices(newResponse(&responses[i]).Notices) {
-			n.Offset = head.Offset(n.Offset) + len(all.bytes)
-			if at := slices.IndexFunc(all.notices, func(known Notice) bool { return known.Kind == n.Kind }); at >= 0 {
-				all.notices[at].Count += n.Count
-			} else {
-				all.notices = append(all.notices, n)
-			}
-		}
-		all.bytes = append(all.bytes, head.Bytes...)
-	}
-	if all.count == 0 {
-		return nil
-	}
-	return &all
-}
-
-func (h *interimHeads) view(from, length int) *Interim {
-	return &Interim{Count: h.count, Heads: excerpt(h.bytes, from, length), Notices: h.notices}
 }
 
 // grep adds the places where the text is. It counts them all, and keeps some from
@@ -577,160 +450,4 @@ func jsonValue(document []byte, path string) (place jsonpath.Place, err error) {
 		return place, invalid("%s", err)
 	}
 	return places[len(places)-1], nil
-}
-
-// Raw is the bytes of a side of an exchange as they were on the wire.
-type Raw struct {
-	Data []byte
-	// Cut is true when the end was not kept.
-	Cut bool
-	// Note says why the bytes are not the exact ones: secrets are masked for an
-	// agent, and HTTP/2 has no text form.
-	Note string
-}
-
-// Raw returns the bytes of a side of an exchange. With the side "messages",
-// number is that of the one to return.
-func (s *Service) Raw(ctx context.Context, actor, id, side string, number int) (raw Raw, err error) {
-	if (side == sideMessages) != (number > 0) {
-		return raw, invalid("the side \"messages\" goes with the number of one of them, from 1")
-	}
-	exchange, err := parseExchangeID(id)
-	if err != nil {
-		return raw, err
-	}
-	ctx, v, done, err := enter(ctx, s, actor, &raw, &err)
-	if err != nil {
-		return raw, err
-	}
-	defer done()
-	known, err := v.store.Exchange(ctx, exchange)
-	if err != nil {
-		return raw, wrap(err, id)
-	}
-	defer func() {
-		if known.Streams() && len(raw.Data) > 0 {
-			raw.Note = strings.TrimSuffix(noteListing+"; "+raw.Note, "; ")
-		}
-	}()
-	absent := func(what string) (Raw, error) {
-		return Raw{}, &Error{Kind: KindNotFound, Message: fmt.Sprintf("%s has no %s in this project", id, what)}
-	}
-	fail := func(err error) (Raw, error) { return Raw{}, wrap(err, id) }
-	one := func(m *message) (Raw, error) {
-		raw.Data, raw.Note = v.raw(m)
-		raw.Cut = m.size > m.kept
-		return raw, nil
-	}
-	switch side {
-	case sideRequest:
-		stored, err := v.store.Request(ctx, exchange)
-		if errors.Is(err, store.ErrNotFound) {
-			return absent("request")
-		}
-		if err != nil {
-			return fail(err)
-		}
-		m := newRequest(parseRequest(stored.Bytes, stored.Listing), stored)
-		m.record = stored.Bytes // whatever the parser thinks of its end
-		return one(m)
-	case sideMessages:
-		found := false
-		err := v.store.Messages(ctx, exchange, number, func(m store.Message) bool {
-			raw, found = Raw{Data: v.messageData(m), Cut: m.Size > int64(len(m.Data))}, true
-			if !bytes.Equal(raw.Data, m.Data) {
-				raw.Note = noteMasked
-			}
-			return false
-		})
-		if err == nil && !found {
-			return absent(fmt.Sprintf("message %d", number))
-		}
-		return raw, wrap(err, id)
-	case sideBrowserRequest, sideBrowserResponse:
-		form, received, err := v.store.BrowserSide(ctx, exchange)
-		if err != nil {
-			return fail(err)
-		}
-		if side == sideBrowserResponse {
-			form = received
-		}
-		if form == nil {
-			return Raw{}, &Error{Kind: KindNotFound, Message: fmt.Sprintf("%s has no %s of its own: no rule changed it", id, side)}
-		}
-		raw = Raw{Data: v.form(form, side == sideBrowserResponse), Cut: form.Size > int64(len(form.Bytes))}
-		if !bytes.Equal(raw.Data, form.Bytes) {
-			raw.Note = noteMasked
-		}
-		return raw, nil
-	case sideLeftover:
-		leftover, err := v.store.Leftover(ctx, exchange)
-		if err != nil {
-			return fail(err)
-		}
-		if leftover == nil {
-			return absent("leftover")
-		}
-		raw.Data, raw.Note = v.leftover(leftover)
-		raw.Cut = leftover.Size > int64(len(leftover.Bytes))
-		return raw, nil
-	case sideResponse, sideInterim, "":
-		responses, err := v.store.Responses(ctx, exchange)
-		if err != nil {
-			return fail(err)
-		}
-		if side == sideInterim {
-			interim := v.interim(responses)
-			if interim == nil {
-				return absent("interim response")
-			}
-			return Raw{Data: interim.bytes}, nil
-		}
-		stored := finalResponse(responses)
-		if stored == nil {
-			return absent("response")
-		}
-		m := newResponse(stored)
-		m.record = stored.Raw()
-		return one(m)
-	}
-	return Raw{}, errSide
-}
-
-// A NoteRequest comments or tags an exchange.
-type NoteRequest struct {
-	ID    string   `json:"id"`
-	Text  string   `json:"text,omitzero"`
-	Tag   []string `json:"tag,omitempty"`
-	Untag []string `json:"untag,omitempty"`
-}
-
-// Note adds a comment and tags to an exchange, and returns its line.
-func (s *Service) Note(ctx context.Context, actor string, r NoteRequest) (answer *Exchange, err error) {
-	id, err := parseExchangeID(r.ID)
-	if err != nil {
-		return nil, err
-	}
-	if r.Text == "" && len(r.Tag) == 0 && len(r.Untag) == 0 {
-		return nil, invalid("give a text, or a tag to add or remove")
-	}
-	for _, tag := range r.Tag {
-		if tag == "" || len(tag) > 100 || strings.ContainsAny(tag, " \t\r\n,") {
-			return nil, invalid("%q cannot be a tag: it is one word, without a comma", tag)
-		}
-	}
-	ctx, p, done, err := enter(ctx, s, actor, &answer, &err)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	if err := p.store.Annotate(id, actor, store.Annotation{Text: r.Text, Tag: r.Tag, Untag: r.Untag}); err != nil {
-		return nil, wrap(err, r.ID)
-	}
-	e, err := p.store.Exchange(ctx, id)
-	if err != nil {
-		return nil, wrap(err, r.ID)
-	}
-	line := newExchange(e)
-	return &line, nil
 }

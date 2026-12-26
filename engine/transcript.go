@@ -146,3 +146,108 @@ type Observer interface {
 	// during the call only.
 	Received(connection int, data []byte, at time.Time)
 }
+
+// A StreamTranscript is what the streams of a connection of HTTP/2 carried, each
+// way and in its order. [Run] reads its results from one; a caller that kept the
+// parts, through a [StreamObserver] for example, reads them the same way.
+type StreamTranscript struct{ Sent, Received []StreamPart }
+
+// Read makes an exchange of each stream, in the order of their first bytes.
+func (t *StreamTranscript) Read() Reading {
+	type half struct {
+		heads      [][]Field
+		trailers   []Field
+		interim    []StreamPart
+		body       []byte
+		start, end time.Time
+		answers    int // heads that are final
+		complete   bool
+	}
+	type both struct {
+		sent, received half
+		reset          string
+	}
+	var order []uint32
+	streams := map[uint32]*both{}
+	stream := func(id uint32) *both {
+		if streams[id] == nil {
+			streams[id] = &both{}
+			order = append(order, id)
+		}
+		return streams[id]
+	}
+	add := func(h *half, p StreamPart, response bool) {
+		if p.Kind == PartHead {
+			if response && h.answers == 0 && isInterim(p.Fields) && !p.End {
+				h.interim = append(h.interim, p)
+				return
+			}
+			if h.answers++; h.answers == 1 {
+				h.heads, h.start = append(h.heads, p.Fields), p.Start
+			} else {
+				h.trailers = append(h.trailers, p.Fields...)
+			}
+		}
+		if h.start.IsZero() {
+			h.start = p.Start
+		}
+		h.body, h.end = append(h.body, p.Data...), p.At
+		h.complete = h.complete || p.End
+	}
+	for _, p := range t.Sent {
+		if p.Kind != PartReset {
+			add(&stream(p.Stream).sent, p, false)
+		}
+	}
+	for _, p := range t.Received {
+		s := stream(p.Stream)
+		if p.Kind != PartReset {
+			add(&s.received, p, true)
+		} else if s.reset == "" {
+			s.reset = p.Reason
+		}
+	}
+	var r Reading
+	for _, id := range order {
+		s := streams[id]
+		e := Exchange{Stream: id, Reset: s.reset}
+		method := ""
+		if q := &s.sent; !q.start.IsZero() || len(q.heads) > 0 || q.body != nil {
+			l := newListing(first(q.heads), q.trailers, q.body)
+			e.Request = l.request(q.complete)
+			e.Request.Start, e.Request.End = q.start, q.end
+			method = e.Request.Method.String()
+		}
+		for _, p := range s.received.interim {
+			l := newListing(p.Fields, nil, nil)
+			resp := l.response(method, true)
+			resp.Start, resp.End = p.Start, p.At
+			e.Interim = append(e.Interim, resp)
+		}
+		if a := &s.received; a.answers > 0 || a.body != nil || a.complete {
+			l := newListing(first(a.heads), a.trailers, a.body)
+			e.Response = l.response(method, a.complete)
+			e.Response.Start, e.Response.End = a.start, a.end
+			e.Assumed = e.Request == nil || e.Response.Start.Before(e.Request.Start)
+		}
+		r.Exchanges = append(r.Exchanges, e)
+	}
+	return r
+}
+
+func first(heads [][]Field) []Field {
+	if len(heads) == 0 {
+		return nil
+	}
+	return heads[0]
+}
+
+// A StreamObserver is an [Observer] that follows the connections of HTTP/2 too. One
+// that is not only gets the writes of these. Those of a [Submit] have its request
+// in the form of the wire.
+type StreamObserver interface {
+	Observer
+	// ReceivedPart is called with what came, in its order. The data is valid during the
+	// call only.
+	ReceivedPart(connection int, part StreamPart)
+}

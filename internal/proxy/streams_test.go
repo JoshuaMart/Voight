@@ -20,17 +20,6 @@ import (
 	"github.com/JoshuaMart/voight/engine"
 )
 
-// A recordedStream keeps what a stream tells.
-type recordedStream struct {
-	id uint32
-
-	mu       sync.Mutex
-	request  []byte // its listing, without the trailers
-	log      []string
-	received []byte
-	outcome  string
-}
-
 func (r *record) Stream(id uint32, fields []engine.Field, original []byte, notes []string) StreamRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -40,59 +29,6 @@ func (r *record) Stream(id uint32, fields []engine.Field, original []byte, notes
 	}
 	r.streams = append(r.streams, s)
 	return s
-}
-
-func (s *recordedStream) add(format string, args ...any) {
-	s.log = append(s.log, fmt.Sprintf(format, args...))
-}
-
-func (s *recordedStream) Exchange() int64 { return 1 }
-
-func (s *recordedStream) Sending(data []byte, trailers []engine.Field) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.request = append(s.request, data...)
-	if len(trailers) > 0 {
-		s.add("sent trailers %v", trailers)
-	}
-}
-
-func (s *recordedStream) Sent(complete bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !complete {
-		s.add("not sent whole")
-	}
-}
-
-func (s *recordedStream) Response(head engine.StreamHead, changed []byte, notes []string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.add("response %v", head.Fields)
-	if len(notes) > 0 {
-		s.add("rules %q to %q", notes, changed)
-	}
-}
-
-func (s *recordedStream) Receiving(data []byte, trailers []engine.Field, end bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.received = append(s.received, data...)
-	if len(trailers) > 0 {
-		s.add("trailers %v", trailers)
-	}
-	if end {
-		s.add("received")
-	}
-}
-
-func (s *recordedStream) Close(outcome, reset string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.outcome != "" {
-		s.add("closed twice")
-	}
-	s.outcome = strings.TrimSpace(outcome + " " + reset)
 }
 
 // stream waits for the end of the record of one.

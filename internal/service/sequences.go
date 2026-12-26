@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/store"
 )
 
@@ -120,4 +121,149 @@ func newSpan(s store.Span, start time.Time) *Span {
 		return nil
 	}
 	return &v
+}
+
+// A Sequence is a sequence with what became of it.
+type Sequence struct {
+	ID         string    `json:"id" mask:"-"`
+	Actor      string    `json:"actor" mask:"-"`
+	At         time.Time `json:"at"`
+	Scheme     string    `json:"scheme" mask:"-"`
+	Host       string    `json:"host" mask:"-"`
+	Port       int       `json:"port"`
+	Outcome    string    `json:"outcome" mask:"-"` // "running" while it runs, "unwritten" when its results wait to be recorded
+	Error      string    `json:"error,omitzero"`
+	DurationMS float64   `json:"duration_ms"`
+	// WaitedMS is how long the rate held the sequence back.
+	WaitedMS    float64      `json:"waited_ms,omitzero"`
+	Connections []Connection `json:"connections"`
+	Exchanges   []Answer     `json:"exchanges"`
+	// NotDetailed is how many of the exchanges, the last ones, come without their
+	// notices and their body.
+	NotDetailed int `json:"not_detailed,omitzero"`
+	// Hooks are those sent in no request that could be read, and MoreHooks how many
+	// are left out.
+	Hooks     []Hook `json:"hooks,omitempty"`
+	MoreHooks int    `json:"more_hooks,omitzero"`
+}
+
+// A Connection is a connection with what became of its steps.
+type Connection struct {
+	ID       string     `json:"id"`
+	Protocol string     `json:"protocol,omitzero" mask:"-"` // "h2", or absent for HTTP/1.1
+	Remote   string     `json:"remote,omitzero"`
+	TLS      *store.TLS `json:"tls,omitzero"`
+	Outcome  string     `json:"outcome,omitzero" mask:"-"`
+	Error    string     `json:"error,omitzero"`
+	OpenMS   float64    `json:"open_ms,omitzero"` // to open it, TLS included
+	// ReadyMS is when it was open, from the start of the sequence.
+	ReadyMS *float64 `json:"ready_ms,omitzero"`
+	Steps   []Step   `json:"steps"`
+	// Exchanges are the identifiers of those of the connection.
+	Exchanges []string `json:"exchanges,omitempty" mask:"-"`
+	// Unparsed is how many bytes were sent in which no request was read, such as
+	// those of a tunnel.
+	Unparsed int64 `json:"unparsed,omitzero"`
+	// Leftover is the start of what came after the last response asked for. The
+	// whole is read with LeftoverExchange.
+	Leftover         *Excerpt `json:"leftover,omitzero"`
+	LeftoverExchange string   `json:"leftover_exchange,omitzero" mask:"-"`
+}
+
+// A Step is a step with what became of it.
+type Step struct {
+	Kind string `json:"kind" mask:"-"`
+	store.StepDetail
+	Outcome string `json:"outcome,omitzero" mask:"-"`
+	Error   string `json:"error,omitzero"`
+	// StartMS and EndMS count from the start of the sequence. They are absent for a
+	// step that did not run, or that a crash hid.
+	StartMS *float64 `json:"start_ms,omitzero"`
+	EndMS   *float64 `json:"end_ms,omitzero"`
+	Got     int      `json:"got,omitzero"`     // responses read
+	Size    int64    `json:"size,omitzero"`    // bytes to send, of the listing for a request in HTTP/2
+	Written *int64   `json:"written,omitzero"` // bytes sent, absent when unknown
+	Writes  int      `json:"writes,omitzero"`
+	// Those of HTTP/2: the stream opened, and what the step found. More than one
+	// packet for the ends that a release sends is no single-packet attack.
+	Stream uint32 `json:"stream,omitzero"`
+	store.StepFinding
+}
+
+// sequence loads what was recorded: the answer to a send is what a later read
+// gives.
+func (p *reader) sequence(ctx context.Context, id int64) (*Sequence, error) {
+	stored, err := p.store.Sequence(ctx, id)
+	if err != nil {
+		return nil, wrap(err, sequenceID(id))
+	}
+	v := &Sequence{
+		ID: sequenceID(id), Actor: stored.Actor, At: stored.At, Scheme: stored.Scheme, Host: stored.Host, Port: stored.Port,
+		Outcome: stored.Outcome, Error: stored.Error, Connections: []Connection{}, Exchanges: []Answer{},
+	}
+	if stored.End.IsZero() && stored.Outcome == "" {
+		v.Outcome = "running"
+	} else if !stored.End.IsZero() {
+		v.DurationMS = toMillis(stored.End.Sub(stored.At))
+	}
+	for _, c := range stored.Connections {
+		connection := newConnection(c, stored)
+		if c.Leftover != 0 {
+			leftover, err := p.store.Leftover(ctx, c.Leftover)
+			if err != nil {
+				return nil, wrap(err, sequenceID(id))
+			}
+			if leftover != nil {
+				connection.Leftover, connection.LeftoverExchange = p.leftoverExcerpt(leftover, 0, minExcerpt), exchangeID(c.Leftover)
+			}
+		}
+		v.Connections = append(v.Connections, connection)
+	}
+	if v.Hooks, v.MoreHooks, err = p.hooksOf(ctx, store.HookFilter{Sequence: id, Loose: true}); err != nil {
+		return nil, wrap(err, "")
+	}
+	spans, err := p.store.Spans(ctx, id)
+	if err != nil {
+		return nil, wrap(err, sequenceID(id))
+	}
+	v.NotDetailed = max(0, len(stored.Exchanges)-maxDetailed)
+	budget := max(answerBudget/max(1, len(stored.Exchanges)), minExcerpt)
+	for i, e := range stored.Exchanges {
+		answer := Answer{Exchange: newExchange(e), Span: newSpan(spans[e.ID], stored.At)}
+		if i < maxDetailed {
+			if err := p.detail(ctx, &answer, e.ID, budget, 0); err != nil {
+				return nil, wrap(err, exchangeID(e.ID))
+			}
+		}
+		v.Exchanges = append(v.Exchanges, answer)
+	}
+	return v, nil
+}
+
+func newConnection(c store.Connection, s *store.Sequence) Connection {
+	v := Connection{ID: c.Name, Remote: c.Remote, TLS: c.TLS, Outcome: c.Outcome, Error: c.Error, Steps: []Step{}, Unparsed: c.Unparsed}
+	if c.Protocol == engine.ProtocolHTTP2 {
+		v.Protocol = c.Protocol
+	}
+	if !c.Ready.IsZero() {
+		ready := toMillis(c.Ready.Sub(s.At))
+		v.OpenMS, v.ReadyMS = toMillis(c.Ready.Sub(c.Dialed)), &ready
+	}
+	for _, t := range c.Steps {
+		step := Step{Kind: t.Kind, StepDetail: t.Detail, Outcome: t.Outcome, Error: t.Error, Got: t.Responses, Size: t.Size, Writes: t.Writes, Stream: t.Stream, StepFinding: t.Found}
+		if !t.Start.IsZero() {
+			start, end := toMillis(t.Start.Sub(s.At)), toMillis(t.End.Sub(s.At))
+			step.StartMS, step.EndMS = &start, &end
+		}
+		if t.Size > 0 && t.Written >= 0 {
+			step.Written = &t.Written
+		}
+		v.Steps = append(v.Steps, step)
+	}
+	for _, e := range s.Exchanges {
+		if e.Connection == c.ID {
+			v.Exchanges = append(v.Exchanges, exchangeID(e.ID))
+		}
+	}
+	return v
 }

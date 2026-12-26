@@ -54,6 +54,42 @@ type SearchRequest struct {
 	Limit  int    `json:"limit,omitzero"` // 30 by default
 }
 
+// Asks implements [Asker].
+func (r SearchRequest) Asks() (about, what string) {
+	var w words
+	w.value("text", r.Text)
+	w.value("in", r.In)
+	w.flag("exact", r.Exact)
+	w.value("host", r.Host)
+	w.value("path", r.Path)
+	w.value("method", r.Method)
+	w.list("status", r.Status)
+	w.value("type", r.Type)
+	if r.Min != nil {
+		w.add("min size %d", *r.Min)
+	}
+	if r.Max != nil {
+		w.add("max size %d", *r.Max)
+	}
+	w.value("actor", r.Actor)
+	w.value("tag", r.Tag)
+	w.value("protocol", r.Protocol)
+	w.value("sequence", r.Sequence)
+	w.value("route", r.Route)
+	w.value("as", r.As)
+	if r.NotSent != nil {
+		w.add("not sent: %t", *r.NotSent)
+	}
+	if r.Callback != nil {
+		w.add("callback: %t", *r.Callback)
+	}
+	w.value("before", r.Before)
+	if r.Limit != defaultLimit {
+		w.number("limit", int64(r.Limit))
+	}
+	return "", w.String()
+}
+
 const (
 	defaultLimit = 30
 	maxLimit     = 1000

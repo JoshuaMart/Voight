@@ -42,6 +42,26 @@ type ReplayRequest struct {
 	Literal   bool  `json:"literal,omitzero"`
 }
 
+// Asks implements [Asker].
+func (r ReplayRequest) Asks() (about, what string) {
+	var w words
+	w.list("as", r.As)
+	w.edits(r.Edits)
+	if r.Raw != nil {
+		w.add("raw %s", requestLine(r.Raw, r.Protocol))
+	}
+	if r.Protocol != "" {
+		w.add("over %s", spoken(r.Protocol))
+	}
+	if r.Target != nil {
+		w.add("to %s", addressOf(r.Target))
+	}
+	w.flag("noise", r.Noise)
+	w.flag("literal", r.Literal)
+	w.reads(r.Responses, r.TimeoutMS)
+	return r.ID, w.String()
+}
+
 // A Replay is a sequence of one request, with what differs from the original.
 type Replay struct {
 	*Sequence
@@ -78,6 +98,16 @@ type CompareRequest struct {
 	NoiseFrom string `json:"noise_from,omitzero"`
 	// From is the first difference to show, to read on.
 	From int `json:"from,omitzero"`
+}
+
+// Asks implements [Asker].
+func (r CompareRequest) Asks() (about, what string) {
+	var w words
+	w.value("with", r.With)
+	w.flag("noise", r.Noise)
+	w.value("noise from", r.NoiseFrom)
+	w.number("from", int64(r.From))
+	return r.ID, w.String()
 }
 
 // A Comparison is what the second exchange has that the first one has not.
