@@ -10,6 +10,7 @@ export async function repeat(id: string, as = '') {
 
 /** Runs what a key does on a list, unless the key is for a field, a menu or a button. */
 export function keyed(event: KeyboardEvent, actions: Record<string, () => void>) {
+	if (event.defaultPrevented) return; // a list that drops down took it, and the focus stays on its button
 	const target = event.target as HTMLElement;
 	if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[role=dialog], [role=menu]')) return;
 	if (/^(INPUT|TEXTAREA)$/.test(target.tagName)) {
