@@ -11,6 +11,7 @@ What must be proven, and how.
 | Front and back servers in Docker | Desync tests |
 | XBEN-066, which chains mitmproxy and HAProxy | The exit test of milestone 1 |
 | [bench/invoices](https://github.com/JoshuaMart/voight/tree/main/bench/invoices), a site of ours with one IDOR | The exit test of milestone 4, with Claude Code |
+| [bench/giftcard](https://github.com/JoshuaMart/voight/tree/main/bench/giftcard), a shop of ours with a race | The exit test of milestone 5: the single packet against two other ways |
 
 No test reaches a public host.
 
