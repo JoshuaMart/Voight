@@ -35,6 +35,7 @@ type lab struct {
 	outOfScope map[string]bool
 	hidden     map[string]bool
 	rules      *Ruleset
+	pause      Pause
 	records    []*record
 	unsent     []string
 	reports    []string
@@ -128,6 +129,14 @@ func (l *lab) Route(host string) (*Route, error) {
 		Context: l.ctx, Release: func() { l.mu.Lock(); l.released++; l.mu.Unlock() },
 		OutOfScope: l.outOfScope[host], Hidden: l.hidden[host],
 		Rules: func() *Ruleset { l.mu.Lock(); defer l.mu.Unlock(); return l.rules },
+		Break: func(method, path string) Pause {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if !strings.Contains(path, "held") {
+				return nil
+			}
+			return l.pause
+		},
 		Open: func(c Connection) Record {
 			l.mu.Lock()
 			defer l.mu.Unlock()
@@ -226,6 +235,18 @@ func (r *record) Request(q *engine.Request, data, original []byte, notes []strin
 		r.add("rules %q from %q", notes, original)
 	}
 	r.sent = append(r.sent, data...)
+}
+
+func (r *record) Exchange() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := int64(0)
+	for _, line := range r.log {
+		if strings.HasPrefix(line, "request ") {
+			n++
+		}
+	}
+	return n
 }
 
 func (r *record) Sending(data []byte) {

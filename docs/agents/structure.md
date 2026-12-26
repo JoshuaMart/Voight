@@ -21,9 +21,9 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `internal/service` | Every operation, one method each | All of the above |
 | `internal/text` | The answers as text, for the CLI and the agent | `service` |
 | `internal/api`, `internal/mcp`, `cmd/voight` | Transport only: decode, call the service, encode | `service`, `text` |
-| `internal/daemon` | The life of the process: folder, lock, token, authority, start, stop | `service`, `api`, `proxy` |
+| `internal/daemon` | The life of the process: folder, lock, token, authority, start, stop | `service`, `api`, `proxy`, `web` |
 | `bench/` | Vulnerable labs that the tests attack, each with its license | `engine` and `service`, from its test |
-| `web/` | The interface, embedded with `go:embed` | The API, over HTTP |
+| `web/` | The interface, and the Go handler that serves its files, embedded | The API, over HTTP. The handler: standard library |
 
 `engine` is the only package outside `internal/`, since another module cannot import what is under it. An imports test keeps it free of the rest.
 
@@ -35,6 +35,7 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `engine` returns results and writes nothing: no log, no file, no database | The caller decides what to record |
 | `service` is the only place that records and checks the scope. The proxy gets both as interfaces that `service` implements | A new transport cannot forget either |
 | An operation exists in `service` before it has a tool, a command, or a screen | The agent and the owner get the same behaviour |
+| A transport makes each operation through `service.Follow`. A new request type needs `Asks` | Otherwise the owner does not see [what the agent asked](store.md#calls) |
 | The daemon has one project open at a time. Changing project closes it and its connections | An identifier such as `e412` then means one thing for every client |
 | The daemon owns the project file; the CLI and MCP over stdio talk to the daemon | Two writers on one SQLite file, and two rate limiters on one host, would both be wrong |
 
@@ -82,11 +83,3 @@ The proxy port and the API port are distinct. A request through the proxy to eit
 | Changing project | The new file opens before the old one closes, so that a failure changes nothing. Refused while [results wait](store.md#full-disk). Once it has changed, a problem is a warning in the answer, never an error |
 
 No route creates, lists, or gives a token, nor the address and the key of Hookd: `voight agents` and `voight hookd` work on the files. The daemon reads them at each call, so a change needs no restart.
-
-## Web interface
-
-- SvelteKit with `adapter-static`, as a single-page app: `ssr = false` in the root layout and a fallback page that the Go server returns for unknown paths outside the API. No `+server`, `+page.server`, or `+layout.server` file: nothing runs them in production.
-- The build output is committed nowhere. `go:embed` fails on a missing folder, so a build without the interface needs a placeholder file.
-- It calls the same routes as the CLI and has no route of its own.
-- Live updates go through server-sent events: the push is one way.
-- Target content is attacker-controlled. Render it as text, or in an `iframe` with an empty `sandbox` attribute and a policy that blocks the network, since a rendered page would fetch its images outside the scope.

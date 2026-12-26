@@ -32,11 +32,14 @@ type upstream struct {
 	proxy   *Proxy
 	browser net.Conn
 	to      target
-	route   *Route
-	conn    *engine.Conn
-	record  Record
-	stop    func() bool   // of the watch on the route
-	done    chan struct{} // closed when no response will come
+	// destination and opened serve to connect again.
+	destination engine.Target
+	opened      Connection
+	route       *Route
+	conn        *engine.Conn
+	record      Record
+	stop        func() bool   // of the watch on the route
+	done        chan struct{} // closed when no response will come
 
 	mu        sync.Mutex
 	changed   sync.Cond
@@ -172,11 +175,15 @@ func (u *upstream) end(outcome, reason string) {
 
 // leave ends the connection, waits for its goroutine, and completes its record.
 func (u *upstream) leave(outcome, reason string) {
+	u.close(outcome, reason)
+	u.route.Release()
+}
+
+func (u *upstream) close(outcome, reason string) {
 	u.end(outcome, reason)
 	<-u.done
 	u.stop()
 	u.record.Close(u.outcome, u.reason)
-	u.route.Release()
 }
 
 // tell reports the rules that failed.
@@ -425,6 +432,7 @@ func (u *upstream) relay(messages *messageReader) {
 type nothing struct{}
 
 func (nothing) Request(*engine.Request, []byte, []byte, []string)         {}
+func (nothing) Exchange() int64                                           { return 0 }
 func (nothing) Sending([]byte)                                            {}
 func (nothing) Sent(bool)                                                 {}
 func (nothing) Response(*engine.Response, []byte, bool, []byte, []string) {}

@@ -253,6 +253,19 @@ func (r *RequestReader) ReadRequest() (*RequestStream, error) {
 // a CONNECT.
 func (r *RequestReader) Read(p []byte) (int, error) { return r.in.read(p) }
 
+// Wait waits for bytes that belong to no request read so far, without taking them:
+// [RequestReader.Buffered] has them. The error is that of the source, and [io.EOF]
+// when the client closed the connection.
+func (r *RequestReader) Wait() error {
+	switch {
+	case r.in.unread():
+		return ErrUnreadBody
+	case len(r.in.buf) > 0:
+		return nil
+	}
+	return r.in.fill()
+}
+
 // Buffered returns the bytes received that belong to no request read so far. They
 // are valid until the next read.
 func (r *RequestReader) Buffered() []byte { return r.in.buf }

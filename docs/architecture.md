@@ -26,12 +26,13 @@ L'agent et toi utilisez donc les mêmes opérations : ce qu'il fait, tu le vois 
 
 ## Lancer Voight
 
-`voight serve` démarre le démon et le proxy, jusqu'à Ctrl-C. Les autres commandes lui parlent : `send`, `sequence`, `search`, `read`, `note`, `configure`, `proxy`, `projects`. `voight help` les résume, et `--json` donne une réponse pour un script.
+`voight serve` démarre le démon et le proxy, jusqu'à Ctrl-C. Les autres commandes lui parlent : `send`, `sequence`, `search`, `read`, `note`, `configure`, `proxy`, `projects`. `voight ui` ouvre l'interface dans ton navigateur. `voight help` les résume, et `--json` donne une réponse pour un script.
 
 | Fichier de `~/.voight` | Contenu |
 | --- | --- |
 | `projects/` | Un fichier par projet |
 | `token` | Ton jeton. Il donne tous les droits : ne le partage pas |
+| `ui.html` | La page que `voight ui` ouvre. Elle contient ton jeton : ne la partage pas non plus |
 | `authority.pem` | L'autorité du proxy, avec sa clé privée. Qui l'a peut lire le HTTPS du navigateur qui l'accepte |
 
 Tout ce dossier est lisible par toi seul. La variable `VOIGHT_HOME` en choisit un autre.

@@ -46,6 +46,8 @@ func (s *recordedStream) add(format string, args ...any) {
 	s.log = append(s.log, fmt.Sprintf(format, args...))
 }
 
+func (s *recordedStream) Exchange() int64 { return 1 }
+
 func (s *recordedStream) Sending(data []byte, trailers []engine.Field) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

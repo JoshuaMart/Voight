@@ -325,7 +325,8 @@ func TestFormats(t *testing.T) {
 
 	// An older file runs what it lacks, and keeps its content.
 	first := []string{"CREATE TABLE sequence (id INTEGER PRIMARY KEY, actor TEXT, at INT, scheme TEXT, host TEXT, port INT, ended_at INT, base_id INT); INSERT INTO sequence (id, ended_at) VALUES (7, 1)" +
-		"; CREATE TABLE connection (id INT, sequence_id INT, actor TEXT, dialed_at INT, connected_at INT, ready_at INT, ended_at INT, scheme TEXT, host TEXT, port INT)"}
+		"; CREATE TABLE connection (id INT, sequence_id INT, actor TEXT, dialed_at INT, connected_at INT, ready_at INT, ended_at INT, scheme TEXT, host TEXT, port INT)" +
+		"; CREATE TABLE call (at INT, ended_at INT, error TEXT)"}
 	s := must[*Store](t)(open(path, true, first))
 	s.Close()
 	if _, err := open(path, false, append(first, "ALTER TABLE sequence ADD COLUMN x INT", "broken")); err == nil {

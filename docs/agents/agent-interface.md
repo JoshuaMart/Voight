@@ -27,7 +27,7 @@ The CLI mirrors the tools with the same names and prints the same text, with `--
 
 `read` also takes a sequence (`s7`) and gives its steps. Other parts of an exchange are read as bytes: its interim responses, the leftover that came after it, and what the browser had when a rule changed a message. A WebSocket gives its messages, numbered. A search covers them all. The answer to a send is read back from the store, so it is what a later `read` gives.
 
-`voight proxy` has no tool: it is the state of the proxy, and the certificate that the owner installs.
+`voight proxy`, `voight activity` and `voight sequences` have no tool: the first is for the owner's browser, the second shows the owner what the agents [asked](store.md#calls), and an agent finds a sequence through its exchanges in `search`.
 
 ## Answers
 
@@ -62,7 +62,7 @@ A refusal by the scope says that it is Voight's rule, or the agent takes it for 
 
 ## No permissions
 
-An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls: see [Masking](masking.md). A change made with `configure` is recorded with its [actor](store.md#actor).
+An agent may do everything the owner may, the scope included. The owner decided so: do not add roles, owner-only commands, or confirmations. [Breakpoints](breakpoints.md) are the one exception, to spare the agent a deadlock. A token identifies its holder and nothing more. What an agent does not get is a secret in clear, whatever it calls: see [Masking](masking.md). A change made with `configure` is recorded with its [actor](store.md#actor).
 
 An identity made from an exchange names that exchange and the fields to take, so that the agent creates it without reading the values.
 

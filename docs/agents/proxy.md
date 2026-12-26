@@ -45,7 +45,7 @@ A rule has a side, a part, an action, a text to find, a text to put, and conditi
 - A rule that fails lets the message through as it was. The exchange has the sentence, and `voight proxy` counts it.
 - When a rule changes a message, both forms are recorded, and the exchange shows the one the target sent or received. The other is read with the sides `browser-request` and `browser-response`, whose body is absent when only the head changed.
 
-Interim responses and WebSocket messages have no rule.
+Interim responses and WebSocket messages have no rule. The owner may also hold a request: see [Breakpoints](breakpoints.md).
 
 ## Recording {#recording}
 
@@ -75,7 +75,3 @@ After a 101, record messages and not frames: reassemble fragments and undo `perm
 - Without SNI, use the `CONNECT` host. An IP address goes in the IP field of the certificate, not the DNS one.
 - A browser that rejects the certificate fails after the handshake starts: report it with the host, since pinning looks like an outage otherwise.
 - The target's own certificate is not verified, since labs use self-signed ones. Record whether it was valid. On macOS the system judges, and may look for a missing certificate on the network.
-
-## Breakpoints
-
-For the interface: an agent that waits for a page held by itself would block. A held exchange has a deadline and leaves unchanged when it expires or when the interface disconnects.

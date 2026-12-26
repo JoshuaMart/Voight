@@ -1,0 +1,2 @@
+The build of the interface goes in site/, next to this file, which lets go:embed
+find the folder without a build.

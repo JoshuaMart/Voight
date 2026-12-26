@@ -96,7 +96,8 @@ func (s *Service) Route(host string) (*proxy.Route, error) {
 			defer p.mu.RUnlock()
 			return p.compiled
 		},
-		Open: func(c proxy.Connection) proxy.Record { return liveRecord{p.store.Live(opened(c))} },
+		Break: func(method, path string) proxy.Pause { return p.breaks.on(r.host, method, path) },
+		Open:  func(c proxy.Connection) proxy.Record { return liveRecord{p.store.Live(opened(c))} },
 		Unsent: func(c proxy.Connection, request []byte, reason string) {
 			p.store.Unsent(opened(c), request, reason)
 		},
@@ -177,6 +178,8 @@ type ProxyStatus struct {
 	// Address is empty when the proxy does not run.
 	Address     string `json:"address,omitzero"`
 	Connections int    `json:"connections"` // of the browser, open now
+	// Held is how many of its requests wait at a breakpoint.
+	Held int `json:"held,omitzero"`
 	Settings
 	// KeptConnections is as in a [Configuration].
 	KeptConnections int `json:"kept_connections,omitzero"`
@@ -255,7 +258,7 @@ func (s *Service) ProxyStatus(ctx context.Context, actor string, _ struct{}) (an
 	t := &p.traffic
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	v.Connections, v.NotShown = len(t.routes), t.others
+	v.Connections, v.NotShown, v.Held = len(t.routes), t.others, p.breaks.count()
 	for host, n := range t.ignored {
 		if v.treat(host) != ignoreIt {
 			continue // added since

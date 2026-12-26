@@ -15,6 +15,14 @@ Le mode structuré suffit pour presque tout, et il évite à l'agent de recopier
 
 Dans les deux cas, ce qui n'est pas modifié reste identique à l'original : ordre des en-têtes, casse, espaces.
 
+`voight replay e412 --set query:id=2 --dry-run` montre la requête modifiée et n'envoie rien.
+
+## Dans l'interface {#dans-l-interface}
+
+- « Structured » : une valeur part comme tu l'écris. Seul ce qui la couperait est encodé, comme une espace ou `&` dans un paramètre.
+- « Raw » : une longueur fausse est signalée, avec un bouton pour la corriger. Entrée écrit CRLF, et Maj+Entrée un LF seul, affiché `␊`.
+- Le compte se choisit à côté de l'envoi : celui d'origine, une [identité](identites.md), anonyme, ou tous côte à côte. Une requête modifiée en « Raw » n'a pas ce choix : écris-y `{{bob.cookie}}`.
+
 ## Conversions
 
 | Conversion | Ce qui se passe |
@@ -22,7 +30,6 @@ Dans les deux cas, ce qui n'est pas modifié reste identique à l'original : ord
 | GET vers POST | Les paramètres de l'URL passent dans le corps, et la longueur est ajoutée |
 | POST vers GET | Les champs du corps passent dans l'URL |
 | Formulaire, JSON, multipart, XML | Le corps est réécrit et le `Content-Type` suit |
-
 | HTTP/1.1 vers HTTP/2, ou l'inverse | La requête est réécrite dans l'autre version. Sans le demander, un rejeu garde celle de l'original |
 
 Certaines conversions perdent de l'information : un formulaire n'a ni nombres, ni objets imbriqués, et un fichier ne tient pas dans une URL. Voight fait un choix documenté et dit ce qui a été perdu, pour que l'agent ne conclue pas de travers.

@@ -20,7 +20,7 @@ Un scope est une liste d'hôtes autorisés et une liste d'hôtes exclus. Tu le d
 | Envoyé par l'agent, la CLI ou le repeater | Part, enregistré | Refusé, avec la raison |
 | Navigateur à travers le proxy | Déchiffré et enregistré | Passe sans être déchiffré ni enregistré |
 
-Quand du trafic du navigateur est ignoré, `voight proxy` liste les hôtes, et donne la commande pour les ajouter. Un changement de scope vaut pour les nouvelles connexions : relance le navigateur s'il en garde d'anciennes, Voight te dit combien.
+Quand du trafic du navigateur est ignoré, les réglages de l'UI et `voight proxy` listent les hôtes, pour les ajouter. Un changement de scope vaut pour les nouvelles connexions : relance le navigateur s'il en garde d'anciennes, Voight te dit combien.
 
 ## Réglages
 

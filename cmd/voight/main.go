@@ -16,9 +16,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,12 +44,14 @@ import (
 const usage = `Voight sends exact bytes, and remembers everything.
 
   voight serve                    run the daemon, until Ctrl-C
+  voight ui                       open the interface in your browser
   voight send URL                 send a well-formed request, read the answer
   voight send --to TARGET --raw FILE
                                   send the bytes of a file as they are, - for the input
   voight replay ID                send a recorded request again, changed or not
   voight compare ID ID            tell what differs between two answers
   voight sequence FILE            play connections and steps described in JSON
+  voight sequences                list the sequences, the last ones first
   voight search [TEXT]            find exchanges, the last ones first
   voight read ID                  read a part of an exchange (e412) or a sequence (s7)
   voight note ID [TEXT]           comment or tag an exchange
@@ -59,6 +63,7 @@ const usage = `Voight sends exact bytes, and remembers everything.
   voight oob [ID]                 read the callbacks that {{oob}} received, or wait for one
   voight hookd                    set the Hookd server that receives them, or check it
   voight agents                   list, create or remove the agents, and tell how to connect one
+  voight activity [AGENT]         show what the agents do and did, reads and failures included
   voight mcp --agent NAME         give the tools to an agent, over its input and output
   voight rebuild                  compute again what the history derives from the bytes
 
@@ -126,6 +131,7 @@ A value may name a secret for the same host, of an exchange or of an identity:
 hook, see voight oob --help.
   --as bob                        put the authentication of an identity first, or none
                                   with anonymous; several with commas, side by side
+  --dry-run                       show the request, and send nothing
 
 `
 
@@ -159,8 +165,8 @@ func usageError(format string, args ...any) error { return errUsage{fmt.Errorf(f
 // target, 1 for a failure, 2 for a wrong command line.
 func (c *cli) run(ctx context.Context, args []string) int {
 	commands := map[string]func(context.Context, *flag.FlagSet, []string) error{
-		"serve": c.serve, "send": c.send, "sequence": c.sequence, "search": c.search, "read": c.read,
-		"replay": c.replay, "compare": c.compare, "agents": c.agents, "mcp": c.mcp, "hookd": c.hookd, "oob": c.oob,
+		"serve": c.serve, "ui": c.ui, "send": c.send, "sequence": c.sequence, "sequences": c.sequences, "search": c.search, "read": c.read,
+		"replay": c.replay, "compare": c.compare, "agents": c.agents, "mcp": c.mcp, "hookd": c.hookd, "oob": c.oob, "activity": c.activity,
 		"note": c.note, "configure": c.configure, "proxy": c.proxy, "projects": c.projects, "rebuild": c.rebuild,
 	}
 	if len(args) == 0 || slices.Contains([]string{"help", "-h", "-help", "--help"}, args[0]) {
@@ -287,6 +293,31 @@ func (c *cli) serve(ctx context.Context, flags *flag.FlagSet, args []string) err
 	return daemon.Run(ctx, daemon.Options{
 		Home: home, Address: *address, Proxy: *through, Project: *project, Settings: settings(allowed, excluded, *rate), Log: c.stderr,
 	})
+}
+
+// ui opens the interface. The address with the token is in a private file: on the
+// command line of the browser, every program of the machine would see it.
+func (c *cli) ui(ctx context.Context, flags *flag.FlagSet, args []string) error {
+	if _, err := parse(flags, args, 0, 0); err != nil {
+		return err
+	}
+	home, err := daemon.DefaultHome()
+	if err != nil {
+		return err
+	}
+	page, err := home.Page()
+	if err != nil {
+		return err
+	}
+	opener := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		opener = "open"
+	}
+	if out, err := exec.CommandContext(ctx, opener, page).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w: %sopen %s in your browser yourself", opener, err, out, page)
+	}
+	fmt.Fprintf(c.stdout, "the interface opens in your browser, through %s\n", page)
+	return nil
 }
 
 func (c *cli) client() (*api.Client, error) {
@@ -448,6 +479,7 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 	flags.IntVar(&r.Responses, "responses", 1, "`number` of responses to wait for")
 	timeout := flags.Duration("timeout", 10*time.Second, "how long to wait for them")
 	flags.BoolVar(&r.Literal, "literal", false, literalHelp)
+	dry := flags.Bool("dry-run", false, "show the request after the changes, with the names of the secrets, and send nothing")
 	asJSON := jsonFlag(flags)
 	flags.Usage = func() {
 		fmt.Fprint(flags.Output(), replayUsage)
@@ -472,6 +504,12 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 		}
 		bytes := service.NewBytes(content)
 		r.Raw = &bytes
+	}
+	if *dry {
+		if r.Raw != nil || len(r.As) > 0 || r.Noise {
+			return usageError("--dry-run goes with changes, --protocol and --to")
+		}
+		return c.call(ctx, "draft", service.DraftRequest{ID: r.ID, Edits: r.Edits, Protocol: r.Protocol, Target: r.Target}, *asJSON)
 	}
 	return c.call(ctx, "replay", r, *asJSON)
 }

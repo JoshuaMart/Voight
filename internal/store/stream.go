@@ -444,6 +444,7 @@ func (l *Live) Stream(id uint32, fields []engine.Field, original []byte, rules [
 			x.id, c.id, len(head), blob, at); err != nil {
 			return err
 		}
+		x.stored.Store(x.id)
 		return row.insert(tx, c.id, true, int64(len(head)), l.clock)
 	})
 	if n == 0 {
@@ -452,6 +453,13 @@ func (l *Live) Stream(id uint32, fields []engine.Field, original []byte, rules [
 	l.mu.Unlock()
 	l.store.browser.wait(n)
 	return s
+}
+
+// Exchange returns the number of the exchange, 0 when it is not in the file.
+func (s *LiveStream) Exchange() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.x.stored.Load()
 }
 
 // record adds a change, and returns its number. The caller holds the lock.

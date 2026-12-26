@@ -24,6 +24,8 @@ Une décision ne change pas sans ton accord. Une question encore ouverte est dan
 | HTTP/3 est exclu | Un proxy classique ne le voit pas, et peu de tests en ont besoin | [Live proxy](briques/proxy.md) |
 | Voight ouvre un seul projet à la fois | Plus simple, et on change de projet quand on veut | [Historique](briques/historique.md#projets) |
 | Interface web en SvelteKit, compilée en fichiers statiques | Le binaire Go la sert telle quelle, sans serveur Node | [Interface web](briques/ui.md) |
+| Composants de l'interface : shadcn-svelte, copiés dans le dépôt | Menus, onglets et clavier déjà au point, et leur code reste modifiable | [Interface web](briques/ui.md) |
+| L'interface est en anglais | Ton choix. Cette documentation reste en français | |
 | Le fuzzer vient après la version 1 | L'agent peut déjà faire une boucle avec la CLI, et l'usage dira ce qui manque | [Roadmap](roadmap.md#apres-la-version-1) |
 | Projet public, sous licence MIT | Ton choix | |
 | Un corps est gardé en entier jusqu'à 10 Mo, puis coupé et signalé | Assez pour une page ou un script, sans remplir le disque | [Historique](briques/historique.md) |

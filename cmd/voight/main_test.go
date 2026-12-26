@@ -482,3 +482,26 @@ func TestExportHAR(t *testing.T) {
 	d.voight(2, "", "projects", "export", path+"2", "--path", "/b")
 	d.voight(2, "", "projects", "export", path+"2", "needle")
 }
+
+// The page that opens the interface has the token, and only the owner can read it.
+func TestInterface(t *testing.T) {
+	home := t.TempDir()
+	if _, err := daemon.Home(home).Page(); err == nil {
+		t.Error("a page without a daemon")
+	}
+	start(t, home)
+	path, err := daemon.Home(home).Page()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("got %v, %v", info.Mode(), err)
+	}
+	page, _ := os.ReadFile(path)
+	token, _ := os.ReadFile(filepath.Join(home, "token"))
+	address, _, err := daemon.Home(home).Find("")
+	if want := `"http://` + address + `/#token=` + strings.TrimSpace(string(token)) + `"`; err != nil || !strings.Contains(strings.ReplaceAll(string(page), `\/`, "/"), want) {
+		t.Errorf("got %s, %v", page, err)
+	}
+}

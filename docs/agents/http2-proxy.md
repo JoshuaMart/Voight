@@ -17,7 +17,7 @@ The relay between a browser and a target that both speak HTTP/2. What is common 
 
 ## Rules
 
-The first line is `GET /path HTTP/2` or `HTTP/2 200`, and `Host` is `:authority`. A rule that takes this form from the line has failed, and the message passes without it. An added name is written in lower case. A rule on a body holds its stream only.
+The first line is `GET /path HTTP/2` or `HTTP/2 200`, and `Host` is `:authority`. A rule that takes this form from the line has failed, and the message passes without it. An added name is written in lower case. A rule on a body holds its stream only, and so does a [breakpoint](breakpoints.md).
 
 ## Recording
 

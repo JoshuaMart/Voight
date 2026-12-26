@@ -17,8 +17,9 @@ Pour les agents : [Store](../agents/store.md).
 | Refus | Les envois hors scope, si tu en as donné un, avec la raison |
 | Réglages | Les changements de scope, de débit, d'identités et de règles, avec leur auteur |
 | Notes | Une étiquette ou un commentaire, de toi ou de l'agent |
+| Appels des agents | Ce que chaque agent a demandé, lectures et échecs compris. Pas les tiens |
 
-Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent cite, et ce que tu tapes pour le retrouver. Une séquence en a un aussi, comme `s7` : elle montre ses étapes et ses échanges.
+Chaque échange a un identifiant court, par exemple `e412`. C'est ce que l'agent cite, et ce que tu tapes pour le retrouver. Une séquence en a un aussi, comme `s7` : elle montre ses étapes et ses échanges. `voight sequences` les liste, sauf celles d'une seule requête.
 
 Un envoi est enregistré avant de partir. Si Voight est coupé en pleine séquence, l'historique garde ce qui est parti, ce qui est revenu, et signale ce qui est peut-être parti.
 

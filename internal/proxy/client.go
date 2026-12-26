@@ -192,7 +192,7 @@ func (c *client) open(to target, req *engine.Request) bool {
 		c.refuse(502, "Bad Gateway", why(err))
 		return false
 	}
-	c.start(to, route, conn, Connection{Scheme: to.scheme, Host: to.host, Port: to.port, Info: conn.Info()})
+	c.start(to, to.engine(), route, conn, Connection{Scheme: to.scheme, Host: to.host, Port: to.port, Info: conn.Info()})
 	return true
 }
 
@@ -355,7 +355,7 @@ func (c *client) connect(req *engine.Request) {
 		return
 	}
 	c.in = engine.NewRequestReader(c.conn)
-	c.start(to, route, conn, opened)
+	c.start(to, again(destination), route, conn, opened)
 	for {
 		req, err := c.in.ReadRequest()
 		if err != nil {
@@ -391,8 +391,8 @@ func refusal(err error) string {
 }
 
 // start puts a target behind the client.
-func (c *client) start(to target, route *Route, conn *engine.Conn, opened Connection) {
-	up := &upstream{proxy: c.proxy, browser: c.conn, to: to, route: route, conn: conn, record: nothing{}, done: make(chan struct{})}
+func (c *client) start(to target, destination engine.Target, route *Route, conn *engine.Conn, opened Connection) {
+	up := &upstream{proxy: c.proxy, browser: c.conn, to: to, destination: destination, opened: opened, route: route, conn: conn, record: nothing{}, done: make(chan struct{})}
 	up.changed.L = &up.mu
 	if route.OutOfScope {
 		route.Rules = func() *Ruleset { return nil }
@@ -430,53 +430,88 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 	buf := buffers.Get().(*[32 << 10]byte)
 	defer buffers.Put(buf)
 
-	var original []byte
 	var notes []string
 	first, body := up.route.Rules().matching(onRequest, x.asked, &sent.Message, 0)
+	pause := up.route.pause(x.asked)
 	data := head
-	whole := req.Complete()
-	if len(body) > 0 && sent.Framing != engine.FramingNone {
-		held, problem := c.hold(req, up)
+	var problem error
+	if (len(body) > 0 || pause != nil) && sent.Framing != engine.FramingNone {
+		var held []byte
+		held, problem = c.hold(req, up)
 		defer c.proxy.held.give(cap(held))
 		data = append(slices.Clip(head), held...)
-		whole = req.Complete()
-		if problem == nil {
-			changed, more := applyBody(body, data, "", false)
-			notes = more
-			if !bytes.Equal(changed, data) {
-				original, data = append(slices.Clip(raw), held...), changed
-				parsed, _ := engine.ParseRequest(changed)
-				head = changed[:len(changed)-len(parsed.Body.Bytes)]
-			}
-		} else {
-			for i := range body {
-				notes = append(notes, body[i].noteFailed(problem))
-			}
-		}
 	} else {
+		body = nil
 		data = append(slices.Clip(head), c.ready(req)...)
-		whole = req.Complete()
+	}
+	whole := req.Complete()
+	came := data[len(head):]
+	switch {
+	case len(body) > 0 && problem == nil:
+		var changed []byte
+		if changed, notes = applyBody(body, data, "", false); !bytes.Equal(changed, data) {
+			data, head = changed, headOf(changed)
+		}
+	case problem != nil:
+		for i := range body {
+			notes = append(notes, body[i].noteFailed(problem))
+		}
 	}
 	if changed, more := applyHead(first, head, false); len(more) > 0 {
 		notes = append(notes, more...)
 		if !bytes.Equal(changed, head) {
-			if original == nil {
-				original = raw
-			}
 			data = append(slices.Clip(changed), data[len(head):]...)
 			head = changed
 		}
 	}
 	c.proxy.tell(up.to.host, notes)
+	done := func(int64, string) {}
+	switch {
+	case pause != nil && problem != nil:
+		notes = append(notes, noteNotHeld(problem))
+	case pause != nil:
+		since := time.Now()
+		released, left := c.pause(pause, Paused{Scheme: up.to.scheme, Host: up.to.host, Port: up.to.port, Request: data})
+		done = released.Done
+		if left {
+			done(0, errBrowserLeft.Error())
+			if up.route.Context.Err() == nil && c.proxy.ctx.Err() == nil {
+				up.route.Unsent(up.opened, data, errBrowserLeft.Error())
+			}
+			c.finish(string(engine.OutcomeClosed), "")
+			return false
+		}
+		changed := released.Request != nil && !bytes.Equal(released.Request, data)
+		if changed {
+			data, head = released.Request, headOf(released.Request)
+		}
+		notes = append(notes, noteHeld(since, changed))
+		if up.spent() {
+			if err := c.reopen(data); err != nil {
+				done(0, why(err))
+				return false
+			}
+			up = c.up
+		}
+	}
+	var original []byte
+	switch {
+	case !bytes.Equal(data[len(head):], came):
+		original = append(slices.Clip(raw), came...)
+	case !bytes.Equal(head, from):
+		original = raw
+	}
 	if !bytes.Equal(head, from) {
 		sent = parseHead(head, sent)
 	}
 
 	if !up.push(x) {
+		done(0, "the target closed the connection")
 		c.finish("", "")
 		return false
 	}
 	up.record.Request(sent, data, original, notes)
+	done(up.record.Exchange(), "")
 	_, err := up.conn.Write(data)
 	for err == nil && !whole {
 		var n int
@@ -506,6 +541,12 @@ func (c *client) forward(req *engine.RequestStream, head []byte) bool {
 		c.switching = x
 	}
 	return true
+}
+
+// headOf is the head of a whole request.
+func headOf(request []byte) []byte {
+	parsed, _ := engine.ParseRequest(request)
+	return request[:len(request)-len(parsed.Body.Bytes)]
 }
 
 // parseHead reads a head alone: its body follows elsewhere.

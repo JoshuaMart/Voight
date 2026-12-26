@@ -342,4 +342,21 @@ CREATE TABLE credential (
 	ended_at    INTEGER
 ) STRICT;
 CREATE INDEX credential_identity ON credential(identity_id);
+`, `
+-- What the agents asked, reads included. What the owner asks is not here.
+CREATE TABLE call (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	actor    TEXT NOT NULL,
+	at       INTEGER NOT NULL,
+	ended_at INTEGER, -- NULL while it runs
+	name     TEXT NOT NULL,             -- the operation, as the API names it
+	about    TEXT NOT NULL,             -- the identifier that it names first, or nothing
+	asked    TEXT NOT NULL,             -- the rest, in one line
+	found    TEXT NOT NULL DEFAULT '',  -- what it got, in a few words
+	error    TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX call_actor ON call(actor, id);
+CREATE INDEX call_running ON call(id) WHERE ended_at IS NULL;
+ALTER TABLE sequence ADD COLUMN call_id INTEGER REFERENCES call; -- the one that made it
+CREATE INDEX sequence_call ON sequence(call_id) WHERE call_id IS NOT NULL;
 `}

@@ -2,7 +2,7 @@
 
 Le plus difficile d'abord : si le moteur n'est pas fidèle, le reste ne sert à rien.
 
-Les étapes 1, 2, 4, 5 et 6 sont terminées. Le code de l'étape 3 est là, et il lui reste son critère de fin : une heure de navigation, à faire par toi.
+Les étapes 1, 2, 4, 5 et 6 sont terminées. Le code des étapes 3 et 7 est là, et il leur reste leur critère de fin, à faire par toi : une heure de navigation, et le suivi d'une session d'agent dans l'interface.
 
 | Étape | Contenu | Terminée quand |
 | --- | --- | --- |

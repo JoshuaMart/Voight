@@ -17,6 +17,7 @@ import (
 
 	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/compare"
+	"github.com/JoshuaMart/voight/internal/edit"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 	"github.com/JoshuaMart/voight/internal/store"
@@ -289,9 +290,16 @@ func Replay(r *service.Replay) string {
 	}
 	w.applied(r.As)
 	w.comparison(r.Comparison, false)
-	for i, l := range r.Lost {
+	w.lost(r.Lost)
+	rest := Send(r.Sequence)
+	return rest + w.String()
+}
+
+// lost writes what the conversions could not keep.
+func (w *writer) lost(all []edit.Loss) {
+	for i, l := range all {
 		if i == maxLost {
-			w.line("cut: %d more losses of the conversion", len(r.Lost)-i)
+			w.line("cut: %d more losses of the conversion", len(all)-i)
 			break
 		}
 		field := ""
@@ -300,8 +308,22 @@ func Replay(r *service.Replay) string {
 		}
 		w.line("lost in the conversion: %s%s", field, inline(l.What))
 	}
-	rest := Send(r.Sequence)
-	return rest + w.String()
+}
+
+// Draft writes a request that did not leave.
+func Draft(d *service.Draft) string {
+	w := newWriter()
+	w.line("not sent: this is what a replay would send")
+	w.lost(d.Lost)
+	if d.Note != "" {
+		w.line("%s", d.Note)
+	}
+	content, err := d.Request.Data()
+	if err != nil {
+		w.line("%s", inline(err.Error()))
+	}
+	w.data(content)
+	return w.String()
 }
 
 // maxLost bounds the losses shown.
@@ -425,6 +447,27 @@ func (w *writer) connectionEnd(c *service.Connection) {
 	if c.Leftover != nil {
 		w.excerpt(leftover, c.Leftover, "read "+c.LeftoverExchange+" --leftover")
 	}
+}
+
+// Sequences writes a sequence a line.
+func Sequences(all *service.Sequences) string {
+	w := newWriter()
+	for i := range all.Sequences {
+		s := &all.Sequences[i]
+		counts := ""
+		if s.Exchanges > 0 {
+			counts = ": " + statuses(s.Statuses)
+		}
+		w.line("%s  %s  %s  %s  %s  %d connections  %d exchanges%s  by %s", s.ID, s.At.Format(time.RFC3339), url(s.Scheme, s.Host, s.Port, ""), s.Outcome, millis(s.DurationMS),
+			s.Connections, s.Exchanges, counts, inline(s.Actor))
+	}
+	if len(all.Sequences) == 0 {
+		w.line("no sequence with more than one request and one read")
+	}
+	if all.Before != "" {
+		w.line("more: add --before %s", all.Before)
+	}
+	return w.String()
 }
 
 // Sequence writes a sequence: each connection with its steps, then the
@@ -807,6 +850,14 @@ var problems = map[string]string{
 	string(proxy.ReportRule):        "a rule failed",
 }
 
+// Left describes a request that a breakpoint let go.
+func Left(l *service.Left) string {
+	if l.Exchange == "" {
+		return l.ID + " left, and is not recorded\n"
+	}
+	return l.ID + " left as " + l.Exchange + "\n"
+}
+
 // ProxyStatus writes what goes on in the live proxy.
 func ProxyStatus(s *service.ProxyStatus) string {
 	w := newWriter()
@@ -814,6 +865,9 @@ func ProxyStatus(s *service.ProxyStatus) string {
 		w.line("the live proxy does not run: start Voight without --proxy off")
 	} else {
 		w.line("the live proxy listens on %s, %d connections of the browser are open", s.Address, s.Connections)
+	}
+	if s.Held > 0 {
+		w.line("%d of its requests wait at a breakpoint of the owner, in the web interface: their pages wait too", s.Held)
 	}
 	w.recording(&s.Recording)
 	w.kept(s.KeptConnections)

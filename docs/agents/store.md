@@ -17,6 +17,7 @@ erDiagram
   EXCHANGE |o--o{ HOOK : "has the address of"
   HOOK ||--o{ INTERACTION : received
   IDENTITY ||--o{ CREDENTIAL : declares
+  CALL |o--o{ SEQUENCE : makes
 ```
 
 Connections, sends, responses, and messages are facts. A request is a range of the bytes sent on a connection, and an exchange pairs it with a response: both are readings ([pairing](sequences.md#pairing)). One row for both would leave a desync nowhere to be recorded.
@@ -98,6 +99,20 @@ A change of an identity is in the history of the settings, with names only.
 ## Actor
 
 Every exchange has one: `owner`, `proxy`, or `agent:<name>`. The transport sets it from the token used, never from a parameter, or the history could not be trusted. It gives no right. Changes of settings carry one too.
+
+## Calls {#calls}
+
+`call` has what each agent asked, for the owner to follow it: `service.Follow` writes a row when a call starts, and completes it at its end. A sequence has the identifier of its call, so what a call sent is found even when it failed. The operation keeps the project of its call (`Service.use`): in another one, this identifier is that of another call.
+
+| Rule | Why |
+| --- | --- |
+| The owner's calls are not kept | The interface makes several at each change |
+| A call goes on when its row cannot be written | A full disk must not keep an agent from reading. What it sends has its own record |
+| `asked` is one line, made by `Asks` of the request. It has names and no value of an identity | The settings have the values, and this text is only there to be read |
+| A value that is too long is described, never cut | Half a secret would not be recognized by the mask |
+| Opening a project is not followed | It waits for the calls of the current one, and would wait for itself |
+
+A call that ran when the process died is closed at the opening, with an error.
 
 ## Sitemap {#sitemap}
 

@@ -9,6 +9,7 @@ import (
 	"hash"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/JoshuaMart/voight/engine"
@@ -80,14 +81,16 @@ type liveConn struct {
 }
 
 type liveExchange struct {
-	id    int64     // set by the writer
-	conn  *liveConn // nil when it is not recorded
-	known bool      // its insertion is in the queue
-	req   *engine.Request
-	start time.Time // of the request
-	sent  time.Time // its end, zero before
-	head  int       // size of that of the response, or of the request in HTTP/2
-	rules []string
+	// stored is id, for whoever is not the writer. It is 0 until the row is there.
+	stored atomic.Int64
+	id     int64     // set by the writer
+	conn   *liveConn // nil when it is not recorded
+	known  bool      // its insertion is in the queue
+	req    *engine.Request
+	start  time.Time // of the request
+	sent   time.Time // its end, zero before
+	head   int       // size of that of the response, or of the request in HTTP/2
+	rules  []string
 }
 
 func (x *liveExchange) recorded() bool { return x != nil && x.conn != nil && !x.conn.lost }
@@ -291,6 +294,7 @@ func (l *Live) Request(req *engine.Request, data, original []byte, rules []strin
 			x.id, c.id, start, first, blob, at); err != nil {
 			return err
 		}
+		x.stored.Store(x.id)
 		return l.insertPiece(tx, c, true, p)
 	})
 	if n == 0 {
@@ -298,6 +302,16 @@ func (l *Live) Request(req *engine.Request, data, original []byte, rules []strin
 	}
 	l.mu.Unlock()
 	l.store.browser.wait(n)
+}
+
+// Exchange returns the number of the request in progress, 0 when it is not in the file.
+func (l *Live) Exchange() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sending == nil {
+		return 0
+	}
+	return l.sending.stored.Load()
 }
 
 func list(values []string) string {
