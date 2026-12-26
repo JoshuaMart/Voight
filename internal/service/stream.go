@@ -94,25 +94,31 @@ func (t Target) authority() string {
 	return net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
 }
 
-// streamFields builds the fields of a request. A pseudo-header, or a Host, among
-// the headers takes the place of the one made from the URL.
+// streamFields builds the fields of a request. A pseudo-header among the headers
+// takes the place of the one made from the URL, and so does a Host when no
+// :authority is given. One that is repeated, or a Host beside an :authority, leaves
+// as another field: the difference is a test.
 func streamFields(method, scheme, authority, path string, headers []Field, body []byte) []engine.Field {
+	places := map[string]*string{":method": &method, ":scheme": &scheme, ":authority": &authority, ":path": &path}
+	if !named(headers, ":authority") {
+		places["host"] = &authority
+	}
 	var others []engine.Field
 	for _, h := range headers {
-		switch strings.ToLower(h.Name) {
-		case ":method":
-			method = h.Value
-		case ":scheme":
-			scheme = h.Value
-		case ":authority", "host":
-			authority = h.Value
-		case ":path":
-			path = h.Value
-		default:
-			others = append(others, engine.Field(h))
+		name := strings.ToLower(h.Name)
+		if place := places[name]; place != nil {
+			*place = h.Value
+			delete(places, name)
+			continue
 		}
+		others = append(others, engine.Field(h))
 	}
 	return engine.RequestFields(method, scheme, authority, path, others, body)
+}
+
+// named tells whether a header is there.
+func named(headers []Field, name string) bool {
+	return slices.ContainsFunc(headers, func(h Field) bool { return strings.EqualFold(h.Name, name) })
 }
 
 // A ReleaseStep ends the requests held, in one packet. In JSON, true is enough.
@@ -229,15 +235,14 @@ func converted(request []byte, protocol string, target Target) ([]byte, []edit.L
 }
 
 // fillRequest puts the values of secrets in place of their names in each part of a
-// request of HTTP/2. A content-length that counted the body follows it, if the plan
-// says so.
-func (p *reader) fillRequest(ctx context.Context, host string, step engine.Submit, how plan) (filled engine.Submit, changed bool, err error) {
+// request of HTTP/2. With fit, a content-length that counted the body follows it.
+func (p *reader) fillRequest(ctx context.Context, host string, step engine.Submit, from given, fit bool) (filled engine.Submit, changed bool, err error) {
 	filled = step
 	fill := func(text []byte) []byte {
 		if err != nil {
 			return nil
 		}
-		out, moved, failed := p.fillText(ctx, host, text, how.given)
+		out, moved, failed := p.fillText(ctx, host, text, from)
 		err, changed = failed, changed || moved != nil
 		return out
 	}
@@ -249,7 +254,7 @@ func (p *reader) fillRequest(ctx context.Context, host string, step engine.Submi
 		return all
 	}
 	filled.Fields, filled.Trailers, filled.Body = fields(step.Fields), fields(step.Trailers), fill(step.Body)
-	if how.fit && len(filled.Body) != len(step.Body) {
+	if fit && len(filled.Body) != len(step.Body) {
 		for i, f := range filled.Fields {
 			if strings.EqualFold(f.Name, "content-length") && f.Value == strconv.Itoa(len(step.Body)) {
 				filled.Fields[i].Value = strconv.Itoa(len(filled.Body))
@@ -263,7 +268,7 @@ func (p *reader) fillRequest(ctx context.Context, host string, step engine.Submi
 func (p *reader) fillFrames(ctx context.Context, host string, step engine.Frames, how plan) (engine.Frames, error) {
 	step.Frames = slices.Clone(step.Frames)
 	for i, f := range step.Frames {
-		filled, _, err := p.fillRequest(ctx, host, engine.Submit{Fields: f.Fields, Body: f.Payload}, how)
+		filled, _, err := p.fillRequest(ctx, host, engine.Submit{Fields: f.Fields, Body: f.Payload}, how.given, false)
 		if err != nil {
 			return step, err
 		}

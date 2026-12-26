@@ -117,9 +117,8 @@ func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (*Seque
 	if r.Responses < 0 || r.TimeoutMS < 0 {
 		return nil, errPositive
 	}
-	framed := slices.ContainsFunc(r.Headers, func(h Field) bool {
-		return strings.EqualFold(h.Name, "Content-Length") || strings.EqualFold(h.Name, "Transfer-Encoding")
-	})
+	// In HTTP/2, a length is written beside a Transfer-Encoding too.
+	framed := named(r.Headers, "Content-Length") || r.Protocol != engine.ProtocolHTTP2 && named(r.Headers, "Transfer-Encoding")
 	timeout, steps := readOnce(step, r.Responses, r.TimeoutMS)
 	return s.run(ctx, actor, plan{literal: r.Literal, fit: r.Raw == nil && !framed}, engine.Sequence{
 		Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Protocol: r.Protocol, Steps: steps}},
@@ -234,7 +233,8 @@ func (t Target) engine() engine.Target {
 // Sequence plays a sequence.
 func (s *Service) Sequence(ctx context.Context, actor string, r SequenceRequest) (*Sequence, error) {
 	sequence := engine.Sequence{Target: r.Target.engine(), Timeout: millis(r.TimeoutMS)}
-	for _, c := range r.Connections {
+	written := map[[2]int]bool{}
+	for n, c := range r.Connections {
 		if !knownProtocol(c.Protocol) {
 			return nil, errProtocol
 		}
@@ -244,13 +244,18 @@ func (s *Service) Sequence(ctx context.Context, actor string, r SequenceRequest)
 			if err != nil {
 				return nil, invalid("connection %q, step %d: %s", c.ID, i, err)
 			}
+			if step.Request != nil && step.Request.Raw == nil && !named(step.Request.Headers, "Content-Length") {
+				for k := range built {
+					written[[2]int{n, len(connection.Steps) + k}] = true
+				}
+			}
 			if connection.Steps = append(connection.Steps, built...); len(built) > 1 && len(connection.Steps) > maxSteps {
 				return nil, invalid("connection %q has more than %d steps", c.ID, maxSteps)
 			}
 		}
 		sequence.Connections = append(sequence.Connections, connection)
 	}
-	return s.run(ctx, actor, plan{literal: r.Literal}, sequence)
+	return s.run(ctx, actor, plan{literal: r.Literal, written: written}, sequence)
 }
 
 func (r *StepRequest) build(target Target) ([]engine.Step, error) {
@@ -309,6 +314,9 @@ type plan struct {
 	literal bool  // the names of secrets go as they are
 	given   given // which ones do not
 	fit     bool  // the length of its one request follows the values of secrets
+	// written has the connection and the step of the requests of a sequence whose
+	// length does too: Voight wrote it.
+	written map[[2]int]bool
 }
 
 // run checks the scope, records the sequence, plays it, and records what

@@ -48,7 +48,7 @@ func (p *reader) fill(ctx context.Context, sequence *engine.Sequence, how plan) 
 			}
 			switch step := step.(type) {
 			case engine.Submit:
-				filled, changed, err := p.fillRequest(ctx, sequence.Target.Host, step, how)
+				filled, changed, err := p.fillRequest(ctx, sequence.Target.Host, step, how.given, how.fit || how.written[[2]int{i, j}])
 				if err != nil {
 					return nil, err
 				}

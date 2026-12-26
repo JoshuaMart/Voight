@@ -265,6 +265,68 @@ func TestStreamGoAway(t *testing.T) {
 	}
 }
 
+// A stream opened by raw frames is refused as another is, whenever the GOAWAY comes.
+func TestRawStreamGoAway(t *testing.T) {
+	head := engine.Frame{Type: engine.FrameHeaders, Flags: engine.FlagEndHeaders | engine.FlagEndStream, Stream: 3, Fields: fieldsOf("GET", "/")}
+	data := head.Append(nil)
+	get := engine.Submit{Fields: fieldsOf("GET", "/")}
+	for name, raw := range map[string][]engine.Step{
+		"frames":       {engine.Frames{Frames: []engine.Frame{head}}},
+		"bytes":        {engine.Send{Data: data}},
+		"bytes in two": {engine.Send{Data: data[:12]}, engine.Send{Data: data[12:]}},
+	} {
+		// The GOAWAY comes before the frames, or after them.
+		for _, before := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/%v", name, before), func(t *testing.T) {
+				p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+					p.next()
+					if !before {
+						p.next()
+					}
+					p.framer.WriteGoAway(1, http2.ErrCodeNo, nil)
+					p.respond(1, "200", "last")
+					p.drain()
+				})
+				steps, wait := []engine.Step{get}, 2
+				if before {
+					steps, wait = append(steps, read(1)), 1
+				}
+				steps = append(append(steps, raw...), engine.Read{Responses: wait, Timeout: 2 * time.Second})
+				c := streams(t, p.target, steps...)
+				if last := c.Steps[len(steps)-1]; last.Outcome != engine.OutcomeReset || last.Responses != wait-1 || c.Exchanges[1].Reset != "GOAWAY NO_ERROR" {
+					t.Errorf("the read ended with %s and %d responses, and the stream with %q", last.Outcome, last.Responses, c.Exchanges[1].Reset)
+				}
+			})
+		}
+	}
+}
+
+// What comes on a stream that no step opened does not end a read, as long as one that
+// a step opened waits for its answer.
+func TestStreamOfNobody(t *testing.T) {
+	p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+		p.next()
+		p.next()
+		p.framer.WriteRSTStream(7, http2.ErrCodeStreamClosed)
+		p.respond(9, "200", "nobody asked")
+		time.Sleep(100 * time.Millisecond) // a read that ends too early closes the connection
+		p.respond(1, "200", "asked")
+		p.drain()
+	})
+	stray := engine.Frame{Type: engine.FrameData, Stream: 7, Payload: []byte("a")}
+	c := streams(t, p.target, engine.Submit{Fields: fieldsOf("GET", "/")}, engine.Frames{Frames: []engine.Frame{stray}}, read(1), read(2))
+	if s := c.Steps[2]; s.Outcome != engine.OutcomeComplete || s.Responses != 1 {
+		t.Errorf("the read ended with %s and %d responses: %v", s.Outcome, s.Responses, s.Err)
+	}
+	if r := c.Exchanges[0].Response; r == nil || string(r.Body.Bytes) != "asked" {
+		t.Errorf("got the answer %+v", r)
+	}
+	// With nothing left to wait for, they are what a read gets.
+	if s := c.Steps[3]; s.Outcome != engine.OutcomeReset || s.Responses != 1 {
+		t.Errorf("the last read ended with %s and %d responses: %v", s.Outcome, s.Responses, s.Err)
+	}
+}
+
 // A body past the window waits, unless the sequence says to ignore it.
 func TestStreamWindow(t *testing.T) {
 	body := bytes.Repeat([]byte("b"), 100_000)
@@ -577,7 +639,7 @@ func TestStreamTables(t *testing.T) {
 		p.drain()
 	})
 	get := engine.Submit{Fields: fieldsOf("GET", "/")}
-	c := streams(t, p.target, get, get, read(3)) // that of nobody counts
+	c := streams(t, p.target, get, get, read(2)) // that of nobody does not count
 	for _, e := range c.Exchanges {
 		if e.Response == nil || len(e.Response.Lookup("X-Shared")) != 1 {
 			t.Errorf("stream %d has the answer %+v", e.Stream, e.Response)

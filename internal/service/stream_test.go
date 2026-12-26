@@ -255,6 +255,77 @@ func TestSequenceInHTTP2(t *testing.T) {
 	}
 }
 
+// What a caller names twice leaves twice: it is the test.
+func TestRepeatedFieldsInHTTP2(t *testing.T) {
+	s, l := newTest(t), newStreamLab(t, say("ok"))
+	start := "HTTP/2\n:method: GET\n:scheme: http\n"
+	own := fmt.Sprintf("127.0.0.1:%d", l.Port)
+	for name, test := range map[string]struct {
+		headers []Field
+		want    string
+	}{
+		"host":              {[]Field{{"Host", "a"}}, ":authority: a\n:path: /\n"},
+		"authority":         {[]Field{{":authority", "a"}}, ":authority: a\n:path: /\n"},
+		"both":              {[]Field{{":authority", "a"}, {"Host", "b"}}, ":authority: a\n:path: /\nhost: b\n"},
+		"both, host first":  {[]Field{{"Host", "b"}, {":authority", "a"}}, ":authority: a\n:path: /\nhost: b\n"},
+		"two hosts":         {[]Field{{"Host", "a"}, {"Host", "b"}}, ":authority: a\n:path: /\nhost: b\n"},
+		"two paths":         {[]Field{{":path", "/a"}, {":path", "/b"}, {"X", "1"}}, ":authority: " + own + "\n:path: /a\n:path: /b\nx: 1\n"},
+		"a path after":      {[]Field{{":path", "/a"}, {"x", "1"}, {":path", "/b"}}, ":authority: " + own + "\n:path: /a\nx: 1\n:path: /b\n"},
+		"unknown, repeated": {[]Field{{":protocol", "a"}, {":protocol", "b"}}, ":authority: " + own + "\n:path: /\n:protocol: a\n:protocol: b\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mustSend(t, s, SendRequest{URL: "http://" + own + "/", Protocol: "h2", Headers: test.headers})
+			if l.last() != start+test.want+"\n" {
+				t.Errorf("a send gave the target\n%s", l.last())
+			}
+			if _, err := s.Sequence(t.Context(), Owner, SequenceRequest{Target: l.Target, Connections: []ConnectionRequest{{ID: "a", Protocol: "h2", Steps: []StepRequest{
+				{Request: &RequestStep{Headers: test.headers}}, {Read: &ReadStep{Responses: 1}},
+			}}}}); err != nil || l.last() != start+test.want+"\n" {
+				t.Errorf("a sequence gave the target\n%s%v", l.last(), err)
+			}
+		})
+	}
+}
+
+// The length that Voight writes counts the value of a secret. One that the caller
+// gives stays.
+func TestLengthOfSecretsInHTTP2(t *testing.T) {
+	const secret = "tok-0123456789-abcdefghij-0123456789"
+	s, l := newTest(t), newStreamLab(t, say("ok"))
+	mustSend(t, s, l.request("HTTP/2\n:method: GET\n:scheme: http\n:authority: a\n:path: /\ncookie: csrf="+secret+"\n\n"))
+	body := NewBytes([]byte("csrf={{e1.cookie.csrf}}"))
+	raw := NewBytes([]byte("HTTP/2\n:method: POST\n:path: /raw\ncontent-length: 23\n\ncsrf={{e1.cookie.csrf}}"))
+	chunked := []Field{{"transfer-encoding", "chunked"}}
+	if _, err := s.Sequence(t.Context(), agent, SequenceRequest{Target: l.Target, Connections: []ConnectionRequest{{ID: "a", Protocol: "h2", Steps: []StepRequest{
+		{Request: &RequestStep{Path: "/race", Body: &body, Times: 3, Hold: true}},
+		{Request: &RequestStep{Path: "/te", Body: &body, Headers: chunked}},
+		{Request: &RequestStep{Path: "/given", Body: &body, Headers: []Field{{"Content-Length", "23"}}}},
+		{Request: &RequestStep{Raw: &raw}},
+		{Release: &ReleaseStep{}}, {Read: &ReadStep{Responses: 6}},
+	}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Send(t.Context(), agent, SendRequest{URL: fmt.Sprintf("http://127.0.0.1:%d/te", l.Port), Protocol: "h2", Body: &body, Headers: chunked}); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, request := range l.received[1:] {
+		head, got, _ := strings.Cut(request, "\n\n")
+		if got != "csrf="+secret {
+			t.Errorf("the target received the body %q", got)
+		}
+		_, path, _ := strings.Cut(head, ":path: ")
+		path, _, _ = strings.Cut(path, "\n")
+		_, length, _ := strings.Cut(head, "content-length: ")
+		counts[path+" "+length]++
+	}
+	if want := fmt.Sprint(map[string]int{"/race 41": 3, "/te 41": 2, "/given 23": 1, "/raw 23": 1}); fmt.Sprint(counts) != want {
+		t.Errorf("got %v and not %s", counts, want)
+	}
+}
+
 // The secrets of HTTP/2 are hidden wherever they are cut, and an agent uses them by
 // their name.
 func TestSecretsInHTTP2(t *testing.T) {

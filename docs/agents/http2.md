@@ -24,6 +24,7 @@ the body, as it is
 - A listing that a caller gives is read strictly, and one that is stored is read as far as it goes.
 - The offsets of a notice are in the listing. Those of a `Part` only serve `Patch`, which returns a new listing.
 - `Patch.SetBody` moves a `content-length` only when it was right before, and adds none: the stream ends the body, so a wrong one is the test (H2.CL).
+- In a request given as a method, a path and headers, a pseudo-header or `Host` replaces the one made from the URL. A repeated one, or a `Host` beside an `:authority`, leaves as another field.
 
 ## Frames
 
@@ -52,7 +53,7 @@ It does what the protocol asks of an endpoint:
 - Send the preface and `SETTINGS`, acknowledge the peer's, answer `PING`. A sequence waits for the peer's settings before its first step.
 - Honour the flow-control windows and the maximum frame size. A body past the window waits for `WINDOW_UPDATE`, unless the step says to ignore it. The result says how much did not leave.
 - Keep one `hpack.Decoder` per connection and feed it every header block, those of cancelled streams too. Skipping one corrupts all that follow.
-- Report `GOAWAY` and `RST_STREAM` with their code. They are results, and a read does not wait for a stream that was reset.
+- Report `GOAWAY` and `RST_STREAM` with their code. They are results, and a read does not wait for a stream that was reset. What comes on a stream that no step opened counts for a read only once no other is waiting.
 - Give each stream a window of 1 MB that opens as it is read, and the connection one that never closes: a stream that nobody reads must not hold the others.
 
 The target is offered `h2` only. When it takes something else, the connection fails before any step.

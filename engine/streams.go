@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,23 +23,42 @@ func (c *Connection) Streams() []uint32 {
 			next = stream + 2
 		}
 	}
+	var raw rawReader
 	for i, step := range c.Steps {
-		switch step := step.(type) {
-		case Submit:
+		if _, ok := step.(Submit); ok {
 			all[i] = next
 			next += 2
-		case Frames:
-			for _, f := range step.Frames {
-				if f.Type == FrameHeaders {
-					used(f.Stream)
-				}
+		}
+		for _, stream := range raw.streams(step) {
+			used(stream)
+		}
+	}
+	return all
+}
+
+// A rawReader finds the streams that raw frames open.
+type rawReader struct {
+	rest []byte // the start of a frame, which the next bytes complete
+}
+
+// streams returns those that a step opens. The steps are given in their order.
+func (r *rawReader) streams(step Step) (all []uint32) {
+	switch step := step.(type) {
+	case Submit:
+		r.rest = nil
+	case Frames:
+		r.rest = nil
+		for _, f := range step.Frames {
+			if f.Type == FrameHeaders {
+				all = append(all, f.Stream)
 			}
-		case Send:
-			parts, _ := ReadStreams(step.Data)
-			for _, p := range parts {
-				if p.Kind == PartHead {
-					used(p.Stream)
-				}
+		}
+	case Send:
+		var parts []StreamPart
+		parts, r.rest = ReadStreams(slices.Concat(r.rest, step.Data))
+		for _, p := range parts {
+			if p.Kind == PartHead {
+				all = append(all, p.Stream)
 			}
 		}
 	}
@@ -172,15 +192,14 @@ type streamPlayer struct {
 	link     *link
 	plan     Connection
 	streams  []uint32 // of the steps
+	opens    rawReader
 	inbox    streamInbox
 	number   int
 	observer Observer
 	follower StreamObserver // the same, or nil
 
-	held    []ending
-	settled int // responses and resets that the reads got
-	read    int // responses among them
-	closed  bool
+	held   []ending
+	closed bool
 }
 
 // An ending is what a stream lacks to be whole.
@@ -205,7 +224,7 @@ func newStreamPlayer(own pace, conn *Conn, sequence *Sequence, i int, limit int6
 		link: newLink(conn.stream, true),
 	}
 	p.follower, _ = sequence.Observer.(StreamObserver)
-	p.inbox = streamInbox{player: p, limit: limit, changed: make(chan struct{}), final: map[uint32]bool{}, lost: map[uint32]string{}, whole: map[uint32]bool{}, owed: map[uint32]int{}}
+	p.inbox = streamInbox{player: p, limit: limit, changed: make(chan struct{}), opened: map[uint32]bool{}, final: map[uint32]bool{}, lost: map[uint32]string{}, whole: map[uint32]bool{}, owed: map[uint32]int{}}
 	p.link.handler, p.link.keep = &p.inbox, true
 	p.link.start(conn.stream, http2.Setting{ID: http2.SettingEnablePush, Val: 0})
 	select {
@@ -262,6 +281,10 @@ func (p *streamPlayer) play() ConnectionResult {
 }
 
 func (p *streamPlayer) run(i int, step Step, r *StepResult) {
+	if streams := p.opens.streams(step); len(streams) > 0 && !p.closed {
+		p.inbox.open(streams...)
+		defer p.inbox.settle()
+	}
 	switch step := step.(type) {
 	case Submit:
 		p.submit(i, step, r)
@@ -374,6 +397,7 @@ func (p *streamPlayer) submit(i int, step Submit, r *StepResult) {
 	r.Unsent = len(body)
 	ends := !step.Hold && len(body) == 0 && len(step.Trailers) == 0
 	p.link.open(id)
+	p.inbox.open(id)
 	defer p.inbox.settle()
 	head := p.link.post(false, func(f *http2.Framer) []byte {
 		p.link.writeHead(f, id, step.Fields, ends)
@@ -542,7 +566,6 @@ func (p *streamPlayer) release(i int, step Release, r *StepResult) {
 
 // await waits for responses. A stream that was reset will not have one.
 func (p *streamPlayer) await(step Read, r *StepResult) {
-	goal := p.settled + step.Responses
 	var expired <-chan time.Time
 	if step.Timeout > 0 {
 		timer := time.NewTimer(step.Timeout)
@@ -550,14 +573,13 @@ func (p *streamPlayer) await(step Read, r *StepResult) {
 		expired = timer.C
 	}
 	in := &p.inbox
-	complete, settled := 0, 0
 	for r.Outcome == "" {
 		in.mu.Lock()
-		complete, settled = len(in.whole), len(in.whole)+len(in.lost)
+		settled := in.settled()
 		ended, changed, outcome, err := in.isOver, in.changed, in.outcome, in.err
 		in.mu.Unlock()
 		switch {
-		case settled >= goal:
+		case settled >= step.Responses:
 			r.Outcome = OutcomeComplete
 		case ended && p.closed && outcome == OutcomeComplete:
 			r.Outcome, r.Err = OutcomeClosed, errClosedByStep
@@ -573,13 +595,11 @@ func (p *streamPlayer) await(step Read, r *StepResult) {
 			}
 		}
 	}
-	r.Responses = min(complete-p.read, step.Responses)
+	r.Responses = in.take(step.Responses)
 	if r.Outcome == OutcomeComplete && r.Responses < step.Responses {
 		r.Outcome = OutcomeReset
 		r.Err = fmt.Errorf("engine: %d streams were reset by the peer", step.Responses-r.Responses)
 	}
-	p.read += r.Responses
-	p.settled = min(settled, goal)
 }
 
 func (p *streamPlayer) result(steps []StepResult) ConnectionResult {
@@ -607,13 +627,15 @@ type streamInbox struct {
 	limit   int64
 	closing atomic.Bool // the connection is closed on our side
 
-	// These belong to the goroutine that reads.
-	size int64
-	owed map[uint32]int // to the windows
+	owed map[uint32]int // to the windows. It belongs to the goroutine that reads
 
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced when the fields below change
 	parts   []StreamPart
+	size    int64             // of the parts
+	opened  map[uint32]bool   // streams that a step opened
+	waiting int               // those that have neither a whole response nor a reset
+	unread  [4]int            // the others, until a read takes them: see [streamInbox.end]
 	final   map[uint32]bool   // streams whose final head came
 	whole   map[uint32]bool   // those whose response came whole
 	lost    map[uint32]string // those that will not have one, with the reason
@@ -631,6 +653,80 @@ func (in *streamInbox) update(change func()) {
 	change()
 	close(in.changed)
 	in.changed = make(chan struct{})
+}
+
+// open notes the streams that a step is about to open.
+func (in *streamInbox) open(streams ...uint32) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	for _, id := range streams {
+		if !in.opened[id] && !in.over(id) {
+			in.waiting++
+		}
+		in.opened[id] = true
+	}
+}
+
+// over tells whether nothing more is to wait for on a stream. The caller holds the
+// lock.
+func (in *streamInbox) over(stream uint32) bool { return in.whole[stream] || in.lost[stream] != "" }
+
+// The ends that a read takes, in this order.
+const (
+	ownWhole = iota
+	ownLost
+	strayWhole // on a stream that no step opened
+	strayLost
+)
+
+// end notes that a stream has its response, or will not have one. The caller holds
+// the lock.
+func (in *streamInbox) end(stream uint32, reason string) {
+	if in.over(stream) {
+		return
+	}
+	kind := ownWhole
+	if in.opened[stream] {
+		in.waiting--
+	} else {
+		kind = strayWhole
+	}
+	if reason == "" {
+		in.whole[stream] = true
+	} else {
+		in.lost[stream] = reason
+		kind++
+	}
+	in.unread[kind]++
+}
+
+// settled is how many ends a read can take. The peer may answer or reset a stream
+// that no step opened, such as one that only got a DATA frame: this counts once no
+// other is waiting, or a read would end before its response. The caller holds the
+// lock.
+func (in *streamInbox) settled() int {
+	n := in.unread[ownWhole] + in.unread[ownLost]
+	if in.waiting == 0 {
+		n += in.unread[strayWhole] + in.unread[strayLost]
+	}
+	return n
+}
+
+// take removes the ends that a read gets, and returns how many are responses.
+func (in *streamInbox) take(want int) (responses int) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	for kind := range in.unread {
+		if kind >= strayWhole && in.waiting > 0 {
+			break
+		}
+		n := min(in.unread[kind], want)
+		in.unread[kind], want = in.unread[kind]-n, want-n
+		if kind == ownWhole || kind == strayWhole {
+			responses += n
+		}
+	}
+	return responses
 }
 
 // resetBy is why a stream will have no response, or nothing.
@@ -655,11 +751,12 @@ func (in *streamInbox) keep(p StreamPart, then func()) {
 	if in.player.follower != nil {
 		in.player.follower.ReceivedPart(in.player.number, p)
 	}
-	in.size += int64(len(p.Data)) + partCost
+	size := int64(len(p.Data)) + partCost
 	for _, f := range p.Fields {
-		in.size += int64(len(f.Name) + len(f.Value))
+		size += int64(len(f.Name) + len(f.Value))
 	}
 	in.update(func() {
+		in.size += size
 		if in.full {
 			return
 		}
@@ -691,8 +788,8 @@ func (in *streamInbox) headers(stream uint32, fields []Field, end, truncated boo
 // wholeAt notes the end of a response, even of one without a head. The caller holds
 // the lock.
 func (in *streamInbox) wholeAt(stream uint32, end bool) {
-	if end && in.lost[stream] == "" {
-		in.whole[stream] = true
+	if end {
+		in.end(stream, "")
 	}
 }
 
@@ -722,18 +819,14 @@ func (in *streamInbox) settle() {
 func (in *streamInbox) refuse(at time.Time) {
 	in.mu.Lock()
 	away := in.away
-	in.mu.Unlock()
-	if away == nil {
-		return
-	}
-	in.player.link.mu.Lock()
 	var refused []uint32
-	for id := range in.player.link.windows {
-		if id > away.Last {
+	for id := range in.opened {
+		if away != nil && id > away.Last && !in.over(id) {
 			refused = append(refused, id)
 		}
 	}
-	in.player.link.mu.Unlock()
+	in.mu.Unlock()
+	slices.Sort(refused)
 	for _, id := range refused {
 		in.giveUp(id, "GOAWAY "+away.Code, at)
 	}
@@ -750,11 +843,7 @@ func (in *streamInbox) giveUp(stream uint32, reason string, at time.Time) {
 	if known {
 		return
 	}
-	in.keep(StreamPart{Stream: stream, Kind: PartReset, Reason: reason, End: true, Start: at, At: at}, func() {
-		if !in.whole[stream] {
-			in.lost[stream] = reason
-		}
-	})
+	in.keep(StreamPart{Stream: stream, Kind: PartReset, Reason: reason, End: true, Start: at, At: at}, func() { in.end(stream, reason) })
 }
 
 func (in *streamInbox) ended(err error) {
