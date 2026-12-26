@@ -53,7 +53,7 @@ Siblings counted at one place, with one method, status, and type:
 
 An array counts as one parameter, `items[].id`. The output says "tried", never "safe".
 
-An exchange belongs to the identities whose values its bytes have, past ones included, whoever sent it. A value that several identities share proves nothing, unless its name is that of a session. `undeclared` has something that looks like a session and that no identity declares: declare it, and the whole history follows. `sequence.sent_as` keeps what a replay was asked as, for `anonymous` only: a cookie that stays may look like a session.
+An exchange belongs to the identities whose values its bytes have, past ones included, whoever sent it. A value that several identities share proves nothing, unless its name is that of a session. `undeclared` has something that looks like a session and that no identity declares: declare it, and the whole history follows. A search `as` an identity goes by the same rule, and has the requests that did not leave too (`project.madeAs`). `sequence.sent_as` keeps what a replay was asked as, for `anonymous` only: a cookie that stays may look like a session.
 
 ## Corrections
 

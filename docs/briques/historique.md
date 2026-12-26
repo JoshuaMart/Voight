@@ -33,6 +33,8 @@ Si le disque est plein, rien de nouveau ne part, sauf le trafic du [navigateur](
 
 Par hôte, chemin, méthode, statut, version HTTP, type, taille, auteur, identité, étiquette, ou texte présent dans la requête, la réponse, un message WebSocket, ou ce que la cible a envoyé en trop. L'agent et l'UI utilisent la même recherche. Le texte est cherché dans les corps décompressés, sans tenir compte des majuscules, sauf si tu le demandes.
 
+L'auteur est qui a envoyé la requête : toi, ton navigateur ou un agent. L'identité est le compte dont elle porte les secrets : `voight search --as bob` trouve toutes les requêtes de bob, ton navigateur compris. `anonymous` et `undeclared` ont le même sens que dans le [sitemap](sitemap.md#demander-ce-qui-reste).
+
 ## Projets
 
 Un projet est un fichier unique sur ton disque : tu peux le copier, l'archiver ou le supprimer. Voight en ouvre un seul à la fois.

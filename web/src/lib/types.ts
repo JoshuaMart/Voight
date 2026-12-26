@@ -36,6 +36,8 @@ export interface SearchRequest {
 	callback?: boolean;
 	/** An exchange: those of its route. */
 	route?: string;
+	/** Those made as this identity, "anonymous" or "undeclared". */
+	as?: string;
 	text?: string;
 	before?: string;
 	limit?: number;

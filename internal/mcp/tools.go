@@ -33,6 +33,7 @@ var tools = []tool{
 "protocol":{"enum":["h2","http/1.1"]},
 "sequence":{"type":"string"},
 "route":{"type":"string","description":"an exchange: those of its route"},
+"as":{"type":"string","description":"made as this identity, anonymous or undeclared"},
 "not_sent":{"type":"boolean"},
 "callback":{"type":"boolean","description":"its {{oob}} received something"},
 "before":{"type":"string","description":"an exchange, to read on"},
@@ -46,12 +47,12 @@ var tools = []tool{
 "length":{"type":"integer"},
 "grep":{"type":"string","description":"show the places with this text"},
 "json":{"type":"string","description":"show the value at a path: user.roles[0]"},
-"message":{"type":"integer","description":"one message"}}}`},
+"message":{"type":"integer"}}}`},
 
-	{"sitemap", `List the routes seen so far, and what was not tried: routes never replayed, parameters no replay changed, identities that never called. A route has the id of any of its exchanges: give it for all the details. "Tried" says that another value was sent, never that it is safe. Only what went through Voight is there.`, `{"type":"object","additionalProperties":false,"properties":{
+	{"sitemap", `List the routes seen so far, and what was not tried: routes never replayed, parameters no replay changed, identities that never called. A route has the id of any of its exchanges: give it for all the details. "Tried" says that another value was sent, never that it is safe.`, `{"type":"object","additionalProperties":false,"properties":{
 "id":{"type":"string"},
 "not_tried":{"enum":["route","parameter","identity"],"description":"only the routes with this left"},
-"as":{"type":"string","description":"count the tries of this identity only, or anonymous"},
+"as":{"type":"string","description":"count only its tries: an identity, or anonymous"},
 "host":{"type":"string"},
 "path":{"type":"string","description":"a part: users/{id}"},
 "method":{"type":"string"},

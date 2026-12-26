@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,9 @@ type SearchRequest struct {
 	Max    *int64   `json:"max_size,omitzero"`
 	Actor  string   `json:"actor,omitzero"`
 	Tag    string   `json:"tag,omitzero"`
+	// As is the identity whose secrets the request had, whoever sent it, "anonymous", or
+	// "undeclared" for one that no identity declares.
+	As string `json:"as,omitzero"`
 	// Protocol is "h2" or "http/1.1", the one spoken with the target.
 	Protocol string `json:"protocol,omitzero"`
 	// NotSent keeps the sends that did not leave when true, the others when false.
@@ -55,6 +59,9 @@ const (
 	maxLimit     = 1000
 	// searchPage is how many exchanges are read at once to look for a text.
 	searchPage = 200
+	// searchPart is how many exchanges of a list are looked at together: a list can have
+	// most of the history.
+	searchPart = 500
 )
 
 // A SearchResult is the exchanges found, the last ones first.
@@ -198,22 +205,73 @@ func (s *Service) Search(ctx context.Context, actor string, r SearchRequest) (an
 // For an agent, what matches is what it would see: a search for a guessed secret
 // finds nothing, whether the guess is right or not.
 func (p *reader) search(ctx context.Context, filter store.Filter, r SearchRequest, limit int) ([]store.Exchange, error) {
+	t := &textSearch{reader: p, text: []byte(r.Text), in: r.In, exact: r.Exact, bodies: map[bodyKey]bool{}}
+	t.labels = bytes.Contains(t.text, []byte("[secret:"))
+	if !t.exact {
+		t.text = lower(t.text)
+	}
+	only, err := p.only(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if only == nil {
+		return t.search(ctx, filter, limit)
+	}
+	if filter.Before != 0 {
+		end, _ := slices.BinarySearch(only, filter.Before)
+		only = only[:end]
+	}
+	// The last ones first, and most of the time they are enough.
+	var found []store.Exchange
+	for end := len(only); end > 0 && len(found) < limit; end -= searchPart {
+		part := filter
+		part.Only = only[max(end-searchPart, 0):end]
+		more, err := t.search(ctx, part, limit-len(found))
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, more...)
+	}
+	return found, nil
+}
+
+// only returns the exchanges of the route and of the identity asked for, in order, or nil
+// when the search asks for neither.
+func (p *reader) only(ctx context.Context, r SearchRequest) (only []int64, err error) {
 	if r.Route != "" {
 		id, err := parseExchangeID(r.Route)
 		if err != nil {
 			return nil, err
 		}
-		if filter.Only, err = p.exchanges(ctx, id); err != nil {
+		if only, err = p.exchanges(ctx, id); err != nil {
 			return nil, err
 		}
 	}
-	if r.Text == "" && (p.secrets == nil || filter.Path+filter.Type+filter.Method+filter.Tag == "") {
-		return p.store.Search(ctx, filter, limit)
+	if r.As == "" {
+		return only, nil
 	}
-	t := &textSearch{reader: p, text: []byte(r.Text), in: r.In, exact: r.Exact, bodies: map[bodyKey]bool{}}
-	t.labels = bytes.Contains(t.text, []byte("[secret:"))
-	if !t.exact {
-		t.text = lower(t.text)
+	identities, err := p.store.Identities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := knownAccount(r.As, identities); err != nil {
+		return nil, err
+	}
+	of, err := p.madeAs(ctx, r.As)
+	if err != nil || only == nil {
+		return of, err
+	}
+	return slices.DeleteFunc(only, func(id int64) bool {
+		_, found := slices.BinarySearch(of, id)
+		return !found
+	}), nil
+}
+
+// search looks for the text, if any, in the exchanges that the filter keeps.
+func (t *textSearch) search(ctx context.Context, filter store.Filter, limit int) ([]store.Exchange, error) {
+	p := t.reader
+	if len(t.text) == 0 && (p.secrets == nil || filter.Path+filter.Type+filter.Method+filter.Tag == "") {
+		return p.store.Search(ctx, filter, limit)
 	}
 	var found []store.Exchange
 	for {
@@ -222,7 +280,7 @@ func (p *reader) search(ctx context.Context, filter store.Filter, r SearchReques
 			return nil, err
 		}
 		matches := []bool(nil) // all of them, without a text
-		if r.Text != "" {
+		if len(t.text) > 0 {
 			if matches, err = t.matches(ctx, page); err != nil {
 				return nil, err
 			}

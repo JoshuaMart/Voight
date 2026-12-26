@@ -206,6 +206,7 @@ func (r SearchRequest) Asks() (about, what string) {
 	w.value("protocol", r.Protocol)
 	w.value("sequence", r.Sequence)
 	w.value("route", r.Route)
+	w.value("as", r.As)
 	if r.NotSent != nil {
 		w.add("not sent: %t", *r.NotSent)
 	}

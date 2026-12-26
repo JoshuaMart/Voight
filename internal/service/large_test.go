@@ -158,6 +158,16 @@ func TestLargeSitemap(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("%-34s %-10s %8v  %d exchanges", "a search in a route", agent, time.Since(start).Round(10*time.Microsecond), len(found.Exchanges))
+	for name, r := range map[string]SearchRequest{
+		"a search as bob": {As: "bob"}, "a search as anybody, of a path not there": {As: Anonymous, Path: "/nowhere"}, "a search as undeclared": {As: "undeclared", Path: "/nowhere"},
+	} {
+		start := time.Now()
+		found, err := s.Search(t.Context(), agent, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%-34s %-10s %8v  %d exchanges", name, agent, time.Since(start).Round(10*time.Microsecond), len(found.Exchanges))
+	}
 	var memory runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&memory)

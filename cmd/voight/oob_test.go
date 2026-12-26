@@ -153,6 +153,10 @@ func TestIdentityCommands(t *testing.T) {
 	contains(t, out, "bob  e2  GET ", "anonymous  e3  GET ", "SAME BODY as the original", "as bob: removed cookie session; added cookie session", "as anonymous: removed cookie session; added nothing", "cookies kept: lang")
 	contains(t, received(), "Cookie: session=the-session-of-bob; lang=fr\r\n", "Cookie: lang=fr\r\n")
 	d.voight(1, "", "replay", "e1", "--as", "carol")
+	if out, _ = d.voight(0, "", "search", "--as", "bob"); !strings.HasPrefix(out, "e2  GET ") || strings.Count(out, "\n") != 1 {
+		t.Errorf("got %s", out)
+	}
+	d.voight(1, "", "search", "--as", "carol")
 	out, _ = d.voight(0, "", "configure", "--remove-identity", "alice,bob", "--history")
 	contains(t, out, "identity alice = null", `"cookies":["session"]`)
 	if strings.Contains(out, "\nidentity ") || strings.Contains(out, "the-session") {

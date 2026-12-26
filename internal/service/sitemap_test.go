@@ -99,6 +99,106 @@ e1 GET /orders/{id} | alice:[200] undeclared:[302] | never [bob anonymous] | 0 r
 	}
 }
 
+// The search by identity goes by the secrets that a request had, whoever sent it, and has
+// those that did not leave too.
+func TestSearchByIdentity(t *testing.T) {
+	s := newTest(t)
+	_, request := newShop(t)
+	mustSend(t, s, request("/orders/7", "Cookie: session="+aliceSession))            // e1
+	mustSend(t, s, request("/login"))                                                // e2
+	mustSend(t, s, request("/orders/8", "Cookie: session=somebody-else-0123456789")) // e3
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
+		{Name: "alice", From: "e1", Take: []string{"cookie.session"}},
+		{Name: "bob", From: "e2", Take: []string{"set-cookie.session"}},
+	}})
+	mustReplay(t, s, ReplayRequest{ID: "e1", As: []string{"bob", Anonymous}}) // e4, e5
+	excluded := []string{"127.0.0.1"}
+	configure(t, s, ConfigureRequest{Excluded: &excluded})
+	s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", As: []string{"bob"}}) // e6 is refused
+	configure(t, s, ConfigureRequest{Excluded: &[]string{}})
+	mustReplay(t, s, ReplayRequest{ID: "e2", As: []string{"bob"}}) // e7
+
+	yes, no := true, false
+	for _, test := range []struct {
+		r    SearchRequest
+		want string
+	}{
+		{SearchRequest{As: "alice"}, "e1"},
+		{SearchRequest{As: "bob"}, "e7 e6 e4"},
+		{SearchRequest{As: Anonymous}, "e5 e2"},
+		{SearchRequest{As: "undeclared"}, "e3"},
+		{SearchRequest{As: "bob", NotSent: &yes}, "e6"},
+		{SearchRequest{As: "bob", NotSent: &no, Path: "orders"}, "e4"},
+		{SearchRequest{As: "bob", Route: "e1"}, "e4"},
+		{SearchRequest{As: "alice", Route: "e2"}, ""},
+		{SearchRequest{As: "bob", Text: "/login"}, "e7"},
+		{SearchRequest{As: "bob", Before: "e6"}, "e4"},
+	} {
+		for _, actor := range []string{Owner, agent} {
+			found, err := s.Search(t.Context(), actor, test.r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, e := range found.Exchanges {
+				ids = append(ids, e.ID)
+			}
+			if got := strings.Join(ids, " "); got != test.want {
+				t.Errorf("%s, %+v: got %q, not %q", actor, test.r, got, test.want)
+			}
+		}
+	}
+	if found, err := s.Search(t.Context(), agent, SearchRequest{As: "bob", Limit: 2}); err != nil || len(found.Exchanges) != 2 || found.Before != "e6" {
+		t.Errorf("got %+v, %v", found, err)
+	}
+	if _, err := s.Search(t.Context(), agent, SearchRequest{As: "carol"}); kindOf(err) != KindInvalid || !strings.Contains(err.Error(), `"carol"`) {
+		t.Errorf("got %v", err)
+	}
+
+	// Who made a request follows what is declared.
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "carol", From: "e3", Take: []string{"cookie.session"}}}})
+	if got := search(t, s, SearchRequest{As: "carol"}); got != "e3" {
+		t.Errorf("carol made %s", got)
+	}
+	if got := search(t, s, SearchRequest{As: "undeclared"}); got != "" {
+		t.Errorf("nobody declares %s", got)
+	}
+}
+
+// An account may have made most of a long history, which is then looked at in parts.
+func TestSearchByIdentityReadsParts(t *testing.T) {
+	s := newTest(t)
+	l := newLab(t, response("", "ok"))
+	mustSend(t, s, rawRequest(l.Target, "GET /orders/first HTTP/1.1\r\nHost: a\r\n\r\n"))
+	var all strings.Builder
+	const count = 2*searchPart + 10
+	for i := range count {
+		fmt.Fprintf(&all, "GET /orders/%d HTTP/1.1\r\nHost: a\r\n\r\n", i)
+	}
+	sent := rawRequest(l.Target, all.String())
+	sent.TimeoutMS = 300
+	mustSend(t, s, sent)
+	for _, r := range []SearchRequest{{As: Anonymous, Path: "first"}, {As: Anonymous, Text: "/orders/first"}} {
+		if got := search(t, s, r); got != "e1" {
+			t.Errorf("%+v: got %q", r, got)
+		}
+	}
+	seen, before := 0, ""
+	for {
+		found, err := s.Search(t.Context(), agent, SearchRequest{As: Anonymous, Limit: searchPart - 1, Before: before})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen += len(found.Exchanges)
+		if before = found.Before; before == "" {
+			break
+		}
+	}
+	if seen != count+1 {
+		t.Errorf("%d exchanges were read, not %d", seen, count+1)
+	}
+}
+
 // A request that did not leave tries nothing. Nor does one that a conversion rewrote.
 func TestSitemapCountsWhatLeft(t *testing.T) {
 	s := newTest(t)

@@ -84,6 +84,12 @@
 			<span class="bg-muted flex h-8 items-center gap-1 rounded-lg pl-2.5"><a href="/sitemap/{history.filter.route}" class="hover:underline">Route of {history.filter.route}</a><Button variant="ghost" size="icon-sm" class="text-muted-foreground" onclick={() => history.set({ route: '' })} aria-label="Show all the routes"><X /></Button></span>
 		{/if}
 		<span class="ml-auto"></span>
+		{#if history.identities.length > 0 || history.filter.as}
+			<Select.Root type="single" value={history.filter.as} onValueChange={(as) => history.set({ as })}>
+				<Select.Trigger aria-label="Account">{history.filter.as ? 'As ' + history.filter.as : 'All accounts'}</Select.Trigger>
+				<Select.Content>{#each ['', ...history.identities.map((i) => i.name), 'anonymous', 'undeclared'] as as (as)}<Select.Item value={as} label={as || 'All accounts'} />{/each}</Select.Content>
+			</Select.Root>
+		{/if}
 		<Select.Root type="single" value={history.filter.host} onValueChange={(host) => history.set({ host })}>
 			<Select.Trigger aria-label="Host">{history.filter.host || 'All hosts'}</Select.Trigger>
 			<Select.Content>{#each ['', ...history.hosts] as host (host)}<Select.Item value={host} label={host || 'All hosts'} />{/each}</Select.Content>

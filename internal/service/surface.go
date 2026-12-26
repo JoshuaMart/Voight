@@ -25,6 +25,7 @@ type surface struct {
 	last   int64               // the last exchange seen
 	open   map[int64]bool      // those seen before their end
 	unsent int                 // how many did not leave, as far as is known
+	kept   map[int64][]string  // who those that did not leave, or not yet, are from
 	first  map[int64]int64     // of each replay, the start of its chain
 	recent map[int64]*original // the originals of the last replays
 	known  []store.Credential
@@ -66,6 +67,25 @@ func (p *project) routes(ctx context.Context) (*sitemap.View, int, error) {
 	return s.index.View(s.fixes), s.unsent, nil
 }
 
+// madeAs returns the exchanges whose request is from an account, in order, those that did
+// not leave included. It needs no route, which take longer to find.
+func (p *project) madeAs(ctx context.Context, account string) ([]int64, error) {
+	s := &p.surface
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.refresh(ctx, p.store); err != nil {
+		return nil, p.failure(ctx, fmt.Errorf("the requests of the project cannot be read: %w", err))
+	}
+	all := s.index.From(account)
+	for id, as := range s.kept {
+		if slices.Contains(as, account) {
+			all = append(all, id)
+		}
+	}
+	slices.Sort(all)
+	return all, nil
+}
+
 func (s *surface) refresh(ctx context.Context, from *store.Store) error {
 	after := int64(0)
 	if n := len(s.known); n > 0 {
@@ -79,7 +99,7 @@ func (s *surface) refresh(ctx context.Context, from *store.Store) error {
 		// Who made each request has to be told again.
 		s.known = append(s.known, credentials...)
 		s.index, s.last, s.unsent, s.stale = sitemap.Index{}, 0, 0, false
-		s.open, s.first, s.recent = map[int64]bool{}, map[int64]int64{}, map[int64]*original{}
+		s.open, s.first, s.recent, s.kept = map[int64]bool{}, map[int64]int64{}, map[int64]*original{}, map[int64][]string{}
 	}
 	put := func(a *store.Asked) error { return s.put(ctx, from, a) }
 	if len(s.open) > 0 {
@@ -120,16 +140,18 @@ func (s *surface) put(ctx context.Context, from *store.Store, a *store.Asked) er
 	if a.Method == "" && len(a.Request) == 0 {
 		return nil // an answer to nothing
 	}
+	fields := edit.Fields(a.Request, a.Listing)
+	as := s.accounts(fields, a.As)
 	if !a.Left {
-		if !a.Open {
+		if s.kept[a.ID] = as; !a.Open {
 			s.unsent++
 		}
 		return nil
 	}
-	fields := edit.Fields(a.Request, a.Listing)
+	delete(s.kept, a.ID)
 	c := sitemap.Call{
 		ID: a.ID, Origin: sitemap.Origin{Scheme: a.Scheme, Host: a.Host, Port: a.Port}, Method: a.Method, Target: a.Path,
-		Status: a.Status, Type: a.Type, Actor: a.Actor, As: s.accounts(fields, a.As), Written: !a.Alone && a.Base == 0,
+		Status: a.Status, Type: a.Type, Actor: a.Actor, As: as, Written: !a.Alone && a.Base == 0,
 	}
 	params, format := parameters(fields)
 	if c.Fields = s.index.Share(a.ID, params); len(format) > 0 {

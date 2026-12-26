@@ -144,6 +144,17 @@ func (x *Index) Share(id int64, params []Param) *Fields {
 	return f
 }
 
+// From returns the exchanges of an account, in order, and never nil.
+func (x *Index) From(account string) []int64 {
+	all := []int64{}
+	for i := range x.calls {
+		if slices.Contains(x.calls[i].As, account) {
+			all = append(all, x.calls[i].ID)
+		}
+	}
+	return all
+}
+
 // Forget makes the next view a new one, for fixes that changed.
 func (x *Index) Forget() { x.view = nil }
 

@@ -660,6 +660,7 @@ func filters(flags *flag.FlagSet) func() service.SearchRequest {
 	low := flags.Int64("min-size", -1, "smallest size of the response body, in `bytes`")
 	high := flags.Int64("max-size", -1, "largest size of the response body, in `bytes`")
 	flags.StringVar(&r.Actor, "actor", "", "`who` sent it: owner, proxy, or agent:name")
+	flags.StringVar(&r.As, "as", "", "the `identity` that the request was made as, whoever sent it, anonymous, or undeclared\nfor a session that no identity declares")
 	flags.StringVar(&r.Tag, "tag", "", "`tag`")
 	flags.StringVar(&r.Protocol, "protocol", "", "`version` spoken with the target: h2 or http/1.1")
 	flags.StringVar(&r.Sequence, "sequence", "", "`sequence`, such as s7")

@@ -303,8 +303,10 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 	if m.identities, err = v.store.Identities(ctx); err != nil {
 		return nil, wrap(err, "")
 	}
-	if r.As != "" && r.As != Anonymous && r.As != sitemap.Undeclared && !slices.ContainsFunc(m.identities, func(i store.Identity) bool { return i.Name == r.As }) {
-		return nil, invalid("no identity is named %q", r.As)
+	if r.As != "" {
+		if err := knownAccount(r.As, m.identities); err != nil {
+			return nil, err
+		}
 	}
 	answer = &Sitemap{Routes: []Route{}, As: r.As, NotSent: unsent, From: r.From}
 	for _, id := range unwritten {
@@ -324,6 +326,14 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 		return answer, nil
 	}
 	return answer, v.failure(ctx, m.list(ctx, answer, r, host))
+}
+
+// knownAccount refuses a name that no request can be from.
+func knownAccount(name string, identities []store.Identity) error {
+	if name == Anonymous || name == sitemap.Undeclared || slices.ContainsFunc(identities, func(i store.Identity) bool { return i.Name == name }) {
+		return nil
+	}
+	return invalid("no identity is named %q", name)
 }
 
 // noRoute says why an exchange has none.

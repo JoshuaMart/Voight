@@ -570,6 +570,8 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	add("sitemap", `{"split":"e%d"}`, routed)
 	add("sitemap", `{"merge":["e%d","e%d"]}`, routed, routed+1)
 	add("search", `{"route":"e%d","limit":100}`, routed)
+	add("search", `{"as":"carol"}`)
+	add("search", `{"as":"anonymous"}`)
 	add("configure", `{"history":true}`)
 	add("sequences", `{}`)
 	add("sequences", `{"actor":"agent:bob","before":"s9","limit":2}`)
