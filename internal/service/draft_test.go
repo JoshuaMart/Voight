@@ -51,15 +51,25 @@ func TestDraft(t *testing.T) {
 	if got := text(d.Request); !strings.HasPrefix(got, "HTTP/2\n:method: POST\n:scheme: https\n:authority: a\n") || len(d.Lost) == 0 {
 		t.Errorf("got %q, %v", got, d.Lost)
 	}
+	for scheme, target := range map[string]*Target{"http": nil, "https": {Scheme: "https", Host: "elsewhere.test"}} {
+		if got := text(draft(Owner, DraftRequest{ID: "e1", Protocol: "h2", Target: target}).Request); !strings.Contains(got, "\n:scheme: "+scheme+"\n") {
+			t.Errorf("not in %s: %q", scheme, got)
+		}
+	}
 	back := draft(Owner, DraftRequest{Raw: &d.Request, From: "h2", Protocol: "http/1.1"})
 	if got := text(back.Request); !strings.HasPrefix(got, "POST /doc?id=1&id=%32 HTTP/1.1\r\n") {
 		t.Errorf("got %q", got)
 	}
 
-	// An agent does not see the secrets, not even one in several fields.
-	d = draft(agent, DraftRequest{ID: "e1"})
-	if got := text(d.Request) + strings.Join(fields(d), "\n"); strings.Contains(got, "0123456789abcdef") || d.Note == "" {
-		t.Errorf("an agent sees %q, %q", got, d.Note)
+	// An agent does not see the secrets, not even one that an ampersand cuts in two fields.
+	mustSend(t, s, rawRequest(l.Target, "GET /doc?id=3&t=first-half&second-half HTTP/1.1\r\nHost: a\r\nCookie: cut=first-half&second-half\r\n\r\n"))
+	for id, secrets := range map[string][]string{"e1": {"0123456789abcdef"}, "e3": {"first-half", "second-half"}} {
+		d = draft(agent, DraftRequest{ID: id})
+		for _, secret := range secrets {
+			if got := text(d.Request) + strings.Join(fields(d), "\n"); strings.Contains(got, secret) || d.Note == "" {
+				t.Errorf("an agent sees %q, %q", got, d.Note)
+			}
+		}
 	}
 
 	for _, r := range []DraftRequest{
@@ -70,7 +80,7 @@ func TestDraft(t *testing.T) {
 			t.Errorf("%+v gave %+v", r, d)
 		}
 	}
-	if found, err := s.Search(t.Context(), Owner, SearchRequest{}); err != nil || len(found.Exchanges) != 2 {
+	if found, err := s.Search(t.Context(), Owner, SearchRequest{}); err != nil || len(found.Exchanges) != 3 {
 		t.Errorf("a draft was recorded: %+v, %v", found, err)
 	}
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,7 @@ func TestBreakpoint(t *testing.T) {
 	if e := nextEvent(t, events); e.Left == nil || *e.Left != *left {
 		t.Errorf("got %+v", e.Left)
 	}
-	if _, err := s.Release(t.Context(), Owner, ReleaseRequest{ID: "b1"}); err == nil || err.(*Error).Kind != KindNotFound {
+	if _, err := s.Release(t.Context(), Owner, ReleaseRequest{ID: "b1"}); kindOf(err) != KindNotFound {
 		t.Errorf("got %v", err)
 	}
 	r, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e2", Side: "browser-request"})
@@ -103,11 +104,34 @@ func TestBreakpoint(t *testing.T) {
 	stop()
 }
 
+// A project closes while a request waits: it does not wait for it, and the page is told
+// why.
+func TestBreakpointOfAClosedProject(t *testing.T) {
+	s, address := withProxy(t)
+	l := newLab(t, response("", "hello"))
+	events, ended := make(chan HoldEvent, 100), make(chan error, 1)
+	go func() {
+		ended <- s.Hold(t.Context(), Owner, HoldRequest{}, func(e HoldEvent) error { events <- e; return nil })
+	}()
+	nextEvent(t, events)
+	b := visitThrough(t, address)
+	io.WriteString(b, get(l, "127.0.0.1", "/held"))
+	if h := nextEvent(t, events).Held; h == nil {
+		t.Fatal("nothing is held")
+	}
+	if _, err := s.Open("other", MustCreate); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ended; !errors.Is(err, errProjectClosed) {
+		t.Errorf("the breakpoint ended with %v", err)
+	}
+}
+
 func TestBreakpointRefusals(t *testing.T) {
 	s := newTest(t)
 	yield := func(HoldEvent) error { return errors.New("it was set") }
 	for _, r := range []HoldRequest{{Host: "a b"}, {Seconds: -1}, {Seconds: 301}} {
-		if err := s.Hold(t.Context(), Owner, r, yield); err == nil || err.(*Error).Kind != KindInvalid {
+		if err := s.Hold(t.Context(), Owner, r, yield); kindOf(err) != KindInvalid {
 			t.Errorf("%+v: %v", r, err)
 		}
 	}

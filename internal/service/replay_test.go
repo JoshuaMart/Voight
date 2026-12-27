@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -138,6 +136,9 @@ func TestReplay(t *testing.T) {
 	if differences(c.Headers)+differences(c.Body) != `id -2 +3|owner -"user 2" +"user 3"` || fmt.Sprint(c.Noise) != "[header x-call at]" || c.NoiseFrom != "e3" || r.Exchanges[0].ID != "e4" {
 		t.Errorf("got %+v", c)
 	}
+	if again := read(t, s, "e3").Exchange; again.Base != "e2" || again.Actor != agent {
+		t.Errorf("the second send of the original: got %+v", again)
+	}
 	// The chain goes back to the original.
 	if v := read(t, s, "e4"); len(v.Chain) != 2 || v.Chain[0].ID != "e2" || v.Chain[1].ID != "e1" {
 		t.Errorf("got %+v", v.Chain)
@@ -235,7 +236,7 @@ func read(t *testing.T, s *Service, id string) *Reading {
 	return v
 }
 
-// The excerpt is the part that changed.
+// The excerpt is the part that changed, with what comes just before.
 func TestReplayShowsTheChange(t *testing.T) {
 	s := newTest(t)
 	l := newScript(t, func(request string) string {
@@ -251,7 +252,7 @@ func TestReplayShowsTheChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := r.Exchanges[0].Body
-	if body.From == 0 || !strings.Contains(shown(body), "SECOND") || differences(r.Comparison.Body) != "line 501 -first +SECOND" {
+	if body.From == 0 || !strings.Contains(shown(body), "line of text\nSECOND") || differences(r.Comparison.Body) != "line 501 -first +SECOND" {
 		t.Errorf("got %+v, %s", body, differences(r.Comparison.Body))
 	}
 }
@@ -422,9 +423,79 @@ func TestReplayOfNames(t *testing.T) {
 	replay(ReplayRequest{Edits: edits(t, `{"op":"set","part":"form","name":"b","value":"2"}`)}, strings.Replace(request, "b=1", "b=2", 1))
 	replay(ReplayRequest{Edits: edits(t, `{"op":"set","part":"form","name":"b","value":"{{e1.cookie.session}}"}`)},
 		strings.NewReplacer("b=1", "b=0123456789abcdef", "38", "53").Replace(request))
+	// The second send of the original has none either.
+	replay(ReplayRequest{Noise: true}, request+request)
 	// A name given is one, in raw bytes too.
 	raw := NewBytes([]byte("GET /{{e1.cookie.session}} HTTP/1.1\r\nHost: a\r\n\r\n"))
 	replay(ReplayRequest{Raw: &raw}, "GET /0123456789abcdef HTTP/1.1\r\nHost: a\r\n\r\n")
+}
+
+// What was not kept whole cannot be sent again: half of it would be another test.
+func TestReplayOfWhatIsMissing(t *testing.T) {
+	s, l := newTest(t), newLab(t, response("", "ok"))
+	mustSend(t, s, rawRequest(l.Target, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 11534336\r\n\r\n"+strings.Repeat("x", 11<<20)))
+	banner := server(t, func(c net.Conn) {
+		io.WriteString(c, "HTTP/1.1 408 Late\r\nContent-Length: 0\r\n\r\n")
+		io.Copy(io.Discard, c)
+	})
+	if _, err := s.Sequence(t.Context(), Owner, SequenceRequest{Target: banner, Connections: []ConnectionRequest{{ID: "a", Steps: []StepRequest{{Read: &ReadStep{Responses: 1, TimeoutMS: 5000}}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"e1": "of the request were kept: send raw bytes", "e2": "e2 has no request to replay"} {
+		for _, noise := range []bool{false, true} {
+			if _, err := s.Replay(t.Context(), Owner, ReplayRequest{ID: id, Noise: noise}); kindOf(err) != KindInvalid || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: got %v, want %q", id, err, want)
+			}
+		}
+	}
+	if got := search(t, s, SearchRequest{}); got != "e2 e1" {
+		t.Errorf("something was sent: %s", got)
+	}
+}
+
+// Noise explains a value that changes, not one that is gone, and the answer says when it
+// explains nothing.
+func TestNoiseExplainsNothing(t *testing.T) {
+	s := newTest(t)
+	answers := []string{
+		response("X-Token: 1\r\nContent-Type: application/json\r\n", `{"a":1}`),
+		response("X-Token: 2\r\nContent-Type: application/json\r\n", `{"a":1}`),
+		response("Content-Type: application/json\r\n", `{"a":2}`),
+		"", // the second send of the original gets no answer
+		response("Content-Type: text/plain\r\n", "try again later"),
+	}
+	at := 0
+	l := newScript(t, func(string) string { at++; return answers[at-1] })
+	for range 3 {
+		mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	}
+	for range 2 {
+		r := rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+		r.TimeoutMS = 50
+		mustSend(t, s, r)
+	}
+	for from, want := range map[string]struct{ differences, why string }{
+		"e2": {"x-token -1|a -1 +2", ""},
+		"e4": {"x-token -1|a -1 +2", "the second send of the original has no response"},
+		"e5": {"a -1 +2", "the body of the second send is not of the same kind"},
+	} {
+		c, err := s.Compare(t.Context(), Owner, CompareRequest{ID: "e1", With: "e3", NoiseFrom: from})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := differences(append(c.Headers, c.Body...)); got != want.differences || !strings.HasPrefix(c.NoNoise, want.why) || (c.NoNoise == "") != (want.why == "") {
+			t.Errorf("%s: got %s, %q, noise %q", from, got, c.NoNoise, c.Noise)
+		}
+	}
+	// Without an answer, there is nothing to compare.
+	for _, r := range []CompareRequest{{ID: "e1", With: "e4"}, {ID: "e4", With: "e1"}, {ID: "e1", With: "e3", From: -1}} {
+		if c, err := s.Compare(t.Context(), Owner, r); kindOf(err) != KindInvalid {
+			t.Errorf("%+v: got %+v, %v", r, c, err)
+		}
+	}
+	if _, err := s.Compare(t.Context(), Owner, CompareRequest{ID: "e1", With: "e9"}); kindOf(err) != KindNotFound {
+		t.Errorf("got %v", err)
+	}
 }
 
 // A secret has one label, wherever it was seen, and another one has another.
@@ -462,28 +533,5 @@ func TestRedirection(t *testing.T) {
 	}
 	if got := strings.Count(l.bytes(), "GET "); got != 2 {
 		t.Errorf("%d requests", got)
-	}
-}
-
-func TestLeftoverOfExport(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{exportPrefix + "A", exportPrefix + "A-wal"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("secret"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := New(Options{Dir: dir}); err != nil {
-		t.Fatal(err)
-	}
-	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 || left[0].Name() != "projects" {
-		t.Errorf("got %v, %v", left, err)
-	}
-	// Nor does an export that ends leave one.
-	s := newTest(t)
-	if _, err := s.Export(t.Context(), agent, filepath.Join(dir, "copy.db")); err != nil {
-		t.Fatal(err)
-	}
-	if left, _ := filepath.Glob(filepath.Join(s.options.Dir, exportPrefix+"*")); left != nil {
-		t.Errorf("got %q", left)
 	}
 }

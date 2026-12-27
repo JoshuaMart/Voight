@@ -140,6 +140,28 @@ func TestProxyScope(t *testing.T) {
 	}
 }
 
+// A browser may meet any number of hosts: the busiest are shown, and the others counted.
+func TestProxyStatusIsBounded(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"a.test"}})
+	s.Report(proxy.ReportHidden, "old.test", "")
+	for i := range maxHosts + 5 {
+		s.Report(proxy.ReportOutOfScope, fmt.Sprintf("h%d.test", i), "")
+	}
+	s.Report(proxy.ReportOutOfScope, "h500.test", "")
+	for range 3 { // it came too late to have its own count
+		s.Report(proxy.ReportOutOfScope, fmt.Sprintf("h%d.test", maxHosts), "")
+	}
+	s.Report(proxy.ReportHidden, "new.test", "")
+	v := status(t, s)
+	if len(v.Ignored) != maxShown || v.Ignored[0].Host != "h500.test" || v.Ignored[0].Connections != 2 || v.NotShown != 5+3+maxHosts-maxShown {
+		t.Errorf("got %d hosts, %d not shown, %+v first", len(v.Ignored), v.NotShown, v.Ignored[0])
+	}
+	if len(v.Problems) != 2 || v.Problems[0].Host != "new.test" {
+		t.Errorf("got %+v", v.Problems)
+	}
+}
+
 func TestNeverDecrypt(t *testing.T) {
 	s, address := withProxy(t)
 	l := newLab(t, "opaque")

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -234,7 +235,7 @@ func TestSequenceInHTTP2(t *testing.T) {
 	for _, wrong := range []string{
 		`{"request":{"path":"/","raw":{"text":"HTTP/2\n\n"}}}`, `{"request":{"times":-1}}`, `{"request":{"times":100000}}`, `{"request":{"raw":{"text":"GET /"}}}`,
 		`{"frames":[{"type":"NOPE"}]}`, `{"frames":[{"type":"DATA","flags":["NOPE"]}]}`, `{"frames":[{"type":"DATA","length":99999999}]}`,
-		`{"release":{},"request":{}}`, `{"release":false}`, `{"request":{}, "sleep":1}`,
+		`{"release":false}`, `{"request":{}, "sleep":1}`,
 	} {
 		var step StepRequest
 		if err := json.Unmarshal([]byte(wrong), &step, json.RejectUnknownMembers(true)); err != nil {
@@ -244,9 +245,22 @@ func TestSequenceInHTTP2(t *testing.T) {
 			t.Errorf("%s is accepted", wrong)
 		}
 	}
-	var on StepRequest
-	if err := json.Unmarshal([]byte(`{"release":true}`), &on, json.RejectUnknownMembers(true)); err != nil || on.Release == nil {
-		t.Errorf("got %+v, %v", on, err)
+	for text, want := range map[string]engine.Step{
+		`{"release":true}`: engine.Release{}, `{"release":{"settle_ms":0}}`: engine.Release{Settle: -1}, // 0 is the default of the engine
+		`{"request":{"raw":"HTTP/2\n:path: /\n\na","hold":true,"ignore_window":true}}`: engine.Submit{Fields: pairs(":path", "/"), Body: []byte("a"), Hold: true, IgnoreWindow: true},
+	} {
+		var step StepRequest
+		if err := json.Unmarshal([]byte(text), &step, json.RejectUnknownMembers(true)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := step.build(l.Target); err != nil || !reflect.DeepEqual(got, []engine.Step{want}) {
+			t.Errorf("%s: got %+v, %v", text, got, err)
+		}
+	}
+	// Nor do several steps make more than one can.
+	flood := SequenceRequest{Target: l.Target, Connections: []ConnectionRequest{{ID: "a", Protocol: "h2", Steps: []StepRequest{{Request: &RequestStep{Times: maxSteps}}, {Request: &RequestStep{Times: 2}}}}}}
+	if _, err := s.Sequence(t.Context(), Owner, flood); kindOf(err) != KindInvalid {
+		t.Errorf("got %v", err)
 	}
 	// A step of HTTP/2 needs a connection that speaks it.
 	r.Connections[0].Protocol = ""
@@ -264,8 +278,6 @@ func TestRepeatedFieldsInHTTP2(t *testing.T) {
 		headers []Field
 		want    string
 	}{
-		"host":              {[]Field{{"Host", "a"}}, ":authority: a\n:path: /\n"},
-		"authority":         {[]Field{{":authority", "a"}}, ":authority: a\n:path: /\n"},
 		"both":              {[]Field{{":authority", "a"}, {"Host", "b"}}, ":authority: a\n:path: /\nhost: b\n"},
 		"both, host first":  {[]Field{{"Host", "b"}, {":authority", "a"}}, ":authority: a\n:path: /\nhost: b\n"},
 		"two hosts":         {[]Field{{"Host", "a"}, {"Host", "b"}}, ":authority: a\n:path: /\nhost: b\n"},

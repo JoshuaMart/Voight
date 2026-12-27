@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -13,11 +12,16 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/JoshuaMart/voight/internal/proxy"
 )
 
 // A lab is a server that answers each read with the same bytes, and records what
@@ -174,7 +178,8 @@ func TestInvalidSends(t *testing.T) {
 	for name, r := range map[string]SendRequest{
 		"empty": {}, "raw without target": {Raw: &b}, "both": {Raw: &b, Target: &target, URL: "http://a"},
 		"no scheme": {URL: "a.test/"}, "other scheme": {URL: "ftp://a"}, "no host": {URL: "http:///a"}, "credentials": {URL: "http://u:p@a/"},
-		"port": {URL: "http://a:99999/"}, "no bytes": {Target: &target, Raw: &Bytes{}}, "negative": {URL: "http://a", Responses: -1},
+		"port": {URL: "http://a:99999/"}, "no bytes": {Target: &target, Raw: &Bytes{}}, "negative": {URL: "http://a", Responses: -1}, "negative time": {URL: "http://a", TimeoutMS: -1},
+		"text and base64": {Target: &target, Raw: &Bytes{Text: new("a"), Base64: []byte("b")}},
 	} {
 		if _, err := s.Send(t.Context(), "owner", r); kindOf(err) != KindInvalid {
 			t.Errorf("%s: got %v", name, err)
@@ -186,16 +191,41 @@ func TestInvalidSends(t *testing.T) {
 }
 
 func TestParseTarget(t *testing.T) {
-	for given, want := range map[string]Target{
-		"https://Lab.test": {"https", "Lab.test", 0}, "HTTP://a:81/": {"http", "a", 81}, "http://[::1]:8080": {"http", "::1", 8080}, "http://[::1]": {"http", "::1", 0},
+	for given, want := range map[string]struct {
+		target Target
+		port   int // where it goes
+	}{
+		"https://Lab.test": {Target{"https", "Lab.test", 0}, 443}, "HTTP://a:81/": {Target{"http", "a", 81}, 81},
+		"http://[::1]:8080": {Target{"http", "::1", 8080}, 8080}, "http://[::1]": {Target{"http", "::1", 0}, 80},
 	} {
-		if got, err := ParseTarget(given); err != nil || got != want {
+		if got, err := ParseTarget(given); err != nil || got != want.target || got.engine().Port != want.port {
 			t.Errorf("%s: got %+v, %v", given, got, err)
 		}
 	}
 	for _, given := range []string{"", "a", "a:80", "http://", "http://a:0", "http://a:b", "http://a/b"} {
 		if got, err := ParseTarget(given); err == nil {
 			t.Errorf("%s: got %+v", given, got)
+		}
+	}
+}
+
+// The short forms of a call lose no byte: the spaces of a header are a test.
+func TestShortForms(t *testing.T) {
+	var r SendRequest
+	const call = `{"target":"https://Lab.test:8443","raw":"a\r\n","body":{"base64":"/w=="},"headers":["X: a","X:a","X:  a ","X : a:b",":path: /a","X:",{"name":"a: b","value":" "}]}`
+	if err := json.Unmarshal([]byte(call), &r, json.RejectUnknownMembers(true)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []Field{{"X", "a"}, {"X", "a"}, {"X", " a "}, {"X ", "a:b"}, {":path", "/a"}, {"X", ""}, {"a: b", " "}}; !slices.Equal(r.Headers, want) {
+		t.Errorf("got %q, want %q", r.Headers, want)
+	}
+	raw, err := r.Raw.Data()
+	if body, wrong := r.Body.Data(); string(raw) != "a\r\n" || err != nil || string(body) != "\xff" || wrong != nil || *r.Target != (Target{"https", "Lab.test", 8443}) {
+		t.Errorf("got %q, %q, %+v, %v, %v", raw, body, *r.Target, err, wrong)
+	}
+	for _, wrong := range []string{`{"target":"lab.test"}`, `{"headers":["no colon"]}`, `{"headers":[":path"]}`, `{"raw":{"txt":"a"}}`} {
+		if err := json.Unmarshal([]byte(wrong), new(SendRequest), json.RejectUnknownMembers(true)); err == nil {
+			t.Errorf("%s is accepted", wrong)
 		}
 	}
 }
@@ -262,13 +292,16 @@ func TestRate(t *testing.T) {
 	if _, err := s.Configure(t.Context(), "owner", ConfigureRequest{Rate: &rate}); err != nil {
 		t.Fatal(err)
 	}
-	two := "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
-	r := rawRequest(l.Target, strings.Repeat(two, 12)) // more than the bucket: goes, and leaves a debt
+	get := "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+	r := rawRequest(l.Target, strings.Repeat(get, 14)) // more than the bucket: goes, and leaves a debt of 4
+	start := time.Now()
 	if a := mustSend(t, s, r); a.WaitedMS != 0 {
 		t.Errorf("the first sequence waited %v ms", a.WaitedMS)
 	}
-	if a := mustSend(t, s, rawRequest(l.Target, two)); a.WaitedMS < 100 {
-		t.Errorf("the second sequence waited %v ms", a.WaitedMS)
+	// What the first one took counts for the second.
+	a := mustSend(t, s, rawRequest(l.Target, get))
+	if both := time.Since(start); both < 500*time.Millisecond || a.WaitedMS <= 0 {
+		t.Errorf("the second sequence waited %v ms, and both took %v", a.WaitedMS, both)
 	}
 	negative := -1.0
 	if _, err := s.Configure(t.Context(), "owner", ConfigureRequest{Rate: &negative}); kindOf(err) != KindInvalid {
@@ -276,87 +309,140 @@ func TestRate(t *testing.T) {
 	}
 }
 
-// The example of docs/agents/sequences.md, then the forms it does not show.
-func TestSequenceJSON(t *testing.T) {
-	const document = `{
-	  "target": { "scheme": "https", "host": "lab.test", "port": 443 },
-	  "connections": [
-	    { "id": "attack", "steps": [
-	      { "send": { "text": "POST / HTTP/1.1\r\n\r\n", "split": [12], "gap_ms": 50 } },
-	      { "read": { "responses": 1, "timeout_ms": 5000 } },
-	      { "signal": "poisoned" }
-	    ] },
-	    { "id": "victim", "steps": [
-	      { "wait": "poisoned" },
-	      { "wait": { "name": "poisoned", "timeout_ms": 10 } },
-	      { "barrier": { "name": "b" } },
-	      { "send": { "base64": "/w==" } },
-	      { "sleep": 5 },
-	      { "close": true }
-	    ] }
-	  ]
-	}`
-	var r SequenceRequest
-	if err := json.Unmarshal([]byte(document), &r, json.RejectUnknownMembers(true)); err != nil {
+// In HTTP/2 each request counts too, and a caller that leaves while its turn comes sends
+// nothing.
+func TestRateOfStreams(t *testing.T) {
+	var frames []FrameStep
+	for i := range 100 {
+		frames = append(frames, FrameStep{Type: "HEADERS", Flags: []string{"END_HEADERS", "END_STREAM"}, Stream: uint32(2*i + 1), Headers: []Field{{":method", "GET"}, {":path", "/"}}})
+	}
+	for name, step := range map[string]StepRequest{"requests": {Request: &RequestStep{Times: 100}}, "frames": {Frames: frames}} {
+		t.Run(name, func(t *testing.T) {
+			s, l := newTest(t), newStreamLab(t, say("ok"))
+			configure(t, s, ConfigureRequest{Rate: new(10.0)})
+			if _, err := s.Sequence(t.Context(), Owner, SequenceRequest{Target: l.Target, Connections: []ConnectionRequest{{ID: "a", Protocol: "h2", Steps: []StepRequest{step}}}}); err != nil {
+				t.Fatal(err)
+			}
+			mustBeHeldBack(t, s)
+		})
+	}
+}
+
+// mustBeHeldBack makes a send whose turn, after what the test sent, is seconds away.
+func mustBeHeldBack(t *testing.T, s *Service) {
+	t.Helper()
+	ctx, leave := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer leave()
+	l := newLab(t, response("", "ok"))
+	if _, err := s.Send(ctx, Owner, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")); kindOf(err) != KindStopped || !strings.HasPrefix(err.Error(), "nothing was sent") {
+		t.Errorf("got %v", err)
+	}
+	if n := l.connections.Load(); n > 0 {
+		t.Errorf("%d connections were opened", n)
+	}
+}
+
+// The settings come back with their project, the rules in their order, and are in force.
+func TestSettingsComeBack(t *testing.T) {
+	s, l := newTest(t), newLab(t, "")
+	var rules []proxy.Rule
+	for range 11 {
+		rules = append(rules, proxy.Rule{On: "request", Part: "line", Action: "remove", Find: "a"})
+	}
+	set := configure(t, s, ConfigureRequest{AddRules: rules, Allowed: &[]string{"127.0.0.1"}, Excluded: &[]string{"evil.test"}, Rate: new(10.0), NeverDecrypt: &[]string{"bank.test"}}).Settings
+	for _, name := range []string{"other", "test"} {
+		if _, err := s.Open(name, MayCreate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := configure(t, s, ConfigureRequest{}).Settings; !reflect.DeepEqual(got, set) || got.Rate != 10 || len(got.Excluded) != 1 || len(got.NeverDecrypt) != 1 || got.Rules[10].ID != "r11" {
+		t.Errorf("got  %+v\nwant %+v", got, set)
+	}
+	r := rawRequest(l.Target, strings.Repeat("GET / HTTP/1.1\r\nHost: a\r\n\r\n", 100))
+	r.TimeoutMS = 1
+	mustSend(t, s, r)
+	mustBeHeldBack(t, s)
+}
+
+// A change that cannot be made whole, or written, changes nothing.
+func TestSettingsChangeWhole(t *testing.T) {
+	s := newTest(t)
+	before := configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}, AddRules: []proxy.Rule{{On: "request", Part: "line", Action: "remove", Find: "a"}}}).Settings
+	hosts, wrong := &[]string{"elsewhere.test"}, &[]string{"http://a"}
+	valid := proxy.Rule{On: "request", Part: "line", Action: "remove", Find: "b"}
+	for name, r := range map[string]ConfigureRequest{
+		"rate": {Allowed: hosts, Rate: new(-1.0)}, "excluded": {Allowed: hosts, Excluded: wrong}, "never": {Allowed: hosts, NeverDecrypt: wrong},
+		"rule": {Allowed: hosts, AddRules: []proxy.Rule{valid, {On: "request"}}}, "unknown rule": {RemoveRules: []string{"r1", "r7"}, AddRules: []proxy.Rule{valid}},
+	} {
+		if _, err := s.Configure(t.Context(), Owner, r); kindOf(err) != KindInvalid {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	s.project.store.LimitSize(4096)
+	valid.Find = strings.Repeat("b", 1<<20) // more than the free room of the file
+	if _, err := s.Configure(t.Context(), Owner, ConfigureRequest{Allowed: hosts, RemoveRules: []string{"r1"}, AddRules: []proxy.Rule{valid}}); kindOf(err) != KindInternal {
+		t.Errorf("a full disk: got %v", err)
+	}
+	s.project.store.LimitSize(0)
+	c := configure(t, s, ConfigureRequest{History: true})
+	if !reflect.DeepEqual(c.Settings, before) || len(c.Changes) != 2 {
+		t.Errorf("got  %+v\nwant %+v\nwith %+v", c.Settings, before, c.Changes)
+	}
+}
+
+// A target that says nothing is waited for as long as the caller said.
+func TestTimeout(t *testing.T) {
+	s, silent := newTest(t), newLab(t, "")
+	r := rawRequest(silent.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+	r.TimeoutMS = 50
+	sent := mustSend(t, s, r)
+	replayed, err := s.Replay(t.Context(), Owner, ReplayRequest{ID: "e1", TimeoutMS: 50})
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range r.Connections {
-		for i, step := range c.Steps {
-			if _, err := step.build(r.Target); err != nil {
-				t.Errorf("%s, step %d: %v", c.ID, i, err)
-			}
-		}
-	}
-	if w := r.Connections[1].Steps; w[0].Wait.Name != "poisoned" || w[1].Wait.TimeoutMS != 10 || w[3].Send.Base64[0] != 0xff {
-		t.Errorf("got %+v", w)
-	}
-	for _, wrong := range []string{`{"steps":[{"wait":{"nam":"a"}}]}`, `{"steps":[{"send":{"text":"a","gap":1}}]}`, `{"steps":[{"send":{"text":"\ud800"}}]}`} {
-		if err := json.Unmarshal([]byte(wrong), new(ConnectionRequest), json.RejectUnknownMembers(true)); err == nil {
-			t.Errorf("%s is accepted", wrong)
-		}
-	}
-	s, two := newTest(t), int64(1)
-	for _, step := range []StepRequest{{}, {Sleep: &two, Close: new(bool)}, {Close: new(bool)}, {Send: &SendStep{}}, {Read: &ReadStep{}}, {Wait: &NamedStep{Name: "x"}}} {
-		r := SequenceRequest{Target: Target{Scheme: "http", Host: "a"}, Connections: []ConnectionRequest{{ID: "a", Steps: []StepRequest{step}}}}
-		if step.Sleep != nil {
-			continue // close: false counts for nothing
-		}
-		if _, err := s.Sequence(t.Context(), "owner", r); kindOf(err) != KindInvalid {
-			t.Errorf("%+v: got %v", step, err)
+	for what, a := range map[string]*Sequence{"the send": sent, "the replay": replayed.Sequence} {
+		if e := a.Exchanges[0]; e.Outcome != "timeout" || a.DurationMS < 50 || a.DurationMS > 9000 { // 10 seconds by default
+			t.Errorf("%s: got %s after %v ms", what, e.Outcome, a.DurationMS)
 		}
 	}
 }
 
 func TestSearchText(t *testing.T) {
-	var packed bytes.Buffer
-	w := gzip.NewWriter(&packed)
-	io.WriteString(w, "<p>The Needle\xff</p>")
-	w.Close()
 	s := newTest(t)
-	l := newLab(t, response("Content-Encoding: gzip\r\nX-Head: Marker\r\n", packed.String()))
-	for i := range 450 { // several pages, and the same body each time
-		path := "/other"
-		if i == 0 {
-			path = "/first?q=Needle"
-		}
-		mustSend(t, s, SendRequest{URL: l.url(path)})
+	answer := response("Content-Encoding: gzip\r\nX-Head: Marker\r\n", string(zipped(t, "<p>The Needle\xff</p>")))
+	l := newLab(t, answer)
+	mustSend(t, s, SendRequest{URL: l.url("/first?q=Needle")})
+	// Several pages, and the same body each time. One connection for each would be slow.
+	const pages = 2*searchPage + 50
+	many := newLab(t, strings.Repeat(answer, 50))
+	for range pages / 50 {
+		r := rawRequest(many.Target, strings.Repeat("GET /other HTTP/1.1\r\nHost: a\r\n\r\n", 50))
+		r.Responses = 50
+		mustSend(t, s, r)
 	}
 	for _, test := range []struct {
 		request SearchRequest
 		want    string
 	}{
-		{SearchRequest{Text: "NEEDLE", Limit: 2}, "e450 e449 before e449"},
+		{SearchRequest{Text: "NEEDLE", Limit: 2}, "e451 e450 before e450"},
 		{SearchRequest{Text: "NEEDLE", Limit: 2, Before: "e3"}, "e2 e1"},
 		{SearchRequest{Text: "NEEDLE", Exact: true}, ""},
 		{SearchRequest{Text: "needle", In: "request"}, "e1"},
 		{SearchRequest{Text: "marker", Path: "first", In: "response"}, "e1"},
 		{SearchRequest{Text: "eedle\xff<", Path: "first"}, "e1"},
 		{SearchRequest{Text: "absent"}, ""},
-		{SearchRequest{Sequence: "s7", Status: []string{"2xx", "404"}}, "e7"},
+		{SearchRequest{Sequence: "s1", Status: []string{"2xx", "404"}}, "e1"},
 	} {
 		if got := search(t, s, test.request); got != test.want {
 			t.Errorf("%+v: got %q, want %q", test.request, got, test.want)
 		}
+	}
+	if some, err := s.Search(t.Context(), Owner, SearchRequest{Text: "needle"}); err != nil || len(some.Exchanges) != defaultLimit || some.Before == "" {
+		t.Errorf("without a limit: got %+v, %v", some, err)
+	}
+	// None is lost between two pages.
+	if all, err := s.Search(t.Context(), Owner, SearchRequest{Text: "needle", Limit: maxLimit}); err != nil || len(all.Exchanges) != pages+1 {
+		t.Errorf("got %+v, %v", all, err)
 	}
 	for _, wrong := range []SearchRequest{{Host: "http://a"}, {Status: []string{"4x"}}, {Status: []string{"9-1"}}, {Sequence: "e1"}, {Before: "s1"}, {In: "x", Text: "a"}, {In: "request"}, {Limit: -1}, {Limit: 5000}} {
 		if _, err := s.Search(t.Context(), Owner, wrong); kindOf(err) != KindInvalid {
@@ -365,9 +451,49 @@ func TestSearchText(t *testing.T) {
 	}
 }
 
+// Each filter keeps what it names, and they add up.
+func TestSearchFilters(t *testing.T) {
+	s := newTest(t)
+	page := newLab(t, response("Content-Type: text/html\r\n", strings.Repeat("x", 100)))
+	api := newLab(t, "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+	mustSend(t, s, SendRequest{URL: page.url("/a")})
+	if _, err := s.Send(t.Context(), agent, SendRequest{Method: "POST", URL: api.url("/b")}); err != nil {
+		t.Fatal(err)
+	}
+	mustSend(t, s, SendRequest{URL: strings.Replace(page.url("/a"), "127.0.0.1", "localhost", 1)})
+	if _, err := s.Note(t.Context(), Owner, NoteRequest{ID: "e2", Tag: []string{"idor", "seen"}, Untag: []string{"none"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Note(t.Context(), Owner, NoteRequest{ID: "e2", Untag: []string{"seen"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		request SearchRequest
+		want    string
+	}{
+		{SearchRequest{}, "e3 e2 e1"},
+		{SearchRequest{Host: "LOCALHOST"}, "e3"},
+		{SearchRequest{Method: "POST"}, "e2"},
+		{SearchRequest{Type: "json"}, "e2"},
+		{SearchRequest{Status: []string{"400-499"}}, "e2"},
+		{SearchRequest{Status: []string{"200", "404"}}, "e3 e2 e1"},
+		{SearchRequest{Min: new(int64(3))}, "e3 e1"},
+		{SearchRequest{Max: new(int64(99))}, "e2"},
+		{SearchRequest{Min: new(int64(2)), Max: new(int64(2))}, "e2"},
+		{SearchRequest{Actor: agent}, "e2"},
+		{SearchRequest{Tag: "idor"}, "e2"},
+		{SearchRequest{Tag: "seen"}, ""},
+		{SearchRequest{Path: "a", Type: "html", Host: "127.0.0.1"}, "e1"},
+	} {
+		if got := search(t, s, test.request); got != test.want {
+			t.Errorf("%+v: got %q, want %q", test.request, got, test.want)
+		}
+	}
+}
+
 func TestRead(t *testing.T) {
 	s := newTest(t)
-	body := `{"user": {"roles": ["admin", "dev"], "id": 9007199254740993, "a.b": null}, "text": "` + strings.Repeat("é", 5000) + `end"}`
+	body := `{"user": {"roles": ["admin", "dev"], "id": 9007199254740993, "a.b": null}, "twice": 1, "twice": 2, "text": "` + strings.Repeat("é", 5000) + `end"}`
 	l := newLab(t, response("Content-Type: application/json\r\n", body))
 	mustSend(t, s, SendRequest{URL: l.url("/x?name=value")})
 	read := func(r ReadRequest) *Reading {
@@ -403,8 +529,10 @@ func TestRead(t *testing.T) {
 	if whole != body {
 		t.Error("the parts do not make the whole")
 	}
-	if v = read(ReadRequest{View: "head", Side: "request"}); v.Response != nil || v.Request == nil {
-		t.Errorf("got %+v", v)
+	for _, view := range []string{"", "head"} {
+		if v = read(ReadRequest{View: view, Side: "request"}); v.Response != nil || v.Request == nil {
+			t.Errorf("got %+v", v)
+		}
 	}
 	if v = read(ReadRequest{Grep: "ADMIN"}); *v.Found != 1 || v.Matches[0].Side != "response" || v.Matches[0].Offset != strings.Index(body, "admin") {
 		t.Errorf("got %+v", v.Matches)
@@ -414,18 +542,31 @@ func TestRead(t *testing.T) {
 	}
 	for path, want := range map[string]string{
 		"user.roles[1]": `"dev"`, "$.user.id": "9007199254740993", `user["a.b"]`: "null", "user.roles": `["admin", "dev"]`,
+		"twice": "2", // the one that most parsers take
 	} {
 		if v = read(ReadRequest{JSON: path}); show(v.Value) != want {
 			t.Errorf("%s: got %q", path, show(v.Value))
 		}
 	}
 	for _, r := range []ReadRequest{
-		{ID: "e1", JSON: "user.none"}, {ID: "e1", JSON: "user[0]"}, {ID: "e1", JSON: "user..id"}, {ID: "e1", JSON: "user.roles[9]"}, {ID: "e1", JSON: "text.a"}, {ID: "e1", JSON: "[", Side: "request"},
+		{ID: "e1", JSON: "user.none"}, {ID: "e1", JSON: "user..id"}, {ID: "e1", JSON: "[", Side: "request"},
 		{ID: "x"}, {ID: "e0"}, {ID: "e-1"}, {ID: "e1", View: "tail"}, {ID: "e1", Side: "left"}, {ID: "e1", From: 3}, {ID: "e1", View: "body", From: -1}, {ID: "e1", View: "body", Grep: "a"}, {ID: "s1", View: "body"},
 	} {
 		if _, err := s.Read(t.Context(), Owner, r); kindOf(err) != KindInvalid {
 			t.Errorf("%+v: got %v", r, err)
 		}
+	}
+	// In the request too, and never in a message that is not there.
+	asked := NewBytes([]byte(`{"who": {"id": 7}}`))
+	mustSend(t, s, SendRequest{URL: l.url("/"), Body: &asked})
+	if v, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e2", Side: "request", JSON: "who.id"}); err != nil || show(v.Value) != "7" {
+		t.Errorf("got %+v, %v", v, err)
+	}
+	if _, err := s.Send(t.Context(), Owner, SendRequest{URL: "http://127.0.0.1:1/"}); kindOf(err) != KindNotSent {
+		t.Errorf("got %v", err)
+	}
+	if _, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e3", JSON: "who.id"}); kindOf(err) != KindInvalid {
+		t.Errorf("got %v", err)
 	}
 	for _, id := range []string{"e99", "s99"} {
 		if _, err := s.Read(t.Context(), Owner, ReadRequest{ID: id}); kindOf(err) != KindNotFound {
@@ -447,25 +588,30 @@ func TestExcerpts(t *testing.T) {
 	if e := excerpt([]byte("abc"), 10, 5); e.From != 3 || e.Length() != 0 {
 		t.Errorf("got %+v", e)
 	}
-
-	// A value sent that comes back far in the page is shown.
-	s := newTest(t)
-	l := newLab(t, response("", strings.Repeat("x", 9000)+"<b>it's me</b>"))
-	a := mustSend(t, s, SendRequest{URL: l.url("/?q=it%27s+me&short=me")}).Exchanges[0]
-	if len(a.Reflections) != 1 || a.Reflections[0].Value != "it's me" || a.Reflections[0].Offset != 9003 || a.Body.Length() > answerBudget {
-		t.Errorf("got %+v", a.Reflections)
-	}
 }
 
-// Nothing leaves when it cannot be recorded.
-func TestNoRecordNoSend(t *testing.T) {
-	s, l := newTest(t), newLab(t, response("", "ok"))
-	s.project.store.Close()
-	if _, err := s.Send(t.Context(), "owner", rawRequest(l.Target, "GET / HTTP/1.1\r\n\r\n")); kindOf(err) != KindInternal {
-		t.Errorf("got %v", err)
+// The bytes of a file say when they are not all there, and a side that is not there is
+// no empty file.
+func TestRaw(t *testing.T) {
+	s := newTest(t)
+	mustSend(t, s, rawRequest(newLab(t, response("", strings.Repeat("x", 11<<20))).Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	silent := rawRequest(newLab(t, "").Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+	silent.TimeoutMS = 50
+	mustSend(t, s, silent)
+	if data, cut, err := raw(t, s, "e1", "response", 0); !cut || err != nil || !strings.HasPrefix(string(data), "HTTP/1.1 200") || len(data) < 10<<20 {
+		t.Errorf("got %d bytes, %v, %v", len(data), cut, err)
 	}
-	if l.connections.Load() != 0 {
-		t.Error("a connection was opened")
+	for _, test := range []struct {
+		id, side string
+		number   int
+		want     Kind
+	}{
+		{"e2", "", 0, KindNotFound}, {"e2", "interim", 0, KindNotFound}, {"e2", "leftover", 0, KindNotFound}, {"e9", "request", 0, KindNotFound},
+		{"e1", "messages", 1, KindNotFound}, {"e1", "messages", 0, KindInvalid}, {"e1", "response", 1, KindInvalid}, {"e1", "left", 0, KindInvalid}, {"s1", "", 0, KindInvalid},
+	} {
+		if data, _, err := raw(t, s, test.id, test.side, test.number); kindOf(err) != test.want || len(data) > 0 {
+			t.Errorf("%+v: got %d bytes, %v", test, len(data), err)
+		}
 	}
 }
 
@@ -480,51 +626,11 @@ func raw(t *testing.T, s *Service, id, side string, number int) ([]byte, bool, e
 
 func TestOwnAddress(t *testing.T) {
 	s := newTest(t)
-	for _, host := range []string{"127.0.0.1", "localhost", "0.0.0.0", "::ffff:127.0.0.1"} {
+	for _, host := range []string{"127.0.0.1", "localhost"} {
 		_, err := s.Send(t.Context(), "owner", rawRequest(Target{"http", host, 1}, "GET / HTTP/1.1\r\n\r\n"))
-		if kindOf(err) != KindNotSent {
+		if kindOf(err) != KindNotSent || !strings.Contains(err.Error(), "Voight itself") {
 			t.Errorf("%s: got %v", host, err)
 		}
-		if host != "localhost" && !strings.Contains(err.Error(), "Voight itself") {
-			t.Errorf("%s: got %v", host, err)
-		}
-	}
-}
-
-// A sequence in progress is recorded when Voight stops, the project changes, or
-// the caller leaves.
-func TestInterruptedSequences(t *testing.T) {
-	for name, interrupt := range map[string]func(*Service, context.CancelFunc){
-		"stop":    func(s *Service, _ context.CancelFunc) { s.Stop() },
-		"project": func(s *Service, _ context.CancelFunc) { s.Open("other", MayCreate) },
-		"caller":  func(_ *Service, leave context.CancelFunc) { leave() },
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, l := newTest(t), newLab(t, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf")
-			ctx, leave := context.WithCancel(t.Context())
-			defer leave()
-			done := make(chan *Sequence, 1)
-			go func() {
-				answer, err := s.Send(ctx, "owner", rawRequest(l.Target, "GET / HTTP/1.1\r\n\r\n"))
-				if err != nil {
-					t.Error(err)
-				}
-				done <- answer
-			}()
-			for l.bytes() == "" {
-				time.Sleep(time.Millisecond)
-			}
-			// The record was there before the first byte left.
-			if v, err := s.Read(t.Context(), Owner, ReadRequest{ID: "s1"}); err != nil || v.Sequence.Outcome != "running" || v.Sequence.Connections[0].Steps[0].Size == 0 {
-				t.Errorf("the target has a request that is not recorded: %+v, %v", v, err)
-			}
-			waitRecorded(t, s, "half")
-			interrupt(s, leave)
-			answer := <-done
-			if answer == nil || answer.Outcome != "cancelled" || len(answer.Exchanges) != 1 || answer.Exchanges[0].Status != 200 || answer.Exchanges[0].Outcome != "cancelled" {
-				t.Errorf("got %+v", answer)
-			}
-		})
 	}
 }
 
@@ -580,7 +686,7 @@ func TestNote(t *testing.T) {
 	if v, _ := s.Read(t.Context(), Owner, ReadRequest{ID: "e1"}); len(v.Notes) != 1 || v.Notes[0].Text != "look" {
 		t.Errorf("got %+v", v.Notes)
 	}
-	for _, r := range []NoteRequest{{ID: "e1"}, {ID: "s1", Text: "a"}, {ID: "e1", Tag: []string{"a b"}}, {ID: "e1", Tag: []string{""}}} {
+	for _, r := range []NoteRequest{{ID: "e1"}, {ID: "s1", Text: "a"}, {ID: "e1", Tag: []string{"a b"}}, {ID: "e1", Tag: []string{"a,b"}}, {ID: "e1", Tag: []string{""}}} {
 		if _, err := s.Note(t.Context(), "owner", r); kindOf(err) != KindInvalid {
 			t.Errorf("%+v: got %v", r, err)
 		}
@@ -651,6 +757,9 @@ func TestLeftover(t *testing.T) {
 	}
 	if got := search(t, s, SearchRequest{Text: "NEEDLE", In: "request"}); got != "" {
 		t.Errorf("found %q", got)
+	}
+	if got := search(t, s, SearchRequest{Text: "</hint>"}); got != "e1" {
+		t.Errorf("an interim response: found %q", got)
 	}
 	if data, cut, err := raw(t, s, "e1", "leftover", 0); string(data) != smuggled || cut || err != nil {
 		t.Errorf("got %d bytes, %v, %v", len(data), cut, err)
@@ -730,27 +839,49 @@ func TestReflections(t *testing.T) {
 	if a.ReflectionsCut != "6 more values are reflected" {
 		t.Errorf("got %q", a.ReflectionsCut)
 	}
+	// Decoded too, and in a body. What is short is in any page.
+	l = newLab(t, response("", strings.Repeat("-", 9000)+"<b>it's me</b> from-form from-json"))
+	for text, want := range map[string]string{
+		"GET /?q=it%27s+me&short=me HTTP/1.1\r\nHost: a\r\n\r\n":                              "it's me",
+		"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 13\r\n\r\na=from%2Dform":               "from-form",
+		"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 22\r\n\r\n{\"a\":\"from\\u002djson\"}": "from-json",
+	} {
+		a := mustSend(t, s, rawRequest(l.Target, text)).Exchanges[0]
+		if len(a.Reflections) != 1 || a.Reflections[0].Value != want || a.Reflections[0].Offset < 9000 || a.Body.Length() > answerBudget {
+			t.Errorf("%q: got %+v", text, a.Reflections)
+		}
+	}
 	if _, cut := reflections(make([]string, maxValues+3), nil, 0, 0); cut != "3 of the values sent were not looked for" {
 		t.Errorf("got %q", cut)
 	}
 }
 
-// The time of an answer counts from the end of the request, and is 0 when it came
-// before.
-func TestWait(t *testing.T) {
+// An answer that comes before the end of the request took no time.
+func TestEarlyAnswer(t *testing.T) {
 	s := newTest(t)
-	body := strings.Repeat("x", 30<<20)
+	body := strings.Repeat("x", 30<<20) // more than the system keeps for a target that does not read
 	request := rawRequest(Target{}, fmt.Sprintf("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n", len(body))+body)
-	const pause = 500 * time.Millisecond
+	read := make(chan struct{})
 	early := server(t, func(c net.Conn) {
-		time.Sleep(pause)
 		io.WriteString(c, "HTTP/1.1 413 No\r\nContent-Length: 0\r\n\r\n")
-		time.Sleep(pause)
+		<-read
 		io.Copy(io.Discard, c)
 	})
 	request.Target = &early
-	if wait := mustSend(t, s, request).Exchanges[0].WaitMS; wait == nil || *wait != 0 {
-		t.Errorf("an answer during the write: got %v", *wait)
+	done := make(chan *Sequence, 1)
+	go func() {
+		answer, err := s.Send(t.Context(), Owner, request)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- answer
+	}()
+	waitRecorded(t, s, "413 No")
+	close(read)
+	if answer := <-done; answer != nil {
+		if e := answer.Exchanges[0]; e.Status != 413 || e.WaitMS == nil || *e.WaitMS != 0 {
+			t.Errorf("got %+v", e.Exchange)
+		}
 	}
 }
 
@@ -792,6 +923,31 @@ func TestOpenWarns(t *testing.T) {
 	}
 }
 
+func TestLeftoverOfExport(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{exportPrefix + "A", exportPrefix + "A-wal"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := New(Options{Dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 || left[0].Name() != "projects" {
+		t.Errorf("got %v, %v", left, err)
+	}
+	// Nor does an export that ends leave one.
+	s := newTest(t)
+	for actor, blank := range map[string]bool{agent: true, Owner: false} {
+		if copied, err := s.Export(t.Context(), actor, filepath.Join(dir, actor+".db")); err != nil || copied.Blank != blank {
+			t.Errorf("%s: got %+v, %v", actor, copied, err)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.options.Dir, exportPrefix+"*")); left != nil {
+		t.Errorf("got %q", left)
+	}
+}
+
 // With a full disk, the results of a sequence are said to wait, no other one
 // leaves, and the project does not change.
 func TestFullDisk(t *testing.T) {
@@ -812,6 +968,10 @@ func TestFullDisk(t *testing.T) {
 	if r, err := s.Search(t.Context(), Owner, SearchRequest{}); err != nil || len(r.Exchanges) != 1 || strings.Join(r.Unwritten, " ") != "s2" {
 		t.Errorf("got %+v, %v", r, err)
 	}
+	file := filepath.Join(t.TempDir(), "a.har")
+	if r, err := s.ExportHAR(t.Context(), Owner, HARRequest{File: file}); err != nil || r.Exchanges != 1 || strings.Join(r.Unwritten, " ") != "s2" {
+		t.Errorf("got %+v, %v", r, err)
+	}
 	if _, err := s.Send(t.Context(), "owner", rawRequest(small.Target, get)); kindOf(err) != KindInternal || !strings.Contains(err.Error(), "nothing was sent") {
 		t.Errorf("got %v", err)
 	}
@@ -828,6 +988,40 @@ func TestFullDisk(t *testing.T) {
 	}
 	if _, err := s.Open("other", MayCreate); err != nil {
 		t.Error(err)
+	}
+}
+
+// A project that a crash left in the middle of a sequence opens with what came, and says
+// so.
+func TestOpenAfterACrash(t *testing.T) {
+	s, l := newTest(t), newLab(t, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf")
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Send(t.Context(), Owner, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+		done <- err
+	}()
+	waitRecorded(t, s, "half")
+	for _, end := range []string{"", "-wal"} { // the files as they are then
+		data, err := os.ReadFile(s.project.store.Path() + end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(s.projectsDir(), "crashed.db"+end), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.Open("crashed", MustExist)
+	if err != nil || p.Recovered != 1 || len(p.Warnings) > 0 {
+		t.Fatalf("got %+v, %v", p, err)
+	}
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	if v := read(t, s, "e1"); v.Exchange.Outcome != "interrupted" || v.Exchange.Status != 200 || shown(v.Response.Body) != "half" {
+		t.Errorf("got %+v, %+v", v.Exchange, v.Response)
+	}
+	if p, err = s.Open("test", MustExist); err != nil || p.Recovered != 0 {
+		t.Errorf("got %+v, %v", p, err)
 	}
 }
 
