@@ -41,20 +41,20 @@ func TestCommonWordsAreRead(t *testing.T) {
 		t.Errorf("got %+v, %v", read, err)
 	}
 	c, err := s.Compare(t.Context(), agent, CompareRequest{ID: "e1", With: "e2"})
-	if err != nil || len(c.Headers) == 0 {
-		t.Fatalf("got %+v, %v", c, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, d := range c.Headers {
-		if d.Where == "set-cookie" && (*d.Before != "theme=[secret:cookie.theme]; Path=/" || *d.After != "theme=[secret:cookie.theme#2]; Path=/") {
-			t.Errorf("got %q, %q", *d.Before, *d.After)
-		}
+	if got := differences(c.Headers); !strings.Contains(got, "set-cookie -theme=[secret:cookie.theme]; Path=/ +theme=[secret:cookie.theme#2]; Path=/") {
+		t.Errorf("got %s", got)
 	}
 	har := filepath.Join(t.TempDir(), "agent.har")
 	if _, err := s.ExportHAR(t.Context(), agent, HARRequest{File: har}); err != nil {
 		t.Fatal(err)
 	}
+	cookies := 0
 	for _, e := range readHAR(t, har).Log.Entries {
 		for _, c := range append(e.Request.Cookies, e.Response.Cookies...) {
+			cookies++
 			if !strings.HasPrefix(c.Value, "[secret:cookie."+c.Name) {
 				t.Errorf("got %+v", c)
 			}
@@ -64,6 +64,9 @@ func TestCommonWordsAreRead(t *testing.T) {
 				t.Errorf("got %+v", h)
 			}
 		}
+	}
+	if cookies != 4 {
+		t.Errorf("the file has %d cookies", cookies)
 	}
 	file := exported(t, s, agent)
 	if strings.Contains(file, "uid=100002") || strings.Contains(file, "theme=default") || strings.Contains(file, "sunflower") || !strings.Contains(file, "has the default theme") {
@@ -165,4 +168,31 @@ func TestAgentMaskedDuringCall(t *testing.T) {
 	reads = func(actor string) bool { asked++; return asked == 1 }
 	read, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1"})
 	hidden("read", read, err)
+}
+
+// What a call began with holds the other way: one that hides the secrets does so until its
+// end, with those that come meanwhile, and an export that began in clear stays so.
+func TestAgentUnmaskedDuringCall(t *testing.T) {
+	const session = "0123456789abcdef"
+	asked, first := 0, false // what the first answer is, and the others are not
+	s, err := New(Options{Dir: t.TempDir(), InClear: func(string) bool { asked++; return (asked == 1) == first }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Stop() })
+	if _, err := s.Open("test", MayCreate); err != nil {
+		t.Fatal(err)
+	}
+	l := newLab(t, response("Set-Cookie: session="+session+"\r\n", "you are "+session))
+	sent, err := s.Send(t.Context(), agent, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := shown(sent.Exchanges[0].Body); got != "you are [secret:cookie.session]" {
+		t.Errorf("in clear in the middle: got %q", got)
+	}
+	asked, first = 0, true
+	if file := exported(t, s, agent); !strings.Contains(file, session) {
+		t.Error("the copy has not the session")
+	}
 }

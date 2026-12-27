@@ -2,6 +2,9 @@ package service
 
 import (
 	"bytes"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/JoshuaMart/voight/engine"
@@ -82,5 +85,48 @@ func TestRenewedHooksOfAnotherSize(t *testing.T) {
 		if got, err := fill(request); kindOf(err) != KindInvalid {
 			t.Errorf("%s: got %q, %v", name, got, err)
 		}
+	}
+}
+
+// Each part of a send has its own values, whatever the version, and the places where one is
+// cut follow them.
+func TestNamesInEachPart(t *testing.T) {
+	const size = len("0123456789abcde0.oob.test")
+	fill := func() *filler {
+		f := &filler{reader: &reader{}, ctx: t.Context()}
+		for i := range 5 {
+			f.hooks = append(f.hooks, store.PlannedHook{Hook: store.Hook{Name: fmt.Sprintf("0123456789abcde%d", i), Domain: "oob.test"}})
+		}
+		return f
+	}
+	const named, body = "x{{oob}}", "a={{oob}}&b={{oob}}"
+	field := func(name, value string) []engine.Field { return []engine.Field{{Name: name, Value: value}} }
+	submit := engine.Submit{Fields: append(field("a", named), field("content-length", fmt.Sprint(len(body)))...), Trailers: field("b", named), Body: []byte(body)}
+	filled, template, err := fill().request(submit, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fmt.Sprintf("%v %v %s", filled.Fields, filled.Trailers, filled.Body), fmt.Sprintf("[{a x0123456789abcde0.oob.test} {content-length %d}] [{b x0123456789abcde1.oob.test}] a=0123456789abcde2.oob.test&b=0123456789abcde3.oob.test", 2*size+5); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if want := engine.List(submit.Fields, submit.Trailers, submit.Body); !bytes.Equal(template, want) {
+		t.Errorf("the template is %q, not %q", template, want)
+	}
+	frames, err := fill().frames(engine.Frames{Frames: []engine.Frame{{Fields: field("a", named)}, {Payload: []byte(named)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintf("%v %s", frames.Frames[0].Fields, frames.Frames[1].Payload); got != "[{a x0123456789abcde0.oob.test}] x0123456789abcde1.oob.test" {
+		t.Errorf("got %s", got)
+	}
+
+	const text = "GET /{{oob}}/{{oob}} HTTP/1.1\r\n\r\n"
+	first, second := strings.Index(text, "{{"), strings.LastIndex(text, "{{")
+	send, _, err := fill().send(engine.Send{Data: []byte(text), Split: []int{first, second - 1, second + len("{{oob}}")}})
+	if want := []int{first, first + size, first + 2*size + 1}; err != nil || !slices.Equal(send.Split, want) {
+		t.Errorf("cut at %v, not %v: %v", send.Split, want, err)
+	}
+	if _, _, err := fill().send(engine.Send{Data: []byte(text), Split: []int{second + 1}}); kindOf(err) != KindInvalid {
+		t.Errorf("got %v", err)
 	}
 }

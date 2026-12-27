@@ -96,8 +96,10 @@ func TestReplayAsSeveral(t *testing.T) {
 	c := mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
 		{Name: "alice", From: "e1", Take: []string{"cookie.session"}},
 		{Name: "bob", From: "e3", Take: []string{"set-cookie.session", "response-header.X-Api-Key", "json.auth.csrf"}},
+		// Of another host, whose names say nothing here.
+		{Name: "elsewhere", Hosts: []string{"other.test"}, Cookies: []string{"lang=de"}},
 	}})
-	if text, _ := json.Marshal(c); strings.Contains(string(text), "session-") || len(c.Identities) != 2 {
+	if text, _ := json.Marshal(c); strings.Contains(string(text), "session-") || len(c.Identities) != 3 {
 		t.Errorf("got %s", text)
 	}
 	if b := c.Identities[1]; !slices.Equal(b.Cookies, []string{"session"}) || !slices.Equal(b.Headers, []string{"X-Api-Key"}) || !slices.Equal(b.Tokens, []string{"csrf"}) || b.From[0] != "e3" || b.Hosts[0] != "127.0.0.1" {
@@ -148,12 +150,10 @@ func TestReplayAsSeveral(t *testing.T) {
 			t.Errorf("no %s in %s", label, text)
 		}
 	}
-	for _, actor := range []string{agent} {
-		file := exported(t, s, actor)
-		for _, secret := range []string{aliceSession, bobSession, bobKey, bobToken} {
-			if strings.Contains(file, secret) {
-				t.Errorf("the copy has %s", secret)
-			}
+	file := exported(t, s, agent)
+	for _, secret := range []string{aliceSession, bobSession, bobKey, bobToken} {
+		if strings.Contains(file, secret) {
+			t.Errorf("the copy has %s", secret)
 		}
 	}
 }
@@ -215,10 +215,41 @@ func TestIdentityWarnings(t *testing.T) {
 	}
 }
 
+// What seems to say that the session is over, and what does not.
+func TestIdentityDoubts(t *testing.T) {
+	s := newTest(t)
+	const ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n"
+	answers := map[string]string{
+		"/401":     "HTTP/1.1 401 No\r\nContent-Length: 0\r\n",
+		"/signin":  "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: /users/sign-in\r\n",
+		"/empty":   ok + "Set-Cookie: session=; Path=/\r\n",
+		"/deleted": ok + "Set-Cookie: session=deleted\r\n",
+		"/max-age": ok + "Set-Cookie: session=any-value-0123; Path=/; Max-Age = 0\r\n",
+		"/moved":   "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: /orders\r\n",
+		"/403":     "HTTP/1.1 403 No\r\nContent-Length: 0\r\n",
+		"/same":    ok + "Set-Cookie: session=" + bobSession + "; Path=/\r\n",
+		"/other":   ok + "Set-Cookie: lang=; Path=/\r\n",
+	}
+	l := newScript(t, func(request string) string { return answers[strings.Fields(request)[1]] + "\r\n" })
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Hosts: []string{"127.0.0.1"}, Cookies: []string{"session=" + bobSession}}}})
+	for path, want := range map[string]string{
+		"/401": "401", "/signin": "sign in", "/empty": "removes the cookie session", "/deleted": "removes the cookie session", "/max-age": "removes the cookie session",
+		"/moved": "", "/403": "", "/same": "", "/other": "",
+	} {
+		id := mustSend(t, s, rawRequest(l.Target, "GET "+path+" HTTP/1.1\r\nHost: a\r\n\r\n")).Exchanges[0].ID
+		a := mustReplay(t, s, ReplayRequest{ID: id, As: []string{"bob"}}).As
+		if (a.Doubt == "") != (want == "") || !strings.Contains(a.Doubt, want) || len(a.Renewed) != 0 {
+			t.Errorf("%s: got %+v", path, a)
+		}
+	}
+}
+
 func TestIdentityErrors(t *testing.T) {
 	s := newTest(t)
 	server, request := newShop(t)
 	mustSend(t, s, request("/order", "Cookie: session="+aliceSession+"; empty="))
+	mustSend(t, s, request("/login"))
+	mustSend(t, s, request("/login?a=one-value&a=two-value"))
 	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
 		{Name: "bob", Hosts: []string{"elsewhere.test"}, Cookies: []string{"session=" + bobSession}},
 		{Name: "alice", From: "e1", Take: []string{"cookie"}},
@@ -234,10 +265,18 @@ func TestIdentityErrors(t *testing.T) {
 		"no host":      {IdentityRequest{Name: "eve", Cookies: []string{"a=bcdefgh"}}, "give the hosts"},
 		"empty":        {IdentityRequest{Name: "eve", From: "e1", Take: []string{"cookie.empty"}}, "is empty"},
 		"absent":       {IdentityRequest{Name: "eve", From: "e1", Take: []string{"cookie.nope"}}, "no such cookie"},
-		"another site": {IdentityRequest{Name: "eve", Hosts: []string{"evil.test"}, From: "e1", Take: []string{"cookie.session"}}, "another site"},
+		"object":       {IdentityRequest{Name: "eve", From: "e2", Take: []string{"json.auth"}}, "is not a string"},
+		"several":      {IdentityRequest{Name: "eve", From: "e3", Take: []string{"query.a"}}, "2 values are named"},
 		"moved":        {IdentityRequest{Name: "alice", Hosts: []string{"evil.test"}}, "another site"},
 		"label":        {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Cookies: []string{"a=[secret:cookie.session]"}}, "cannot read"},
 		"line break":   {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Headers: []string{"X-A: a\r\nX-B: c"}}, "line break"},
+		"cookie end":   {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Cookies: []string{"a=b; c=d"}}, "ends a cookie"},
+		"cookie name":  {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Cookies: []string{"a b=c"}}, "ends a cookie"},
+		"Host":         {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Headers: []string{"host: b.test"}}, "does not go in an identity"},
+		"header name":  {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Headers: []string{"X A: b"}}, "not the name of a header"},
+		"braces":       {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Tokens: []string{"{{a}}=b"}}, "without braces"},
+		"unknown name": {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Tokens: []string{"a={{e1.cokie.a}}"}}, "is named as {{e12.cookie.session}}"},
+		"take alone":   {IdentityRequest{Name: "eve", Hosts: []string{"a.test"}, Take: []string{"cookie"}}, "give both"},
 		"remove":       {IdentityRequest{Name: "bob", Remove: []string{"cookie.nope"}}, "has no cookie.nope"},
 	} {
 		_, err := s.Configure(t.Context(), agent, ConfigureRequest{Identities: []IdentityRequest{test.request}})
@@ -261,7 +300,7 @@ func TestIdentityErrors(t *testing.T) {
 	if _, err := s.Send(t.Context(), agent, SendRequest{URL: server.URL + "/{{bob.cookie}}"}); err == nil || !strings.Contains(err.Error(), "belongs to elsewhere.test") {
 		t.Errorf("got %v", err)
 	}
-	if found := search(t, s, SearchRequest{}); found != "e1" {
+	if found := search(t, s, SearchRequest{}); found != "e3 e2 e1" {
 		t.Errorf("sent %s", found)
 	}
 	// An account that is removed is no longer used, and its values stay hidden.
@@ -316,16 +355,16 @@ func TestOddIdentities(t *testing.T) {
 	}
 	c := mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
 		{Name: "bob", From: id, Take: []string{"header.X-Key"}, Cookies: []string{"sid=" + long}},
-		{Name: "carol", Hosts: []string{"127.0.0.1"}, Cookies: []string{"sid=" + long}},
+		{Name: "carol", Hosts: []string{"127.0.0.1"}, Cookies: []string{"sid=" + long, "pin=1234"}},
 	}})
-	if w := c.Identities[1].Warnings; len(w) != 1 || !strings.Contains(w[0], "same value as one of bob") {
+	if w := c.Identities[1].Warnings; len(w) != 2 || !strings.Contains(w[0], "same value as one of bob") || !strings.Contains(w[1], "is not masked") {
 		t.Errorf("got %q", w)
 	}
 	for _, name := range []string{"bob", "carol"} {
 		answer := mustReplay(t, s, ReplayRequest{ID: id, As: []string{name}})
 		sent, _, _ := raw(t, s, answer.Exchanges[0].ID, "request", 0)
 		// One cookie stays, and the bytes of the header are those of the original.
-		if !strings.Contains(string(sent), "Cookie: sid="+long+"; lang=en\r\n") {
+		if !strings.Contains(string(sent), "Cookie: sid="+long+map[string]string{"carol": "; pin=1234"}[name]+"; lang=en\r\n") {
 			t.Errorf("%s: sent %.200q", name, sent)
 		}
 		if has := strings.Contains(string(sent), "X-Key: "+binary+"\r\n"); has != (name == "bob") {
@@ -343,5 +382,119 @@ func TestOddIdentities(t *testing.T) {
 	}
 	if text := *reading.Response.Body.Content.Text; !strings.Contains(text, "[secret:bob.cookie.sid]") || strings.Contains(text, long[:32]) {
 		t.Errorf("got %.300q", text)
+	}
+}
+
+// Each part that an identity may take gives the value that was on the wire, decoded.
+func TestIdentityTakes(t *testing.T) {
+	s := newTest(t)
+	l := newLab(t, response("Content-Type: application/json\r\nX-Token: in-a-response-01\r\n", `{"auth":[{"access":"in \"json\" 02"}],"id":1234567}`))
+	const head = "Host: a\r\nAuthorization: Bearer in-a-request-03\r\nX-Api-Key: in-a-request-04\r\n"
+	form, json := "csrf=in+a%26form-05&b=1", `{"a":{"csrf":"in-json-é-06"}}`
+	mustSend(t, s, rawRequest(l.Target, fmt.Sprintf("POST /?key=in%%20a+query-07 HTTP/1.1\r\n%sContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", head, len(form), form)))
+	mustSend(t, s, rawRequest(l.Target, fmt.Sprintf("POST / HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(json), json)))
+	for _, test := range []struct{ from, take, name, want string }{
+		{"e1", "authorization", "authorization", "Bearer in-a-request-03"},
+		{"e1", "header.x-api-key", "header.X-Api-Key", "in-a-request-04"},
+		{"e1", "response-header.X-Token", "header.X-Token", "in-a-response-01"},
+		{"e1", "query.key", "token.key", "in a query-07"},
+		{"e1", "form.csrf", "token.csrf", "in a&form-05"},
+		{"e1", "json.auth[0].access", "token.access", `in "json" 02`},
+		{"e1", "json.id", "token.id", "1234567"},
+		{"e2", "request-json.a.csrf", "token.csrf", "in-json-é-06"},
+	} {
+		mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "eve", From: test.from, Take: []string{test.take}}}})
+		mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nX: {{eve."+test.name+"}}\r\n\r\n"))
+		if sent := l.bytes(); !strings.HasSuffix(sent, "GET / HTTP/1.1\r\nX: "+test.want+"\r\n\r\n") {
+			t.Errorf("%s: sent %q", test.take, sent[strings.LastIndex(sent, "GET"):])
+		}
+		mustConfigure(t, s, ConfigureRequest{RemoveIdentities: []string{"eve"}})
+	}
+	// Named in a value, one goes with what is around it.
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "eve", Headers: []string{"Authorization: Token {{e1.header.X-Api-Key}}!"}}}})
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nX: {{eve.authorization}}\r\n\r\n"))
+	if sent := l.bytes(); !strings.HasSuffix(sent, "X: Token in-a-request-04!\r\n\r\n") {
+		t.Errorf("sent %q", sent[strings.LastIndex(sent, "GET"):])
+	}
+}
+
+// What is given takes the place of what has the same name, and a call changes all or
+// nothing. A value that went away stays hidden.
+func TestIdentityChanges(t *testing.T) {
+	s := newTest(t)
+	const old, fresh = "the-first-key-012345", "the-second-key-67890"
+	l := newLab(t, response("", "keys: "+old+" "+fresh))
+	hosts := []string{"127.0.0.1"}
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Hosts: hosts, Cookies: []string{"lang=fr"}, Headers: []string{"Authorization: " + old}}}})
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Headers: []string{"authorization: " + fresh}}}})
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nA: {{bob.authorization}}\r\nC: {{bob.cookie}}\r\n\r\n"))
+	if want := "GET / HTTP/1.1\r\nA: " + fresh + "\r\nC: lang=fr\r\n\r\n"; l.bytes() != want {
+		t.Errorf("sent %q, want %q", l.bytes(), want)
+	}
+
+	nothing := []string{"elsewhere.test"}
+	for name, r := range map[string]ConfigureRequest{
+		"a second identity": {Allowed: &nothing, Identities: []IdentityRequest{{Name: "carol", Hosts: hosts, Cookies: []string{"a=b"}}, {Name: "Dave"}}},
+		"a setting":         {Rate: new(float64(-1)), Identities: []IdentityRequest{{Name: "carol", Hosts: hosts, Cookies: []string{"a=b"}}}, RemoveIdentities: []string{"bob"}},
+		"one to remove":     {Allowed: &nothing, Identities: []IdentityRequest{{Name: "carol", Hosts: hosts, Cookies: []string{"a=b"}}}, RemoveIdentities: []string{"nobody"}},
+		"one given twice":   {Identities: []IdentityRequest{{Name: "carol", Hosts: hosts, Cookies: []string{"a=b"}}, {Name: "carol", Hosts: hosts, Cookies: []string{"a=c"}}}},
+	} {
+		if _, err := s.Configure(t.Context(), agent, r); kindOf(err) != KindInvalid {
+			t.Errorf("%s: got %v", name, err)
+		}
+		if c := mustConfigure(t, s, ConfigureRequest{}); len(c.Identities) != 1 || c.Identities[0].Name != "bob" || len(c.Allowed) != 0 {
+			t.Errorf("%s: something changed: %+v", name, c)
+		}
+	}
+
+	// The history of the changes has the names, for the owner too.
+	if text, err := json.Marshal(configure(t, s, ConfigureRequest{History: true})); err != nil || !strings.Contains(string(text), `"identity bob"`) || strings.Contains(string(text), fresh) || strings.Contains(string(text), "lang=") {
+		t.Errorf("got %s, %v", text, err)
+	}
+
+	c := mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Remove: []string{"authorization"}}}})
+	if b := c.Identities[0]; len(b.Headers) != 0 || !slices.Equal(b.Cookies, []string{"lang"}) {
+		t.Errorf("got %+v", b)
+	}
+	if _, err := s.Configure(t.Context(), agent, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Remove: []string{"cookie.lang"}}}}); kindOf(err) != KindInvalid {
+		t.Errorf("got %v", err)
+	}
+	reading, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1", View: "body"})
+	if err != nil || strings.Contains(shown(reading.Response.Body), "the-") {
+		t.Errorf("got %+v, %v", reading, err)
+	}
+}
+
+// An agent declares an account for the hosts of its site, and no name takes a value out
+// of it. Nothing keeps the owner from it.
+func TestIdentityStaysOnItsSite(t *testing.T) {
+	s := newTest(t)
+	// No name server is asked: the scope refuses the request, which is recorded.
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}})
+	if _, err := s.Send(t.Context(), Owner, SendRequest{URL: "http://www.shop.co.uk/?key=the-key-of-alice-01", Headers: []Field{{"Cookie", "session=" + aliceSession}}}); kindOf(err) != KindNotSent {
+		t.Fatalf("got %v", err)
+	}
+	for host, mayAgent := range map[string]bool{"www.shop.co.uk": true, "api.shop.co.uk": true, "*.shop.co.uk": true, "other.co.uk": false, "*.co.uk": false, "shop.co.uk.evil.test": false} {
+		for name, r := range map[string]IdentityRequest{
+			"taken": {From: "e1", Take: []string{"cookie.session"}},
+			"token": {From: "e1", Take: []string{"query.key"}},
+			"named": {Headers: []string{"Authorization: Bearer {{e1.cookie.session}}"}},
+		} {
+			for actor, may := range map[string]bool{agent: mayAgent, Owner: true} {
+				r.Name, r.Hosts = "alice", []string{host}
+				_, err := s.Configure(t.Context(), actor, ConfigureRequest{Identities: []IdentityRequest{r}})
+				if (err == nil) != may || err != nil && !strings.Contains(err.Error(), "another site") {
+					t.Errorf("%s for %s by %s: got %v", name, host, actor, err)
+				}
+				if err == nil {
+					configure(t, s, ConfigureRequest{RemoveIdentities: []string{"alice"}})
+				}
+			}
+		}
+	}
+	// Without hosts, they are those of the values.
+	c := mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "alice", Headers: []string{"Authorization: Bearer {{e1.cookie.session}}"}}}})
+	if got := c.Identities[0]; !slices.Equal(got.Hosts, []string{"www.shop.co.uk"}) || !slices.Equal(got.From, []string{"e1"}) {
+		t.Errorf("got %+v", got)
 	}
 }

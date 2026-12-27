@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"net"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JoshuaMart/voight/internal/store"
 )
@@ -104,18 +107,18 @@ func TestSecretsOfARunningSend(t *testing.T) {
 	}()
 	pieces <- "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
 	waitRecorded(t, s, "abc")
-	file := exported(t, s, agent)
-	for _, part := range []string{token, "Bearer token-of-", "a-running-send"} {
-		if strings.Contains(file, part) {
-			t.Errorf("the file has %q", part)
-		}
-	}
-	// Nor does another answer show it meanwhile.
+	// Another answer comes first: the export learns from all that it copies.
 	page := newLab(t, response("", "last visitor: "+token))
 	mustSend(t, s, rawRequest(page.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
 	v, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1", View: "body"})
 	if err != nil || strings.Contains(shown(v.Response.Body), token) {
 		t.Errorf("got %+v, %v", v, err)
+	}
+	file := exported(t, s, agent)
+	for _, part := range []string{token, "Bearer token-of-", "a-running-send"} {
+		if strings.Contains(file, part) {
+			t.Errorf("the file has %q", part)
+		}
 	}
 	pieces <- "defghij"
 	if err := <-done; err != nil {
@@ -133,6 +136,9 @@ func TestExportOfALeftover(t *testing.T) {
 	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: session="+session+"\r\n\r\n"))
 	if data, _, err := raw(t, s, "e1", "leftover", 0); err != nil || !strings.Contains(string(data), page) {
 		t.Fatalf("got %q, %v", data, err)
+	}
+	if one, err := s.Raw(t.Context(), agent, "e1", "leftover", 0); err != nil || bytes.Contains(one.Data, []byte(page)) || !bytes.Contains(one.Data, []byte("you are [secret:cookie.session]\n")) || !strings.HasSuffix(string(one.Data), "you are [secret:cut]") || one.Note == "" {
+		t.Errorf("an agent gets %q, %q, %v", one.Data, one.Note, err)
 	}
 	file := exported(t, s, agent)
 	if strings.Contains(file, page) || strings.Contains(file, "you are 0123") {
@@ -291,13 +297,138 @@ func TestExportHARLearnsMeanwhile(t *testing.T) {
 	}
 }
 
-// A session sent in the place of the method is in two columns.
-func TestCopyBlanksTheMethod(t *testing.T) {
-	const session = "0123456789abcdef"
+// A connection may close anywhere, in a head or in a packed body too. What is left of a
+// secret there is hidden, in the parts of a read, in the raw bytes, and in a copy.
+func TestAnswerCutInASecret(t *testing.T) {
+	const session = "Zk3v9QpL7xW2mT8r-and-the-rest"
+	const half = "Zk3v9QpL7x"
+	var zip bytes.Buffer
+	w := gzip.NewWriter(&zip)
+	io.WriteString(w, "you are "+half)
+	w.Flush() // all of it can be read, without the end
+	for name, answer := range map[string]string{
+		"head":   "HTTP/1.1 200 OK\r\nX-You: " + half,
+		"body":   "HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nyou are " + half,
+		"chunk":  "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\nyou are \r\n1d\r\n" + half,
+		"packed": "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 999\r\n\r\n" + zip.String(),
+	} {
+		s := newTest(t)
+		target, pieces := pushing(t)
+		pieces <- answer
+		close(pieces)
+		mustSend(t, s, rawRequest(target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: session="+session+"\r\n\r\n"))
+		shows := func(data string) bool { return strings.Contains(data, half) || strings.Contains(data, zip.String()) }
+		for actor, clear := range map[string]bool{Owner: true, agent: false} {
+			v, err := s.Read(t.Context(), actor, ReadRequest{ID: "e1", Side: "response"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := shown(v.Response.Head)
+			if v.Response.Body != nil {
+				read += shown(v.Response.Body)
+			}
+			raw, err := s.Raw(t.Context(), actor, "e1", "response", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if shows(read) != clear || strings.Contains(read, "[secret:cut]") == clear {
+				t.Errorf("%s: %s reads %q", name, actor, read)
+			}
+			if shows(string(raw.Data)) != clear || bytes.Contains(raw.Data, []byte("[secret:cut]")) == clear {
+				t.Errorf("%s: %s has the bytes %q", name, actor, raw.Data)
+			}
+			if shows(exported(t, s, actor)) != clear {
+				t.Errorf("%s: in the copy of %s: %t, want %t", name, actor, !clear, clear)
+			}
+		}
+	}
+}
+
+// The offset of a notice is one of the bytes that its reader gets.
+func TestNoticesFollowTheMask(t *testing.T) {
 	s, l := newTest(t), newLab(t, response("", "ok"))
-	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: session="+session+"\r\n\r\n"))
-	mustSend(t, s, rawRequest(l.Target, session+" / HTTP/1.1\r\nHost: a\r\n\r\n"))
-	if strings.Contains(exported(t, s, agent), session) {
-		t.Error("the copy of an agent has the session")
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nCookie: session=0123456789abcdef0123456789abcdef\r\nHost : a\r\n\r\n"))
+	for _, actor := range []string{Owner, agent} {
+		v, err := s.Read(t.Context(), actor, ReadRequest{ID: "e1", Side: "request"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := s.Raw(t.Context(), actor, "e1", "request", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := v.Request.Notices; len(n) == 0 || int(n[0].Offset) > len(raw.Data) || !bytes.HasPrefix(raw.Data[n[0].Offset:], []byte(" : a")) && !bytes.HasPrefix(raw.Data[n[0].Offset:], []byte("Host : a")) {
+			t.Errorf("%s: got %+v in %q", actor, n, raw.Data)
+		}
+	}
+}
+
+// Once an identity declares a header, its values are secrets for anybody, in what was
+// read before too.
+func TestDeclaredHeaderHidesWhatWasRead(t *testing.T) {
+	s := newTest(t)
+	const of, other = "Zk3v9QpL7xW2mT8r", "Pq8sD4fG1hJ6kL0z"
+	l := newLab(t, response("", "the key of the other one is "+other))
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nX-Key: "+other+"\r\n\r\n"))
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nX-Key: "+of+"\r\n\r\n"))
+	page := func() string {
+		t.Helper()
+		v, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1", View: "body"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return shown(v.Response.Body)
+	}
+	if got := page(); !strings.Contains(got, other) {
+		t.Fatalf("got %q", got)
+	}
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", From: "e2", Take: []string{"header.X-Key"}}}})
+	if got := page(); got != "the key of the other one is [secret:header.x-key]" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// An agent may read an exchange before its answer: the session that comes with it is one
+// all the same.
+func TestSessionOfALateAnswer(t *testing.T) {
+	const session = "Zk3v9QpL7xW2mT8r"
+	s, address := withProxy(t)
+	target, pieces := pushing(t)
+	v := visitThrough(t, address)
+	fmt.Fprintf(v, "GET http://127.0.0.1:%d/login HTTP/1.1\r\nHost: a\r\n\r\n", target.Port)
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		found, err := s.Search(t.Context(), agent, SearchRequest{})
+		if err != nil || time.Since(start) > 20*time.Second {
+			t.Fatalf("the request is not there: %v", err)
+		}
+		if len(found.Exchanges) == 1 {
+			break
+		}
+	}
+	answer := response("Set-Cookie: session="+session+"\r\n", "ok")
+	pieces <- answer
+	v.ask("", answer)
+	mustSend(t, s, rawRequest(newLab(t, response("", "you are "+session)).Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	page, err := s.Read(t.Context(), agent, ReadRequest{ID: "e2", View: "body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := shown(page.Response.Body); got != "you are [secret:cookie.session]" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A long redirection is cut in an answer, and a secret there is hidden before.
+func TestRedirectionCutInASecret(t *testing.T) {
+	const session = "Zk3v9QpL7xW2mT8r-and-the-rest"
+	s, l := newTest(t), newLab(t, response("Location: /"+strings.Repeat("a", maxLocation-11)+session+"\r\n", "ok"))
+	for actor, clear := range map[string]bool{Owner: true, agent: false} {
+		sent, err := s.Send(t.Context(), actor, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: session="+session+"\r\n\r\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sent.Exchanges[0].Location; strings.Contains(got, session[:10]) != clear || !strings.Contains(got, "more bytes") {
+			t.Errorf("%s: got %q", actor, got)
+		}
 	}
 }

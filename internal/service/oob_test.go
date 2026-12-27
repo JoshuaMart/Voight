@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -121,7 +124,7 @@ func TestHooksInSends(t *testing.T) {
 func TestReplayRenewsHooks(t *testing.T) {
 	f := hookdtest.NewFake(t, false)
 	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
-	mustSend(t, s, rawRequest(l.Target, "POST /?a=http%3A%2F%2F{{oob}}%2F HTTP/1.1\r\nHost: a\r\nContent-Length: 41\r\n\r\nm={{oob.smtp}}&n={{nothing}}"))
+	mustSend(t, s, rawRequest(l.Target, "POST /?a=http%3A%2F%2F{{oob.7d}}%2F HTTP/1.1\r\nHost: a\r\nContent-Length: 41\r\n\r\nm={{oob.smtp}}&n={{nothing}}"))
 	first := hookName.FindAllString(l.bytes(), -1)
 	if len(first) != 2 {
 		t.Fatalf("sent %q", l.bytes())
@@ -139,6 +142,9 @@ func TestReplayRenewsHooks(t *testing.T) {
 	reading, err := s.Read(t.Context(), agent, ReadRequest{ID: "e2"})
 	if err != nil || len(reading.Hooks) != 2 || reading.Hooks[0].Place != "query a" || reading.Hooks[1].Place != "body at offset 2" && reading.Hooks[1].Place != "form m" {
 		t.Errorf("got %+v, %v", reading.Hooks, err)
+	}
+	if h := reading.Hooks; time.Until(h[0].Expires) < 6*24*time.Hour || time.Until(h[1].Expires) > 2*24*time.Hour || !strings.Contains(h[1].Address, "@") {
+		t.Errorf("the new hooks have not the life or the form of the old ones: %+v", h)
 	}
 	// Only the addresses changed.
 	before, _, _ := raw(t, s, "e1", "request", 0)
@@ -171,12 +177,16 @@ func TestCallbacks(t *testing.T) {
 	if _, err := s.Send(t.Context(), agent, SendRequest{URL: l.url("/?u={{oob.http}}")}); kindOf(err) != KindOOB {
 		t.Errorf("got %v", err)
 	}
-	// One that never answers neither, and the wait still ends.
+	f.Fail(nil)
+	if again := mustOOB(t, s, OOBRequest{ID: "e1"}); again.Failing != "" {
+		t.Errorf("got %+v", again)
+	}
+	// One that never answers is not the same either, and the wait still ends.
 	f.Fail(func(_ http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body) // the server only sees a caller leave after it
 		<-r.Context().Done()
 	})
-	if late := mustOOB(t, s, OOBRequest{ID: "e1", Wait: true, TimeoutMS: 50}); late.Failing == "" {
+	if late := mustOOB(t, s, OOBRequest{ID: "e1", Wait: true, TimeoutMS: 50}); !strings.Contains(late.Failing, "in time") {
 		t.Errorf("got %+v", late)
 	}
 	if n := strings.Count(l.bytes(), "GET "); n != 1 {
@@ -236,14 +246,21 @@ func TestWaitAfterDNS(t *testing.T) {
 	if len(made.Hooks) != 2 || made.Hooks[0].ID != "h1" || made.Hooks[0].Sequence != "" {
 		t.Fatalf("got %+v", made)
 	}
+	name, _, _ := strings.Cut(made.Hooks[1].Host, ".")
+	if _, err := f.Resolver().LookupHost(t.Context(), made.Hooks[1].Host); err != nil {
+		t.Fatal(err)
+	}
+	const timeout = 50 * time.Millisecond
 	done := make(chan *OOB)
 	go func() {
-		got, err := s.OOB(context.Background(), agent, OOBRequest{ID: "h2", Wait: true, TimeoutMS: 2000})
+		got, err := s.OOB(context.Background(), agent, OOBRequest{ID: "h2", Wait: true, TimeoutMS: timeout.Milliseconds()})
 		if err != nil {
 			t.Error(err)
 		}
 		done <- got
 	}()
+	waitErased(t, f, name)
+	time.Sleep(2 * timeout) // the request comes after the end that was asked for
 	if _, err := f.Client().Get("http://" + made.Hooks[1].Host + "/after"); err != nil {
 		t.Fatal(err)
 	}
@@ -252,16 +269,47 @@ func TestWaitAfterDNS(t *testing.T) {
 	}
 }
 
+// waitErased waits until all that a hook received is stored, and erased from the server.
+func waitErased(t *testing.T, f *hookdtest.Fake, name string) {
+	t.Helper()
+	for start := time.Now(); f.Kept(name) > 0; time.Sleep(time.Millisecond) {
+		if time.Since(start) > 20*time.Second {
+			t.Fatal("nobody reads the hooks")
+		}
+	}
+}
+
 // What came while Voight was away is read at the next start, and what was stored and
 // not acknowledged is not read twice.
 func TestCallbacksAfterARestart(t *testing.T) {
 	dir, f := t.TempDir(), hookdtest.NewFake(t, true)
-	s := withHookd(t, dir, f.Config)
+	address, err := url.Parse(f.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keeps atomic.Bool // what it is told to erase
+	forward := httputil.NewSingleHostReverseProxy(address)
+	forward.ErrorHandler = func(http.ResponseWriter, *http.Request, error) {} // a reading that the end of the project cut
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ack" && keeps.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	config := hookd.Config{Address: front.URL, Key: f.Key}
+	s := withHookd(t, dir, config)
 	host := mustOOB(t, s, OOBRequest{Create: 1}).Hooks[0].Host
 	name, _, _ := strings.Cut(host, ".")
 	fire := func() { f.Fire(name, "dns", "192.0.2.7", map[string]string{"qname": host, "qtype": "A"}) }
 	fire()
 	mustOOB(t, s, OOBRequest{})
+	keeps.Store(true)
+	fire()
+	if got := mustOOB(t, s, OOBRequest{}); len(got.Interactions) != 2 || !strings.Contains(got.Failing, "could not be erased") || f.Kept(name) != 1 {
+		t.Errorf("got %+v, and Hookd has %d", got, f.Kept(name))
+	}
 	if err := s.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -270,21 +318,23 @@ func TestCallbacksAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooks, err := file.Hooks(t.Context(), store.HookFilter{}, -1)
-	if err != nil || len(hooks) != 1 || hooks[0].Last != 1 || hooks[0].Acknowledged != 1 {
+	if err != nil || len(hooks) != 1 || hooks[0].Last != 2 || hooks[0].Acknowledged != 1 {
 		t.Fatalf("got %+v, %v", hooks, err)
 	}
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	fire()
-	fire()
-	s = withHookd(t, dir, f.Config)
-	for start := time.Now(); f.Kept(name) > 0; time.Sleep(10 * time.Millisecond) {
-		if time.Since(start) > 20*time.Second {
-			t.Fatal("nobody reads the hooks")
-		}
+	keeps.Store(false)
+	s = withHookd(t, dir, config)
+	waitErased(t, f, name) // nothing new came
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
 	}
-	if got := mustOOB(t, s, OOBRequest{}); len(got.Interactions) != 3 || got.Hooks[0].Lost != 0 {
+	fire()
+	fire()
+	s = withHookd(t, dir, config)
+	waitErased(t, f, name)
+	if got := mustOOB(t, s, OOBRequest{}); len(got.Interactions) != 4 || got.Hooks[0].Lost != 0 || got.Failing != "" {
 		t.Errorf("got %+v", got)
 	}
 }
@@ -294,8 +344,13 @@ func TestCallbacksAfterARestart(t *testing.T) {
 func TestAnotherHookdForAWhile(t *testing.T) {
 	first, second := hookdtest.NewFake(t, true), hookdtest.NewFake(t, true)
 	var set atomic.Pointer[hookd.Config]
+	var asked atomic.Int32
 	set.Store(&first.Config)
-	s, err := New(Options{Dir: t.TempDir(), Hookd: func() (hookd.Config, error) { return *set.Load(), nil }})
+	s, err := New(Options{Dir: t.TempDir(), Hookd: func() (hookd.Config, error) {
+		config := *set.Load()
+		asked.Add(1)
+		return config, nil
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,10 +360,15 @@ func TestAnotherHookdForAWhile(t *testing.T) {
 	t.Cleanup(func() { s.Stop() })
 	name, _, _ := strings.Cut(mustOOB(t, s, OOBRequest{Create: 1}).Hooks[0].Host, ".")
 	set.Store(&second.Config)
-	if got := mustOOB(t, s, OOBRequest{}); got.Elsewhere != 1 {
+	if got := mustOOB(t, s, OOBRequest{}); got.Elsewhere != 1 || got.Hooks[0].State != "elsewhere" {
 		t.Errorf("got %+v", got)
 	}
-	time.Sleep(readSoon + time.Second) // a reading in the background finds nothing to read
+	// A reading in the background finds nothing to read.
+	before := asked.Load()
+	s.project.gatherer.hurry()
+	for asked.Load() == before {
+		time.Sleep(time.Millisecond)
+	}
 	first.Fire(name, "dns", "192.0.2.7", map[string]string{"qname": "x", "qtype": "A"})
 	set.Store(&first.Config)
 	for start := time.Now(); first.Kept(name) > 0; time.Sleep(50 * time.Millisecond) {
@@ -426,6 +486,28 @@ func TestReadingManyHooksIsOneChange(t *testing.T) {
 	if n := commits(t, path) - before; n < 1 || n > 10 {
 		t.Errorf("%d changes were made", n)
 	}
+	// The list of the hooks is read on from the last one shown.
+	page := mustOOB(t, s, OOBRequest{})
+	last := page.Hooks[len(page.Hooks)-1].ID
+	rest := mustOOB(t, s, OOBRequest{Before: last})
+	if len(page.Hooks) != hooksShown || page.HooksLeft != 60-hooksShown || rest.HooksLeft != 60-2*hooksShown || rest.Hooks[0].ID != "h40" {
+		t.Errorf("got %d hooks and %d left, then %d after %s", len(page.Hooks), page.HooksLeft, rest.HooksLeft, last)
+	}
+}
+
+// Nobody has to ask for what the hooks of a send receive.
+func TestHooksOfASendAreRead(t *testing.T) {
+	f := hookdtest.NewFake(t, true)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
+	mustSend(t, s, rawRequest(l.Target, "GET /{{oob}} HTTP/1.1\r\nHost: a\r\n\r\n"))
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if _, calls := f.Counts(); calls > 1 { // the first one made the hook
+			break
+		}
+		if time.Since(start) > 20*time.Second {
+			t.Fatal("nobody reads the hooks")
+		}
+	}
 }
 
 // Hookd keeps the start of what is too long, and maybe half a secret with it.
@@ -458,6 +540,152 @@ func TestCutCallbacksHideTheirSecrets(t *testing.T) {
 	}
 	if !strings.Contains(exported(t, s, Owner), half) {
 		t.Error("the copy of the owner lost it")
+	}
+}
+
+// Each place has the form and the life that its name asks for, whatever the others ask.
+func TestHooksOfSeveralLives(t *testing.T) {
+	f := hookdtest.NewFake(t, true)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
+	answer, err := s.Send(t.Context(), agent, SendRequest{URL: l.url("/?a={{oob.http}}&b={{oob.https.7d}}&c={{oob}}&d={{oob.smtp.2d}}&e={{oob.7d}}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const day = 24 * time.Hour
+	sent := l.bytes()
+	for i, want := range []struct {
+		name, form string
+		life       time.Duration
+	}{{"a", "http://", day}, {"b", "https://", 7 * day}, {"c", "", day}, {"d", "", 2 * day}, {"e", "", 7 * day}} {
+		h := answer.Exchanges[0].Hooks[i]
+		if left := time.Until(h.Expires); h.Place != "query "+want.name || !strings.HasPrefix(h.Address, want.form+h.Host[:16]) || !strings.Contains(sent, want.name+"="+h.Address) || left > want.life || left < want.life-day/2 {
+			t.Errorf("got %+v in %q, and not %+v", h, sent, want)
+		}
+	}
+	// A server without mail says so, and nothing leaves.
+	f.Set(false, day)
+	if _, err := s.Send(t.Context(), agent, SendRequest{URL: l.url("/?a={{oob}}&b={{oob.smtp}}")}); kindOf(err) != KindOOB || !strings.Contains(err.Error(), "takes no mail") || l.bytes() != sent {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A callback is that of the request with its address, in a sequence of several, and a list
+// is read on from the last one shown.
+func TestCallbacksOfASequence(t *testing.T) {
+	f := hookdtest.NewFake(t, true)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
+	mustSend(t, s, rawRequest(l.Target, "GET /{{oob}} HTTP/1.1\r\nHost: a\r\n\r\n")) // e1 of s1
+	text := "GET /{{oob}} HTTP/1.1\r\nHost: a\r\n\r\n"
+	step := []StepRequest{{Send: &SendStep{Text: &text}}, {Read: &ReadStep{Responses: 1}}}
+	played, err := s.Sequence(t.Context(), agent, SequenceRequest{Target: l.Target, Connections: []ConnectionRequest{{ID: "a", Steps: append(step, step...)}}}) // e2, e3 of s2
+	if err != nil {
+		t.Fatal(err)
+	}
+	fire := func(host, name string) {
+		id, _, _ := strings.Cut(host, ".")
+		f.Fire(id, "dns", "192.0.2.7", map[string]string{"qname": name, "qtype": "A"})
+	}
+	names := hookName.FindAllString(l.bytes(), -1)
+	fire(names[0], "first")
+	fire(played.Exchanges[0].Hooks[0].Host, "second")
+	for range oobShown + 3 {
+		fire(played.Exchanges[1].Hooks[0].Host, "third")
+	}
+	for id, want := range map[string]int{"e1": 1, "e2": 1, "e3": oobShown + 3, "s1": 1, "s2": oobShown + 4, "h2": 1} {
+		got := mustOOB(t, s, OOBRequest{ID: id})
+		if n := len(got.Interactions) + got.InteractionsLeft; n != want {
+			t.Errorf("%s has %d callbacks, not %d", id, n, want)
+		}
+	}
+	if got := mustOOB(t, s, OOBRequest{ID: "e2"}).Interactions[0]; got.Exchange != "e2" || got.Hook != "h2" || shown(got.Content) != "A second" {
+		t.Errorf("got %+v", got)
+	}
+	page := mustOOB(t, s, OOBRequest{ID: "e3"})
+	rest := mustOOB(t, s, OOBRequest{ID: "e3", Before: page.Interactions[len(page.Interactions)-1].ID})
+	if len(page.Interactions) != oobShown || len(rest.Interactions) != 3 || rest.InteractionsLeft != 0 {
+		t.Errorf("got %d callbacks, then %d", len(page.Interactions), len(rest.Interactions))
+	}
+}
+
+// Anybody can call a hook: past a number, its callbacks are only counted, and the server
+// may forget them.
+func TestTooManyCallbacks(t *testing.T) {
+	f := hookdtest.NewFake(t, true)
+	s := withHookd(t, t.TempDir(), f.Config)
+	name, _, _ := strings.Cut(mustOOB(t, s, OOBRequest{Create: 1}).Hooks[0].Host, ".")
+	for _, more := range []int{maxInteractions - 1, 5, 2} {
+		for range more {
+			f.Fire(name, "dns", "192.0.2.7", map[string]string{"qname": "x", "qtype": "A"})
+		}
+		mustOOB(t, s, OOBRequest{})
+	}
+	if h := mustOOB(t, s, OOBRequest{}).Hooks[0]; h.Interactions != maxInteractions || h.NotKept != 6 || h.Lost != 0 || f.Kept(name) != 0 {
+		t.Errorf("got %+v, and Hookd has %d", h, f.Kept(name))
+	}
+}
+
+// A hook is read once more after its end, then no more: a wait for it has nothing to wait
+// for.
+func TestEndOfAHook(t *testing.T) {
+	f := hookdtest.NewFake(t, true)
+	f.Set(true, 500*time.Millisecond)
+	s := withHookd(t, t.TempDir(), f.Config)
+	hook := mustOOB(t, s, OOBRequest{Create: 1}).Hooks[0]
+	name, _, _ := strings.Cut(hook.Host, ".")
+	fire := func() { f.Fire(name, "dns", "192.0.2.7", map[string]string{"qname": "x", "qtype": "A"}) }
+	fire()
+	time.Sleep(time.Until(hook.Expires))
+	if got := mustOOB(t, s, OOBRequest{}); len(got.Interactions) != 1 || got.Hooks[0].State != store.EndedExpired || got.Hooks[0].Unread {
+		t.Errorf("got %+v", got)
+	}
+	fire()
+	got := mustOOB(t, s, OOBRequest{ID: "h1", Wait: true, After: "i1", TimeoutMS: 60_000})
+	if len(got.Interactions) != 0 || got.WaitedMS > 30_000 || f.Kept(name) != 1 {
+		t.Errorf("got %+v, and Hookd has %d", got, f.Kept(name))
+	}
+}
+
+func TestInvalidOOB(t *testing.T) {
+	f := hookdtest.NewFake(t, true)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "ok"))
+	mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))
+	mustSend(t, s, rawRequest(l.Target, "GET /{{oob}} HTTP/1.1\r\nHost: a\r\n\r\n"))
+	for _, r := range []OOBRequest{
+		{Create: -1}, {Create: maxHooks + 1}, {Create: 1, ID: "e1"}, {Create: 1, Wait: true}, {TTL: "7d"}, {Create: 1, TTL: "7 days"},
+		{Wait: true}, {TimeoutMS: 5}, {Wait: true, ID: "e2", TimeoutMS: maxWait.Milliseconds() + 1}, {From: -1}, {ID: "e1", From: 3},
+		{ID: "x1"}, {ID: "e1"}, {After: "h1"}, {Before: "e1"}, {ID: "i1", Wait: true},
+	} {
+		if got, err := s.OOB(t.Context(), agent, r); kindOf(err) != KindInvalid {
+			t.Errorf("%+v: got %+v, %v", r, got, err)
+		}
+	}
+	for _, id := range []string{"e9", "s9", "h9", "i9"} {
+		if _, err := s.OOB(t.Context(), agent, OOBRequest{ID: id}); kindOf(err) != KindNotFound {
+			t.Errorf("%s: got %v", id, err)
+		}
+	}
+	if made, _ := f.Counts(); made != 1 {
+		t.Errorf("%d hooks were made", made)
+	}
+}
+
+// A callback may bring a secret, which is one everywhere before an agent reads it there.
+func TestSecretsOfACallback(t *testing.T) {
+	const token = "Zk3v9QpL7xW2mT8r"
+	f := hookdtest.NewFake(t, true)
+	s, l := withHookd(t, t.TempDir(), f.Config), newLab(t, response("", "the token is "+token))
+	mustSend(t, s, rawRequest(l.Target, "GET /{{oob}} HTTP/1.1\r\nHost: a\r\n\r\n"))
+	name, _, _ := strings.Cut(hookName.FindString(l.bytes()), ".")
+	f.Fire(name, "http", "192.0.2.7", map[string]any{"method": "GET", "path": "/", "headers": map[string]string{"Authorization": "Bearer " + token}})
+	if _, err := s.OOB(t.Context(), Owner, OOBRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1", View: "body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := shown(page.Response.Body); got != "the token is [secret:authorization]" {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -494,8 +722,8 @@ func TestCopiesLeaveTheHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
 	secrets, err := p.store.HookSecrets(ctx)
+	release()
 	if err != nil || len(secrets) != 1 {
 		t.Fatalf("got %d secrets, %v", len(secrets), err)
 	}
@@ -506,6 +734,17 @@ func TestCopiesLeaveTheHooks(t *testing.T) {
 	}
 	if all, _ := json.Marshal(mustOOB(t, s, OOBRequest{})); strings.Contains(string(all), secrets[0]) {
 		t.Error("an answer has the secret")
+	}
+	if _, err := s.Export(t.Context(), Owner, filepath.Join(s.projectsDir(), "copy.db")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open("copy", MustExist); err != nil {
+		t.Fatal(err)
+	}
+	name, _, _ := strings.Cut(hookName.FindString(l.bytes()), ".")
+	f.Fire(name, "dns", "192.0.2.7", map[string]string{"qname": "x", "qtype": "A"})
+	if got := mustOOB(t, s, OOBRequest{}); len(got.Hooks) != 1 || got.Hooks[0].State != store.EndedCopied || len(got.Interactions) != 0 || f.Kept(name) != 1 {
+		t.Errorf("got %+v, and Hookd has %d", got, f.Kept(name))
 	}
 }
 

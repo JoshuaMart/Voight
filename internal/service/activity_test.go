@@ -109,13 +109,17 @@ func TestActivity(t *testing.T) {
 	}
 	f.Fire(strings.Split(hooks.Hooks[0].Address, ".")[0], "http", "192.0.2.1", map[string]any{"method": "GET", "path": "/a?" + secret})
 	followed(t, s, agent, "oob", OOBRequest{ID: "e4", Wait: true, TimeoutMS: 5000}, s.OOB)
+	for range 3 { // they make a page without it
+		followed(t, s, agent, "search", SearchRequest{Limit: 1}, s.Search)
+	}
 	var got []string
 	callbacks := 0
 	for before, first := "", true; first || before != ""; first = false {
 		a := activity(t, s, ActivityRequest{Before: before, Limit: 3})
 		got, before, callbacks = append(got, lines(a)...), a.Before, callbacks+len(a.Callbacks)
 	}
-	if want := append([]string{"oob e4 | wait 5s | 1 callback"}, want...); !slices.Equal(got, want) || callbacks != 1 {
+	recent := "search | limit 1 | 1 exchange and more"
+	if want := append([]string{recent, recent, recent, "oob e4 | wait 5s | 1 callback"}, want...); !slices.Equal(got, want) || callbacks != 1 {
 		t.Errorf("got %d callbacks and\n%s", callbacks, strings.Join(got, "\n"))
 	}
 	alone := activity(t, s, ActivityRequest{Kind: "callback", Agent: "test"})
@@ -125,6 +129,14 @@ func TestActivity(t *testing.T) {
 	hidden, err := s.Activity(t.Context(), agent, ActivityRequest{Kind: "callback"})
 	if err != nil || strings.Contains(shown(hidden.Callbacks[0].Content), secret) {
 		t.Errorf("an agent sees %+v, %v", hidden, err)
+	}
+
+	f.Fire(strings.Split(hooks.Hooks[0].Address, ".")[0], "dns", "192.0.2.1", map[string]any{"qname": "a", "qtype": "A"})
+	s.OOB(t.Context(), Owner, OOBRequest{})
+	last := activity(t, s, ActivityRequest{Kind: "callback", Limit: 1})
+	rest := activity(t, s, ActivityRequest{Kind: "callback", Limit: 1, Before: last.Before})
+	if len(last.Callbacks) != 1 || last.Callbacks[0].ID != "i2" || len(rest.Callbacks) != 1 || rest.Callbacks[0].ID != "i1" || rest.Before != "" {
+		t.Errorf("got %+v, then %+v", last, rest)
 	}
 
 	// What the scope refuses is a failure, and says which exchange.

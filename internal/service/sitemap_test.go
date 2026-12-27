@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JoshuaMart/voight/internal/store"
 )
@@ -137,6 +138,7 @@ func TestSearchByIdentity(t *testing.T) {
 		{SearchRequest{As: "alice", Route: "e2"}, ""},
 		{SearchRequest{As: "bob", Text: "/login"}, "e7"},
 		{SearchRequest{As: "bob", Before: "e6"}, "e4"},
+		{SearchRequest{As: "bob", Before: "e7"}, "e6 e4"},
 	} {
 		for _, actor := range []string{Owner, agent} {
 			found, err := s.Search(t.Context(), actor, test.r)
@@ -223,6 +225,11 @@ func TestSitemapCountsWhatLeft(t *testing.T) {
 	if m.NotSent != 2 {
 		t.Errorf("%d did not leave", m.NotSent)
 	}
+	// An identity has all read again, and changes nothing to it.
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", From: "e1", Take: []string{"form.name"}}}})
+	if again := mustMap(t, s, Owner, SitemapRequest{}); again.NotSent != 2 || again.Routes[0].Replays != 1 {
+		t.Errorf("got %d, %s", again.NotSent, routesOf(again))
+	}
 	if _, err := s.Sitemap(t.Context(), Owner, SitemapRequest{ID: "e3"}); err == nil || !strings.Contains(err.Error(), "did not leave") {
 		t.Errorf("got %v", err)
 	}
@@ -293,7 +300,7 @@ func TestSitemapCorrections(t *testing.T) {
 	expect(s, "/pages/about /pages/contact /pages/new /users/{id}")
 	for _, wrong := range []SitemapRequest{
 		{Undo: "e1"}, {Split: "e1"}, {Merge: []string{"e1"}}, {Merge: []string{"e3", "e4"}}, {Merge: []string{"e1", "e2"}, Split: "e1"},
-		{All: true}, {Split: "e99"}, {ID: "e1", Host: "a"}, {As: "nobody"}, {NotTried: "all"}, {From: -1}, {Limit: 5000},
+		{All: true}, {Split: "e99"}, {ID: "e1", Host: "a"}, {As: "nobody"}, {NotTried: "all"}, {From: -1}, {Limit: 5000}, {Split: "e3", Path: "/users"},
 	} {
 		if _, err := s.Sitemap(t.Context(), Owner, wrong); kindOf(err) != KindInvalid && kindOf(err) != KindNotFound {
 			t.Errorf("%+v: got %v", wrong, err)
@@ -342,7 +349,12 @@ func TestSitemapHidesSecrets(t *testing.T) {
 		mustSend(t, s, request(path))
 	}
 	mustReplay(t, s, ReplayRequest{ID: "e4", Edits: edits(t, `{"op":"add","part":"query","name":"b","value":"1"}`)})
-	mustMap(t, s, Owner, SitemapRequest{Split: "e2"}) // so that a correction has it
+	if _, err := s.Replay(t.Context(), Owner, ReplayRequest{ID: "e2", Edits: edits(t, `{"op":"add","part":"query","name":"`+pair+`","value":"1","raw":true}`)}); err != nil { // e8
+		t.Fatal(err)
+	}
+	mustSend(t, s, rawRequest(newLab(t, response("Content-Type: text/"+plain+"\r\n", "ok")).Target, plain+" /kind HTTP/1.1\r\nHost: a\r\n\r\n")) // e9
+	// A correction has the segments around the one that is no identifier any more.
+	mustMap(t, s, Owner, SitemapRequest{Split: "e2", All: true})
 	pieces := []string{"s3cret", "of-alice", "778899", "amper", "sand-1234567", "simple-secret"}
 	check := func(what string, answer any, err error) {
 		t.Helper()
@@ -361,7 +373,7 @@ func TestSitemapHidesSecrets(t *testing.T) {
 	if got := routesOf(m); !strings.Contains(got, "/download/[secret:cookie.plain]") || !strings.Contains(got, hiddenName) {
 		t.Errorf("got %s", got)
 	}
-	for i := range 7 {
+	for i := range 9 {
 		one, err := s.Sitemap(t.Context(), agent, SitemapRequest{ID: fmt.Sprintf("e%d", i+1)})
 		check(fmt.Sprintf("e%d", i+1), one, err)
 	}
@@ -372,6 +384,14 @@ func TestSitemapHidesSecrets(t *testing.T) {
 		}
 		if m := mustMap(t, s, Owner, SitemapRequest{Path: guess}); m.Count == 0 {
 			t.Errorf("the owner does not find %s", guess)
+		}
+	}
+	for _, r := range []SitemapRequest{{Type: plain}, {Method: plain}} {
+		if m := mustMap(t, s, agent, r); m.Count != 0 {
+			t.Errorf("%+v was found", r)
+		}
+		if m := mustMap(t, s, Owner, r); m.Count != 1 {
+			t.Errorf("the owner does not find %+v", r)
 		}
 	}
 	c, err := s.Configure(t.Context(), agent, ConfigureRequest{History: true})
@@ -393,11 +413,28 @@ func TestSitemapFollowsTraffic(t *testing.T) {
 	if n := mustMap(t, s, Owner, SitemapRequest{}).Routes[0].Exchanges; n != 2 || first.Routes[0].Exchanges != 1 {
 		t.Errorf("%d exchanges", n)
 	}
-	if _, err := s.Rebuild(t.Context()); err != nil {
+	// The path of an exchange comes from its bytes, and a better reading may change it.
+	db, err := sql.Open("sqlite", "file://"+s.project.store.Path()+"?_pragma=busy_timeout(5000)")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if n := mustMap(t, s, Owner, SitemapRequest{}).Routes[0].Exchanges; n != 2 {
-		t.Errorf("%d exchanges", n)
+	defer db.Close()
+	if _, err := db.Exec("UPDATE exchange SET path = '/misread'"); err != nil {
+		t.Fatal(err)
+	}
+	mustSend(t, s, request("/orders/9"))
+	if m := mustMap(t, s, Owner, SitemapRequest{}); len(m.Routes) != 1 {
+		t.Fatalf("got %s", routesOf(m))
+	}
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Hosts: []string{"127.0.0.1"}, Cookies: []string{"session=" + bobSession}}}})
+	if m := mustMap(t, s, Owner, SitemapRequest{}); len(m.Routes) != 2 {
+		t.Fatalf("all was not read again: %s", routesOf(m))
+	}
+	if changed, err := s.Rebuild(t.Context()); err != nil || changed != 2 {
+		t.Fatalf("%d exchanges changed, %v", changed, err)
+	}
+	if m := mustMap(t, s, Owner, SitemapRequest{}); len(m.Routes) != 1 || m.Routes[0].Exchanges != 3 {
+		t.Errorf("got %s", routesOf(m))
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -406,8 +443,8 @@ func TestSitemapFollowsTraffic(t *testing.T) {
 	}
 }
 
-// A project of the version before opens, and its history has its routes. What a replay was
-// asked as is not known there: the values that it sent say it.
+// What a replay was asked as is not known in a project of an older version: the values that
+// it sent say it.
 func TestSitemapOfAnOlderProject(t *testing.T) {
 	s := newTest(t)
 	_, request := newShop(t)
@@ -423,11 +460,7 @@ func TestSitemapOfAnOlderProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(fmt.Sprintf("ALTER TABLE sequence DROP COLUMN sent_as; PRAGMA user_version = %d", version-1)); err != nil {
+	if _, err := db.Exec("UPDATE sequence SET sent_as = ''"); err != nil { // as the new version makes it
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -437,7 +470,6 @@ func TestSitemapOfAnOlderProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	compareText(t, "the older project", routesOf(mustMap(t, s, Owner, SitemapRequest{})), before)
-	mustReplay(t, s, ReplayRequest{ID: "e1", As: []string{Anonymous}})
 }
 
 // One request may have hundreds of parameters with long names.
@@ -535,20 +567,25 @@ func TestRemovedIdentityHasNoRequest(t *testing.T) {
 		return IdentityRequest{Name: name, From: "e1", Take: []string{"cookie.uid"}}
 	}
 	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{declare("alcie")}})
-	if got := who(t, s, "alcie", Anonymous); got != "alcie: e1" {
+	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"path","value":"/orders/2"}`)}) // e2
+	if got := who(t, s, "alcie", Anonymous); got != "alcie: e2 e1" {
 		t.Fatalf("got %s", got)
 	}
 	mustConfigure(t, s, ConfigureRequest{RemoveIdentities: []string{"alcie"}})
+	// The cookie is one like the others again, that the replay did not change.
+	if got := fmt.Sprint(mustMap(t, s, Owner, SitemapRequest{ID: "e1"}).Route.Replayed[0].Changed); got != "[{path {id} 1}]" {
+		t.Errorf("the replay changed %s", got)
+	}
 	if got := routesOf(mustMap(t, s, Owner, SitemapRequest{})); strings.Contains(got, "alcie") {
 		t.Errorf("got %s", got)
 	}
 	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{declare("alice")}})
-	if got := who(t, s, "alice", Anonymous, "undeclared"); got != "alice: e1" {
+	if got := who(t, s, "alice", Anonymous, "undeclared"); got != "alice: e2 e1" {
 		t.Errorf("got %s", got)
 	}
 	// What an identity had before stays its own.
 	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "alice", Cookies: []string{"uid=another-one-0123456"}}}})
-	if got := who(t, s, "alice", Anonymous, "undeclared"); got != "alice: e1" {
+	if got := who(t, s, "alice", Anonymous, "undeclared"); got != "alice: e2 e1" {
 		t.Errorf("got %s", got)
 	}
 }
@@ -627,12 +664,13 @@ func TestSitemapSetsProbesApart(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	mustSend(t, s, SendRequest{URL: server.URL + "/orders/1?q=a"}) // e1
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Hosts: []string{"127.0.0.1"}, Cookies: []string{"session=" + bobSession}}}})
 	before := mustMap(t, s, agent, SitemapRequest{}).Coverage
 	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"method","value":"DELETE"}`)})              // e2
 	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"path","value":"/static/../etc/passwd"}`)}) // e3
 	mustSend(t, s, SendRequest{URL: server.URL + "/admin?debug=1"})                                                          // e4
 	m := mustMap(t, s, agent, SitemapRequest{})
-	compareText(t, "the routes", routesOf(m), "e1 GET /orders/{id} | anonymous:[200] | never [] | 0 replays | path {id}=0 query q=0\n")
+	compareText(t, "the routes", routesOf(m), "e1 GET /orders/{id} | anonymous:[200] | never [bob] | 0 replays | path {id}=0 query q=0\n")
 	if before.Probed != 0 || m.Coverage.Probed != 3 || m.Count != 1 {
 		t.Errorf("got %+v, then %+v", before, m)
 	}
@@ -668,4 +706,144 @@ func TestSitemapSetsProbesApart(t *testing.T) {
 	if _, err := s.Sitemap(t.Context(), agent, SitemapRequest{Probed: true, NotTried: leftRoute}); kindOf(err) != KindInvalid {
 		t.Errorf("got %v", err)
 	}
+}
+
+// Who made a request goes by what tells an identity best, and is said when it is not known.
+func TestWhoMadeARequest(t *testing.T) {
+	s := newTest(t)
+	const visitor, shared = "visitor-of-dave-0123456789", "shared-by-two-0123456789"
+	here := []string{"127.0.0.1"}
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
+		{Name: "alice", Hosts: here, Cookies: []string{"session=" + aliceSession}, Tokens: []string{"csrf=token-of-alice-0123"}},
+		{Name: "dave", Hosts: here, Cookies: []string{"visitor=" + visitor, "lang=nl"}},
+		{Name: "erin", Hosts: here, Cookies: []string{"csrftoken=abcdefghijklmnopqrstuvwxyz", "uid=1234"}},
+		{Name: "fay", Hosts: here, Tokens: []string{"api_key=a key & more"}},
+		{Name: "one", Hosts: here, Cookies: []string{"both=" + shared}}, {Name: "two", Hosts: here, Cookies: []string{"both=" + shared}},
+		{Name: "red", Hosts: here, Cookies: []string{"color=red"}}, {Name: "rose", Hosts: here, Cookies: []string{"color=red"}},
+	}})
+	l := newLab(t, response("", "ok"))
+	for _, test := range []struct{ query, header, want string }{
+		{"", "Cookie: visitor=" + visitor, "dave"}, // a long value, whatever its name
+		{"", "Cookie: lang=nl", Anonymous},         // she has better
+		{"", "Cookie: visitor=42", "undeclared"},   // where dave has his
+		{"", "Cookie: uid=1234", "erin"},           // she has no better: anybody gets the other
+		{"?api_key=a+key+%26%20more", "A: b", "fay"},
+		{"", "Cookie: both=" + shared, "one two"},
+		{"", "Cookie: color=red", Anonymous},
+		{"", "X-Auth-Token: 42", "undeclared"},
+		{"", "Cookie: seen=0123456789abcdef", "undeclared"},
+		{"", "Cookie: seen=0123456789abcde", Anonymous},
+		{"?csrf=another-token-0123", "A: b", Anonymous},
+		{"?token=42", "A: b", Anonymous}, // it may be that of anything
+		{"", "Cookie: csrftoken=zyxwvutsrqponmlkjihgfedcba", Anonymous},
+	} {
+		id := mustSend(t, s, rawRequest(l.Target, "GET /"+test.query+" HTTP/1.1\r\nHost: a\r\n"+test.header+"\r\n\r\n")).Exchanges[0].ID
+		var made []string
+		for _, as := range []string{"alice", "dave", "erin", "fay", "one", "two", "red", "rose", Anonymous, "undeclared"} {
+			if slices.Contains(strings.Fields(search(t, s, SearchRequest{As: as})), id) {
+				made = append(made, as)
+			}
+		}
+		if got := strings.Join(made, " "); got != test.want {
+			t.Errorf("%s %s: made by %q, not %q", test.query, test.header, got, test.want)
+		}
+	}
+	// A replay asked as nobody keeps what no identity declares, and is nobody's all the same.
+	id := mustSend(t, s, rawRequest(l.Target, "GET /seen HTTP/1.1\r\nHost: a\r\nCookie: seen=0123456789abcdef\r\n\r\n")).Exchanges[0].ID
+	mustReplay(t, s, ReplayRequest{ID: id, As: []string{Anonymous}})
+	if got := routesOf(mustMap(t, s, Owner, SitemapRequest{Path: "/seen"})); !strings.Contains(got, "| anonymous:[200] undeclared:[200] |") {
+		t.Errorf("got %s", got)
+	}
+}
+
+// One route is told with its places by name, the types of what went through, and what each
+// one changed: a value of JSON with another type is another value, and a length is none.
+func TestSitemapOfOneRoute(t *testing.T) {
+	s := newTest(t)
+	l := newLab(t, response("Content-Type: application/json\r\n", "{}"))
+	const body = `{"items":[{"id":1},{"id":2}]}`
+	mustSend(t, s, rawRequest(l.Target, fmt.Sprintf("POST /users/1/orders/2 HTTP/1.1\r\nHost: a\r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: %d\r\n\r\n%s", len(body), body)))
+	for _, edit := range []string{
+		`{"op":"set","part":"json","name":"items[0].id","value":"1"}`, `{"op":"set","part":"json","name":"items[1].id","value":2}`,
+		`{"op":"add","part":"header","name":"X-Role","value":"admin"}`, `{"op":"add","part":"header","name":"x-role","value":"admin"}`,
+	} {
+		mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, edit)})
+	}
+	mustSend(t, s, rawRequest(l.Target, "POST /users/1/orders/3 HTTP/1.1\r\nHost: a\r\n\r\n"))
+	r := mustMap(t, s, agent, SitemapRequest{ID: "e1"}).Route
+	var names []string
+	for _, p := range r.Parameters {
+		names = append(names, fmt.Sprintf("%s %s=%d", p.Part, p.Name, p.Tried))
+	}
+	if got := strings.Join(names, ", "); got != "path users/{id}=0, path orders/{id}=0, json items[].id=1" {
+		t.Errorf("got %s", got)
+	}
+	if fmt.Sprint(r.Formats, r.Types) != "[application/json] [application/json]" {
+		t.Errorf("got %q and %q", r.Formats, r.Types)
+	}
+	if got := fmt.Sprintf("%+v", r.Replayed); got != "[{Actor:agent:test Count:4 Changed:[{Part:header Name:x-role Count:2} {Part:json Name:items[].id Count:1}] Same:1}]" {
+		t.Errorf("got %s", got)
+	}
+	if got := fmt.Sprintf("%+v", r.Written); got != "[{Actor:owner Count:2}]" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// The figures are those of the routes that the filters keep, and an identity counts for
+// its hosts only.
+func TestSitemapFigures(t *testing.T) {
+	s := newTest(t)
+	l := newLab(t, response("Content-Type: text/html\r\n", "ok"))
+	api := newLab(t, response("Content-Type: application/json\r\n", "{}"))
+	mustSend(t, s, rawRequest(l.Target, "GET /page?a=1 HTTP/1.1\r\nHost: a\r\n\r\n"))
+	mustSend(t, s, rawRequest(api.Target, "GET /api HTTP/1.1\r\nHost: a\r\nCookie: session="+aliceSession+"\r\n\r\n"))
+	mustSend(t, s, rawRequest(Target{Scheme: "http", Host: "localhost", Port: l.Port}, "PUT /page?b=1 HTTP/1.1\r\nHost: a\r\n\r\n"))
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
+		{Name: "alice", From: "e2", Take: []string{"cookie.session"}}, {Name: "bob", Hosts: []string{"localhost"}, Cookies: []string{"session=" + bobSession}},
+	}})
+	for _, test := range []struct {
+		r     SitemapRequest
+		paths string
+		want  Coverage
+	}{
+		{SitemapRequest{}, "/api /page /page", Coverage{Routes: 3, NotReplayed: 3, NotCalled: 3, Parameters: 2, NotTried: 2}},
+		{SitemapRequest{Host: "localhost"}, "/page", Coverage{Routes: 1, NotReplayed: 1, NotCalled: 1, Parameters: 1, NotTried: 1}},
+		{SitemapRequest{Type: "JSON"}, "/api", Coverage{Routes: 1, NotReplayed: 1, NotCalled: 1}},
+		{SitemapRequest{Method: "put"}, "/page", Coverage{Routes: 1, NotReplayed: 1, NotCalled: 1, Parameters: 1, NotTried: 1}},
+		{SitemapRequest{As: "alice"}, "/api /page /page", Coverage{Routes: 3, NotReplayed: 3, NotCalled: 1, Parameters: 2, NotTried: 2}},
+		{SitemapRequest{As: "bob", NotTried: leftIdentity}, "/page", Coverage{Routes: 3, NotReplayed: 3, NotCalled: 1, Parameters: 2, NotTried: 2}},
+		{SitemapRequest{As: Anonymous, NotTried: leftIdentity}, "/api", Coverage{Routes: 3, NotReplayed: 3, NotCalled: 1, Parameters: 2, NotTried: 2}},
+	} {
+		m := mustMap(t, s, agent, test.r)
+		var paths []string
+		for _, r := range m.Routes {
+			paths = append(paths, r.Path)
+		}
+		slices.Sort(paths) // the ports are in any order
+		if got := strings.Join(paths, " "); got != test.paths || m.Coverage != test.want {
+			t.Errorf("%+v: got %s, %+v", test.r, got, m.Coverage)
+		}
+	}
+}
+
+// A request of the browser is there before its answer, which counts once it came.
+func TestSitemapOfARunningRequest(t *testing.T) {
+	s, address := withProxy(t)
+	target, pieces := pushing(t)
+	v := visitThrough(t, address)
+	becomes := func(want string) {
+		t.Helper()
+		for start := time.Now(); ; time.Sleep(time.Millisecond) {
+			m := mustMap(t, s, Owner, SitemapRequest{})
+			if got := routesOf(m); got == want && m.NotSent == 0 {
+				return
+			} else if time.Since(start) > 20*time.Second {
+				t.Fatalf("got %s and %d not sent, not %s", got, m.NotSent, want)
+			}
+		}
+	}
+	fmt.Fprintf(v, "GET http://127.0.0.1:%d/slow/1 HTTP/1.1\r\nHost: a\r\n\r\n", target.Port)
+	becomes("e1 GET /slow/{id} | anonymous:[0] | never [] | 0 replays | path {id}=0\n")
+	pieces <- response("", "done")
+	becomes("e1 GET /slow/{id} | anonymous:[200] | never [] | 0 replays | path {id}=0\n")
 }

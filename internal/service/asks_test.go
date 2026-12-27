@@ -66,6 +66,24 @@ func TestAsksTellsEachField(t *testing.T) {
 	}
 }
 
+// The line of a call is kept with the project, and the secrets that it gives are not known
+// yet: a value is never there, a malformed one included, and neither is the start of a long
+// one.
+func TestAsksHasNoValue(t *testing.T) {
+	_, line := ConfigureRequest{Identities: []IdentityRequest{{
+		Name: "bob", Cookies: []string{"session=cookie-value", "cookie-value"}, Headers: []string{"X-Key: header-value", "header-value"}, Tokens: []string{"csrf=token-value", "token-value"},
+	}}}.Asks()
+	if want := "identity bob, cookies session, (no name), headers X-Key, (no name), tokens csrf, (no name)"; line != want {
+		t.Errorf("got %q, not %q", line, want)
+	}
+	if _, line = (SearchRequest{Text: strings.Repeat("a", maxValue) + "b"}).Asks(); line != "text (501 bytes)" {
+		t.Errorf("got %q", line)
+	}
+	if _, line = (NoteRequest{Tag: slices.Repeat([]string{"a"}, maxListed+2)}).Asks(); !strings.HasSuffix(line, "a, 2 more") {
+		t.Errorf("got %q", line)
+	}
+}
+
 func lineOf(request reflect.Value) string {
 	about, what := request.Interface().(Asker).Asks()
 	return about + "\n" + what
