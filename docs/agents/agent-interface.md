@@ -57,7 +57,7 @@ A message of HTTP/2 is shown as its [listing](http2.md#a-message), and the line 
 An outcome of the target (timeout, reset, 500) is a normal answer. A tool error is for a call that sent nothing, and it says what to change. One exception: with `noise`, the original may have left again before the replay failed, and the error names that exchange.
 
 ```text
-not sent: host "cdn.example.com" is outside the scope (allowed: *.lab.test)
+not sent: host "cdn.example.com" is outside the scope of Voight (allowed: *.lab.test)
 not sent: 2 parameters are named "id"; give index 0 or 1
 ```
 

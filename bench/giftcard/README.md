@@ -29,4 +29,4 @@ The attack is a sequence as an agent writes it:
 
 In a Linux container on the same machine, 50 cards a line, the single packet won 50 and 49 times, the requests one after the other 42 and 36, the last bytes 49 and 35.
 
-The check command plays 20 cards for each, and fails when the single packet wins fewer than 9 in 10 with queries of 1 ms. The rest is measured and not asserted: it depends on the network and on the load of the machine. That the ends are in one packet is proven elsewhere, by a capture: see [HTTP/2](../../docs/agents/http2.md#single-packet-attack).
+The check command plays 20 cards for the single packet and one for each other way, with queries of 1 ms, and fails when the single packet wins fewer than 9 in 10. `VOIGHT_BENCH_RUNS=100` plays the whole table, which is measured and not asserted: it depends on the network and on the load of the machine. That the ends are in one packet is proven elsewhere, by a capture: see [HTTP/2](../../docs/agents/http2.md#single-packet-attack).
