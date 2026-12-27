@@ -139,14 +139,14 @@ func TestRecordStreams(t *testing.T) {
 func TestUnsentStreams(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
-	p := plan(engine.Target{Scheme: "https", Host: "lab.test", Port: 443}, engine.Submit{Fields: asked, Body: []byte("body")})
+	p := plan(engine.Target{Scheme: "https", Host: "lab.test", Port: 443}, engine.Submit{Fields: asked, Body: []byte("body"), Trailers: fields("sum", "1")})
 	p.Connections[0].Protocol = engine.ProtocolHTTP2
 	id := must[int64](t)(s.Refuse(p, "no"))
 	e := must[*Sequence](t)(s.Sequence(ctx, id)).Exchanges[0]
 	if e.Unsent != "no" || !e.Streams() || e.Path != "/a?b=1" {
 		t.Errorf("got %+v", e)
 	}
-	if req := must[*Request](t)(s.Request(ctx, e.ID)); string(req.Bytes) != string(engine.List(asked, nil, []byte("body"))) {
+	if req := must[*Request](t)(s.Request(ctx, e.ID)); string(req.Bytes) != string(engine.List(asked, fields("sum", "1"), []byte("body"))) {
 		t.Errorf("got the request %q", req.Bytes)
 	}
 	if sent, _, err := s.BrowserSide(ctx, e.ID); sent != nil || err != nil {
@@ -325,6 +325,10 @@ func TestLiveStreams(t *testing.T) {
 		a.Sent(true)
 		a.Close("reset", "RST_STREAM CANCEL")
 		b.Close(OutcomeClientClosed, "")
+		late := l.Stream(7, asked, nil, nil)
+		late.Response(head, nil, nil)
+		late.Receiving(nil, nil, true)
+		late.Close("closed", "RST_STREAM NO_ERROR") // the target needs no more of the request
 		l.Close("closed", "")
 		written(t, s)
 		check(t, history(t, s), []string{
@@ -333,10 +337,63 @@ func TestLiveStreams(t *testing.T) {
 		if e := must[Exchange](t)(s.Exchange(context.Background(), 1)); e.Reset != "RST_STREAM CANCEL" || e.Stream != 1 {
 			t.Errorf("got %+v", e)
 		}
+		if e := must[Exchange](t)(s.Exchange(context.Background(), 4)); e.Reset != "RST_STREAM NO_ERROR" || e.Outcome != "complete" {
+			t.Errorf("got %+v", e)
+		}
+		if req := must[*Request](t)(s.Request(context.Background(), 4)); req.Complete || len(req.Bytes) != 85 {
+			t.Errorf("got the request %+v", req)
+		}
 		if n := count(t, s, "SELECT count(*) FROM journal") + count(t, s, "SELECT count(*) FROM connection WHERE ended_at IS NULL OR protocol <> 'h2'"); n != 0 {
 			t.Errorf("%d rows are left", n)
 		}
 	})
+}
+
+// As TestLiveFullDisk: with a full disk, the streams go on. What fits in memory is
+// written later, the rest is counted, and the same connection is recorded again.
+func TestLiveStreamsFullDisk(t *testing.T) {
+	s := openTest(t)
+	l := s.Live(openedStreams)
+	written(t, s)
+	size := count(t, s, "SELECT page_count FROM pragma_page_count") * 4096
+	if err := s.LimitSize(int64(size)); err != nil {
+		t.Fatal(err)
+	}
+	s.browser.mu.Lock()
+	s.browser.limit = 1 << 20
+	s.browser.mu.Unlock()
+	const exchanges = 30
+	answer := func(id uint32, size int) {
+		st := l.Stream(id, asked, nil, nil)
+		st.Sent(true)
+		st.Response(engine.StreamHead{Fields: received}, nil, nil)
+		st.Receiving(bytes.Repeat([]byte("p"), size), nil, true)
+		st.Close("closed", "")
+	}
+	for i := range exchanges {
+		answer(uint32(2*i+1), 100_000+i)
+	}
+	missed := s.Browser().Missed.Exchanges
+	if missed == 0 || missed >= exchanges {
+		t.Fatalf("%d exchanges are not recorded", missed)
+	}
+	if err := s.LimitSize(0); err != nil {
+		t.Fatal(err)
+	}
+	written(t, s)
+	if gaps := must[[]Gap](t)(s.Gaps(t.Context(), time.Time{}, time.Now(), 10)); len(gaps) != 1 || gaps[0].Exchanges != missed {
+		t.Errorf("got %+v, want %d exchanges", gaps, missed)
+	}
+	answer(101, 7)
+	l.Close("closed", "")
+	written(t, s)
+	all := must[[]Exchange](t)(s.Search(t.Context(), Filter{}, 100))
+	if len(all) != exchanges-missed+1 || all[0].Stream != 101 || all[0].Outcome != "complete" || all[0].ResponseSize != 7 {
+		t.Errorf("%d exchanges for %d missed, the last one is %+v", len(all), missed, all[0])
+	}
+	if n := count(t, s, "SELECT count(*) FROM connection WHERE ended_at IS NULL") + count(t, s, "SELECT count(*) FROM journal") + count(t, s, "SELECT count(*) FROM exchange WHERE outcome IS NULL"); n != 0 {
+		t.Errorf("%d things are still open", n)
+	}
 }
 
 // Bodies past what is kept are counted to the last byte.

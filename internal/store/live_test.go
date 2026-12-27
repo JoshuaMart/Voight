@@ -145,6 +145,16 @@ func TestLiveSurvives(t *testing.T) {
 			[]string{"789\" of 62, complete true", "103 Early Hints", "outcome \n"},
 			[]string{"789\" of 62, complete true", "103 Early Hints", "outcome interrupted"},
 		},
+		"half a head, after an answer": {
+			func(l *Live) {
+				asks(l, page, 100)
+				answers(l, html, "GET", 100, true)
+				asks(l, post, 100)
+				l.Receiving([]byte("HTTP/1.1 500 Oops\r\nX-Error: SQL"), false)
+			},
+			[]string{"e1 GET / 200", "e2 POST /form 0", "outcome \n"},
+			[]string{"e1 GET / 200", "e2 POST /form 500", `received "HTTP/1.1 500 Oops\r\nX-Error: SQL" ""`, "outcome interrupted"},
+		},
 		"a stream": {
 			func(l *Live) { asks(l, page, 100); answers(l, stream, "GET", 9, false) },
 			[]string{"e1 GET / 200 text/event-stream", `data: 2\n\n" of 18`, "outcome \n"},
@@ -189,6 +199,45 @@ func TestLiveSurvives(t *testing.T) {
 	}
 }
 
+// Each report of bytes returns once they are in the file, and not only the last one: they go
+// to the target or to the browser right after.
+func TestLiveWaitsForTheFile(t *testing.T) {
+	req, _ := engine.ParseRequest([]byte(post))
+	at := len(post) - len(req.Body.Bytes)
+	resp, _ := engine.ParseResponse([]byte(html), "POST")
+	resp.Raw = resp.Raw[:resp.Body.Offset]
+	head := engine.StreamHead{Fields: received}
+	s := openTest(t)
+	l := s.Live(opened)
+	var st *LiveStream
+	for _, call := range []struct {
+		name string
+		make func()
+	}{
+		{"Request", func() { l.Request(req, []byte(post[:at]), nil, nil) }},
+		{"Sending", func() { l.Sending([]byte(post[at:])) }},
+		{"Response", func() { l.Sent(true); l.Response(resp, resp.Raw, false, nil, nil) }},
+		{"Receiving", func() { l.Receiving([]byte(html[len(resp.Raw):]), false) }},
+		{"Message", func() { l.Message(true, 1, []byte("hello"), 5, "") }},
+		{"Unsent", func() { s.Unsent(opened, []byte(page), "refused") }},
+		{"Stream", func() { st = s.Live(openedStreams).Stream(1, asked, nil, nil) }},
+		{"Sending on a stream", func() { st.Sending([]byte("a"), nil) }},
+		{"trailers on a stream", func() { st.Sending(nil, fields("sum", "1")) }},
+		{"Response on a stream", func() { st.Sent(true); st.Response(head, nil, nil) }},
+		{"Receiving on a stream", func() { st.Receiving([]byte("a"), nil, false) }},
+	} {
+		began := time.Now()
+		call.make()
+		slow := time.Since(began) >= maxHold // it may then go on: see TestSlowDisk
+		s.browser.mu.Lock()
+		left := s.browser.added - s.browser.written
+		s.browser.mu.Unlock()
+		if left != 0 && !slow {
+			t.Errorf("%s returns before %d changes are in the file", call.name, left)
+		}
+	}
+}
+
 func TestLiveTunnel(t *testing.T) {
 	s := openTest(t)
 	l := s.Live(opened)
@@ -217,24 +266,60 @@ func TestLiveTunnel(t *testing.T) {
 	}
 }
 
-// Bytes that nobody asked for, first or after an answer.
+// Bytes that nobody asked for, first or after an answer, whatever the pieces.
 func TestLiveUnasked(t *testing.T) {
-	s := openTest(t)
-	l := s.Live(opened)
-	answers(l, html, "", 100, true)
-	asks(l, page, 100)
-	answers(l, html, "GET", 100, true)
-	l.Receiving([]byte("more"), false)
-	l.Close(string(engine.OutcomeClosed), "")
-	l = s.Live(opened)
-	l.Receiving([]byte("220 hello"), false)
-	l.Close(string(engine.OutcomeReset), "why")
-	written(t, s)
-	got := history(t, s)
-	for _, part := range []string{"e1   200 text/html request 0", "e2 GET / 200 text/html request 27 response 12 assumed true", `leftover "more" of 4`, "e3   0  request 0", `leftover "220 hello" of 9`} {
-		if !strings.Contains(got, part) {
-			t.Errorf("%q is not in\n%s", part, got)
+	for _, piece := range []int{100, 7} {
+		s := openTest(t)
+		l := s.Live(opened)
+		answers(l, html, "", piece, true)
+		asks(l, page, piece)
+		answers(l, html, "GET", piece, true)
+		l.Receiving([]byte("more"), false)
+		l.Close(string(engine.OutcomeClosed), "")
+		l = s.Live(opened)
+		l.Receiving([]byte("220 hello"), false)
+		l.Close(string(engine.OutcomeReset), "why")
+		written(t, s)
+		got := history(t, s)
+		for _, part := range []string{"e1   200 text/html request 0", "e2 GET / 200 text/html request 27 response 12 assumed true", `leftover "more" of 4`, "e3   0  request 0", `leftover "220 hello" of 9`} {
+			if !strings.Contains(got, part) {
+				t.Errorf("in pieces of %d, %q is not in\n%s", piece, part, got)
+			}
 		}
+	}
+}
+
+// The wait is from the end of the request to the start of the answer. One that starts
+// before its request answers something else.
+func TestLiveWait(t *testing.T) {
+	s := openTest(t)
+	for i, test := range []struct {
+		asked, sent bool
+		after       time.Duration
+		low, high   time.Duration
+		assumed     bool
+	}{
+		{true, true, time.Hour, 59 * time.Minute, time.Hour, false},
+		{true, false, time.Hour, 0, 0, false}, // before the end of the request
+		{true, true, -time.Hour, 0, 0, true},
+		{false, false, 0, -1, -1, true},
+	} {
+		l := s.Live(opened)
+		start := time.Now().Add(test.after)
+		if test.asked {
+			req, _ := engine.ParseRequest([]byte(page))
+			l.Request(req, []byte(page), nil, nil)
+		}
+		if test.sent {
+			l.Sent(true)
+		}
+		resp, _ := engine.ParseResponse([]byte(html), "GET")
+		resp.Raw, resp.Start = resp.Raw[:resp.Body.Offset], start
+		l.Response(resp, []byte(html), true, nil, nil)
+		if e := must[Exchange](t)(s.Exchange(t.Context(), int64(i+1))); e.Wait < test.low || e.Wait > test.high || e.Assumed != test.assumed {
+			t.Errorf("e%d: got a wait of %v, assumed %v", i+1, e.Wait, e.Assumed)
+		}
+		l.Close("closed", "")
 	}
 }
 
@@ -337,6 +422,9 @@ func TestLiveFullDisk(t *testing.T) {
 	}
 	if err := s.WritePending(); err == nil {
 		t.Error("nothing is said to wait")
+	}
+	if again := s.Browser(); !again.Since.Equal(state.Since) {
+		t.Errorf("failing since %v, then since %v", state.Since, again.Since)
 	}
 	missed := state.Missed.Exchanges
 
@@ -460,57 +548,5 @@ func TestLiveUnsent(t *testing.T) {
 	written(t, s)
 	if e := must[Exchange](t)(s.Exchange(context.Background(), 1)); e.Unsent != "refused" || e.Method != "CONNECT" || e.Actor != "proxy" || e.Outcome != "" {
 		t.Errorf("got %+v", e)
-	}
-}
-
-// A target that closes in the middle of a head answered the request that waits, as it
-// does in a sequence.
-func TestLiveCutHead(t *testing.T) {
-	const cut = "HTTP/1.1 500 Oops\r\nX-Error: SQLSTATE near"
-	s := openTest(t)
-	first, second := s.Live(opened), s.Live(opened)
-	asks(first, page, 100)
-	first.Receiving([]byte(cut), false)
-	first.Close(string(engine.OutcomeClosed), "")
-	asks(second, page, 100)
-	answers(second, html, "GET", 100, true)
-	asks(second, post, 100)
-	second.Receiving([]byte(cut), false)
-	second.Close(string(engine.OutcomeClosed), "")
-	written(t, s)
-	got := history(t, s)
-	for _, want := range []string{"e1 GET / 500", "e2 GET / 200", "e3 POST /form 500"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("%q is not in\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "leftover") || strings.Contains(got, "e4") || strings.Count(got, `received "HTTP/1.1 500 Oops`) != 2 {
-		t.Errorf("got\n%s", got)
-	}
-	if n := count(t, s, "SELECT count(*) FROM journal") + count(t, s, "SELECT count(*) FROM connection WHERE ended_at IS NULL"); n != 0 {
-		t.Errorf("%d rows are left", n)
-	}
-}
-
-// After a crash, what a tunnel brought is not the body of the response that opened it,
-// and the bytes that were not kept are said.
-func TestLargeTunnelSurvives(t *testing.T) {
-	s := openTest(t)
-	l := s.Live(opened)
-	asks(l, page, 100)
-	answers(l, "HTTP/1.1 101 Switching\r\nUpgrade: other\r\n\r\n", "GET", 100, true)
-	piece := bytes.Repeat([]byte("x"), 1<<20)
-	for range 20 {
-		l.Receiving(piece, false)
-	}
-	s.Close()
-	s = reopen(t, s.Path())
-	e := must[Exchange](t)(s.Exchange(t.Context(), 1))
-	if e.Status != 101 || e.ResponseSize != 0 {
-		t.Errorf("got %d, %d bytes", e.Status, e.ResponseSize)
-	}
-	left := must[*Leftover](t)(s.Leftover(t.Context(), 1))
-	if left == nil || left.Size <= int64(len(left.Bytes)) || len(left.Bytes) != MaxBody {
-		t.Errorf("got %+v", left)
 	}
 }

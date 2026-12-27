@@ -146,43 +146,56 @@ func TestResultsWaitForRoom(t *testing.T) {
 	}
 }
 
-// Closed with a disk still full, a project says what it loses and keeps what its
-// journal has.
-func TestCloseWithoutRoom(t *testing.T) {
+// While results wait, the journal has what it had no room for before: a crash would lose
+// them otherwise.
+func TestJournalOfResultsThatWait(t *testing.T) {
 	s := openTest(t)
-	r := must[*Recording](t)(s.Begin(plan(target, send(get), engine.Read{Responses: 1}), func(error) {}))
-	fill(t, s, 40)
+	full := make(chan error, 1)
+	r := must[*Recording](t)(s.Begin(plan(target, send(get), engine.Read{Responses: 1}), func(err error) { full <- err }))
+	fill(t, s, 0)
 	now := time.Now()
 	r.Wrote(0, 0, engine.Write{Len: len(get), Start: now, End: now})
-	r.Received(0, []byte("HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\nstart"), now)
+	r.Received(0, fmt.Appendf(nil, "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n%x", random(10_000)), now)
+	select {
+	case <-full:
+	case <-time.After(20 * time.Second):
+		t.Fatal("nothing says that the journal has no room")
+	}
+	fill(t, s, 40)
 	if err := r.Finish(ran(random(1<<20)), nil); err == nil {
 		t.Fatal("the results had room")
 	}
-	if err := s.Close(); err == nil || !strings.Contains(err.Error(), "s1 cannot be written") {
-		t.Errorf("got %v", err)
-	}
-	s = reopen(t, s.Path())
-	q := must[*Sequence](t)(s.Sequence(context.Background(), 1))
-	if q.Outcome != OutcomeInterrupted || len(q.Exchanges) != 1 || q.Exchanges[0].Status != 200 || q.Connections[0].Steps[0].Written != int64(len(get)) {
-		t.Errorf("got %+v", q)
+	if n := count(t, s, "SELECT count(*) FROM journal"); n != 2 {
+		t.Errorf("%d events in the journal, want 2", n)
 	}
 }
 
-// Each sequence that loses its results is named.
-func TestCloseNamesAllThatItLoses(t *testing.T) {
+// Closed with a disk still full, a project names each sequence that loses its results, and
+// keeps what its journal has.
+func TestCloseWithoutRoom(t *testing.T) {
 	s := openTest(t)
 	var all []*Recording
 	for range 2 {
 		all = append(all, must[*Recording](t)(s.Begin(plan(target, send(get), engine.Read{Responses: 1}), func(error) {})))
 	}
-	fill(t, s, 20)
+	fill(t, s, 40)
+	now := time.Now()
 	for _, r := range all {
+		r.Wrote(0, 0, engine.Write{Len: len(get), Start: now, End: now})
+		r.Received(0, []byte("HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\nstart"), now)
 		if err := r.Finish(ran(random(1<<20)), nil); err == nil {
 			t.Fatal("the results had room")
 		}
 	}
 	if err := s.Close(); err == nil || !strings.Contains(err.Error(), "s1 cannot be written") || !strings.Contains(err.Error(), "s2 cannot be written") {
 		t.Errorf("got %v", err)
+	}
+	s = reopen(t, s.Path())
+	for _, r := range all {
+		q := must[*Sequence](t)(s.Sequence(context.Background(), r.ID()))
+		if q.Outcome != OutcomeInterrupted || len(q.Exchanges) != 1 || q.Exchanges[0].Status != 200 || q.Connections[0].Steps[0].Written != int64(len(get)) {
+			t.Errorf("got %+v", q)
+		}
 	}
 }
 
@@ -201,5 +214,71 @@ func TestCloseWritesWhatWaits(t *testing.T) {
 	s = reopen(t, s.Path())
 	if q := must[*Sequence](t)(s.Sequence(context.Background(), 1)); q.Outcome != "complete" || s.Recovered() != (Recovered{}) {
 		t.Errorf("got %+v", q)
+	}
+}
+
+// A disk that is slow and not full holds the browser for a moment only, and has all in
+// the end.
+func TestSlowDisk(t *testing.T) {
+	t.Parallel() // it waits for maxHold
+	s := openTest(t)
+	hold, held := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := s.update(func(*sql.Tx) error { close(held); <-hold; return nil }); err != nil {
+			t.Error(err)
+		}
+	})
+	<-held
+	l, passed := s.Live(opened), make(chan struct{})
+	go func() {
+		asks(l, page, 100)
+		close(passed)
+	}()
+	select {
+	case <-passed:
+	case <-time.After(20 * time.Second):
+		t.Error("the browser waits for the disk")
+	}
+	close(hold)
+	wg.Wait()
+	<-passed
+	answers(l, html, "GET", 100, true)
+	l.Close("closed", "")
+	written(t, s)
+	if got := history(t, s); !strings.Contains(got, "e1 GET / 200 text/html request 27 response 12 assumed false outcome complete") {
+		t.Errorf("got\n%s", got)
+	}
+}
+
+// An exchange that finds no room is counted, whether it is the first one or not.
+func TestMissedExchangesAreCounted(t *testing.T) {
+	for name, ask := range map[string]func(*Store) func(){
+		"HTTP/1.1": func(s *Store) func() { l := s.Live(opened); return func() { asks(l, page, 100) } },
+		"HTTP/2":   func(s *Store) func() { l := s.Live(openedStreams); return func() { l.Stream(1, asked, nil, nil) } },
+		"unsent":   func(s *Store) func() { return func() { s.Unsent(opened, []byte(page), "refused") } },
+	} {
+		s := openTest(t)
+		s.browser.mu.Lock()
+		s.browser.limit = 0
+		s.browser.mu.Unlock()
+		one := ask(s)
+		if err := s.LimitSize(4096); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			one()
+		}
+		if err := s.LimitSize(0); err != nil {
+			t.Fatal(err)
+		}
+		written(t, s)
+		missed := 0
+		for _, gap := range must[[]Gap](t)(s.Gaps(t.Context(), time.Time{}, time.Now(), 10)) {
+			missed += gap.Exchanges
+		}
+		if n := count(t, s, "SELECT count(*) FROM exchange"); missed != 3 || n != 0 {
+			t.Errorf("%s: %d exchanges are counted and %d recorded, of 3", name, missed, n)
+		}
 	}
 }

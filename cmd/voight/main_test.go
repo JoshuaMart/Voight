@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -33,6 +34,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("VOIGHT_TEST_RUN") != "" {
 		main()
 	}
+	os.Unsetenv("VOIGHT_AGENT") // the calls are those of the owner unless a test says otherwise
 	os.Exit(m.Run())
 }
 
@@ -65,12 +67,21 @@ func start(t *testing.T, home string, args ...string) *daemonProcess {
 	t.Helper()
 	d := &daemonProcess{t: t, home: home, log: &lockedBuffer{}}
 	d.process = exec.Command(os.Args[0], append([]string{"serve", "--listen", "127.0.0.1:0", "--proxy", "127.0.0.1:0"}, args...)...)
-	d.process.Env = append(os.Environ(), "VOIGHT_TEST_RUN=1", "VOIGHT_HOME="+home)
+	// With the race detector, a process takes a second more to end unless told otherwise.
+	d.process.Env = append(os.Environ(), "VOIGHT_TEST_RUN=1", "VOIGHT_HOME="+home, "GORACE=atexit_sleep_ms=0 "+os.Getenv("GORACE"))
 	d.process.Stderr = d.log
 	if err := d.process.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { d.process.Process.Kill(); d.process.Wait() })
+	t.Cleanup(func() {
+		d.process.Process.Kill()
+		d.process.Wait()
+		for _, trouble := range []string{"DATA RACE", "panic"} {
+			if strings.Contains(d.log.String(), trouble) {
+				t.Errorf("the daemon had a problem:\n%s", d.log)
+			}
+		}
+	})
 	last := "the live proxy listens on" // what a crash left comes before
 	if slices.Contains(args, daemon.NoProxy) {
 		last = "Voight listens on"
@@ -109,15 +120,17 @@ func (d *daemonProcess) voight(want int, input string, args ...string) (stdout, 
 	d.t.Setenv("VOIGHT_HOME", d.home)
 	var out, failure bytes.Buffer
 	c := &cli{stdin: strings.NewReader(input), stdout: &out, stderr: &failure}
-	if code := c.run(context.Background(), args); code != want {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // for a daemon that should have refused to start
+	defer cancel()
+	if code := c.run(ctx, args); code != want {
 		d.t.Fatalf("voight %s: exit code %d, want %d\n%s%s", strings.Join(args, " "), code, want, &out, &failure)
 	}
 	return out.String(), failure.String()
 }
 
-func (d *daemonProcess) stop() {
+func (d *daemonProcess) stop(how ...os.Signal) {
 	d.t.Helper()
-	d.process.Process.Signal(syscall.SIGTERM)
+	d.process.Process.Signal(append(how, syscall.SIGTERM)[0])
 	if err := d.process.Wait(); err != nil {
 		d.t.Errorf("the daemon stopped with %v\n%s", err, d.log)
 	}
@@ -216,8 +229,13 @@ func TestCommands(t *testing.T) {
 	contains(t, out, "s4  "+url+"  complete", "connection victim", "in 2 writes", "read 1 of 1 responses", "/s  200", "/v  200")
 	again, _ := d.voight(0, "", "read", "s4")
 	contains(t, again, "connection victim", "/v  200")
+	out, _ = d.voight(0, "", "sequences")
+	contains(t, out, "s4  ", "2 connections  2 exchanges: 2 x 200  by owner")
+	out, _ = d.voight(0, "", "sitemap")
+	contains(t, out, "4 routes, 4 not replayed", "e1  GET "+url+"/a", "not tried: query b")
 
-	d.voight(0, "", "rebuild")
+	out, _ = d.voight(0, "", "rebuild")
+	contains(t, out, "0 exchanges changed")
 	copied := filepath.Join(t.TempDir(), "copy.db")
 	d.voight(0, "", "projects", "export", copied)
 	d.voight(1, "", "projects", "export", copied)
@@ -231,7 +249,9 @@ func TestCommands(t *testing.T) {
 		{"nothing"}, {"send", "a", "b"}, {"read"}, {"read", "--nothing"}, {"send", url, "-H", "no colon"}, {"send", "--to", "a:80", "--raw", "-"},
 		{"projects", "open"}, {"projects", "remove", "a"}, {"read", "e1", "--raw", "--head"},
 	} {
-		d.voight(2, "", args...)
+		if _, failure := d.voight(2, "", args...); strings.TrimSpace(failure) == "" {
+			t.Errorf("voight %v does not say what is wrong", args)
+		}
 	}
 	d.voight(1, `{"targt":{}}`, "sequence", "-")
 	out, _ = d.voight(0, "", "help")
@@ -252,24 +272,19 @@ func TestCommands(t *testing.T) {
 	}
 }
 
-// A daemon that stops says what went wrong, and not that it was interrupted.
-func TestStopTellsWhy(t *testing.T) {
-	d := start(t, t.TempDir())
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	t.Setenv("VOIGHT_HOME", d.home)
-	var failure bytes.Buffer
-	c := &cli{stderr: &failure}
-	if code := c.run(ctx, []string{"serve", "--listen", "127.0.0.1:0", "--proxy", "off"}); code != 1 || !strings.Contains(failure.String(), "already runs") {
-		t.Errorf("got %d, %s", code, &failure)
-	}
-}
-
 func TestSecondDaemon(t *testing.T) {
 	d := start(t, t.TempDir())
 	_, failure := d.voight(1, "", "serve", "--listen", "127.0.0.1:0")
 	contains(t, failure, "already runs", fmt.Sprintf("process %d", d.process.Process.Pid))
 	d.voight(0, "", "search") // the first one still answers
+
+	// One that is stopped meanwhile says so too, and not that it was interrupted.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stopped bytes.Buffer
+	if code := (&cli{stderr: &stopped}).run(ctx, []string{"serve", "--listen", "127.0.0.1:0", "--proxy", "off"}); code != 1 || !strings.Contains(stopped.String(), "already runs") {
+		t.Errorf("got %d, %s", code, &stopped)
+	}
 
 	other := &daemonProcess{t: t, home: t.TempDir()}
 	_, failure = other.voight(1, "", "serve", "--listen", "0.0.0.0:0")
@@ -298,17 +313,18 @@ func TestPrivateFiles(t *testing.T) {
 	}
 }
 
-// A clean stop cancels what runs, records it, and leaves one whole file.
+// Ctrl-C is a clean stop: it cancels what runs, records it, and leaves one whole file.
 func TestStopDuringSequence(t *testing.T) {
 	d := start(t, t.TempDir())
 	url, _ := lab(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf")
 	answer := make(chan string, 1)
 	go func() {
+		defer close(answer)
 		out, _ := d.voight(0, "", "send", url+"/slow", "--timeout", "1m")
 		answer <- out
 	}()
 	d.waitRecorded("half")
-	d.stop()
+	d.stop(os.Interrupt)
 	contains(t, <-answer, "/slow  200", "ended by: cancelled")
 	if left, _ := filepath.Glob(filepath.Join(d.home, "projects", "*")); len(left) != 1 {
 		t.Errorf("the project is made of %v", left)
@@ -484,27 +500,102 @@ func TestExportHAR(t *testing.T) {
 	d.voight(2, "", "projects", "export", path+"2", "needle")
 }
 
-// The page that opens the interface has the token, and only the owner can read it.
+// The page that opens the interface has the token, and only the owner can read it. The
+// command line of the browser, which every program of the machine sees, has its path only.
 func TestInterface(t *testing.T) {
-	home := t.TempDir()
-	if _, err := daemon.Home(home).Page(); err == nil {
+	bin, home := t.TempDir(), t.TempDir()
+	opened := filepath.Join(bin, "opened")
+	opener := func(code int) {
+		t.Helper()
+		for _, name := range []string{"open", "xdg-open"} {
+			if err := os.WriteFile(filepath.Join(bin, name), fmt.Appendf(nil, "#!/bin/sh\necho \"$@\" > '%s'\nexit %d\n", opened, code), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	opener(0)
+	t.Setenv("PATH", bin)
+	_, failure := (&daemonProcess{t: t, home: home}).voight(1, "", "ui")
+	contains(t, failure, "not running")
+	if _, err := os.Stat(opened); err == nil {
 		t.Error("a page without a daemon")
 	}
-	start(t, home)
-	path, err := daemon.Home(home).Page()
-	if err != nil {
-		t.Fatal(err)
+
+	d := start(t, home)
+	d.voight(0, "", "ui")
+	path := filepath.Join(home, "ui.html")
+	if given, err := os.ReadFile(opened); string(given) != path+"\n" {
+		t.Errorf("the browser gets %q, %v", given, err)
 	}
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("got %v, %v", info.Mode(), err)
+		t.Errorf("got %v, %v", info, err)
 	}
 	page, _ := os.ReadFile(path)
-	token, _ := os.ReadFile(filepath.Join(home, "token"))
-	address, _, err := daemon.Home(home).Find("")
-	if want := `"http://` + address + `/#token=` + strings.TrimSpace(string(token)) + `"`; err != nil || !strings.Contains(strings.ReplaceAll(string(page), `\/`, "/"), want) {
+	address, token, err := daemon.Home(home).Find("")
+	if want := `"http://` + address + `/#token=` + token + `"`; err != nil || !strings.Contains(strings.ReplaceAll(string(page), `\/`, "/"), want) {
 		t.Errorf("got %s, %v", page, err)
 	}
+	opener(3)
+	_, failure = d.voight(1, "", "ui")
+	contains(t, failure, "open "+path+" in your browser yourself")
+}
+
+// Ctrl-C on a command cancels what it sent, and says where the rest is.
+func TestInterruptedCommand(t *testing.T) {
+	d := start(t, t.TempDir())
+	url, _ := lab(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	t.Setenv("VOIGHT_HOME", d.home)
+	var out, failure bytes.Buffer
+	code := make(chan int, 1)
+	go func() {
+		code <- (&cli{stdout: &out, stderr: &failure}).run(ctx, []string{"send", url + "/slow", "--timeout", "1m"})
+	}()
+	d.waitRecorded("half")
+	cancel()
+	if got := <-code; got != 1 || !strings.Contains(failure.String(), "interrupted: what was sent is in the history") {
+		t.Errorf("got %d\n%s%s", got, &out, &failure)
+	}
+	waitFor(t, "the end of the sequence", func() bool {
+		found, _ := d.voight(0, "", "search", "half")
+		return strings.Contains(found, "/slow  200") && strings.Contains(found, "ended by: cancelled")
+	})
+}
+
+// The project of a newer Voight is refused, by a daemon that runs, which keeps its own,
+// and by one that starts.
+func TestNewerProject(t *testing.T) {
+	d := start(t, t.TempDir())
+	d.voight(1, "", "send", "http://127.0.0.1:1/mine")
+	newer, err := sql.Open("sqlite", filepath.Join(d.home, "projects", "newer.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What makes a file one of Voight is in the first project.
+	var id int
+	mine, err := sql.Open("sqlite", "file://"+filepath.Join(d.home, "projects", "default.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mine.Close()
+	if err := mine.QueryRow("PRAGMA application_id").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	_, err = newer.Exec(fmt.Sprintf("PRAGMA application_id = %d; PRAGMA user_version = 9999", id))
+	if err := errors.Join(err, newer.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	_, failure := d.voight(1, "", "projects", "open", "newer")
+	contains(t, failure, "made by a newer version of Voight", "update Voight")
+	out, _ := d.voight(0, "", "search")
+	contains(t, out, "/mine")
+	d.stop()
+	_, failure = d.voight(1, "", "serve", "--listen", "127.0.0.1:0", "--proxy", "off", "--project", "newer")
+	contains(t, failure, "newer.db", "update Voight")
+	contains(t, start(t, d.home).log.String(), "project default")
 }
 
 // The page for the owner has every command, and none that is gone.

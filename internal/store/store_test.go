@@ -11,6 +11,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -114,8 +116,7 @@ func TestRecord(t *testing.T) {
 	if first := c.Steps[0]; first.Kind != "send" || first.Outcome != "complete" || first.Writes != 3 || first.Written != int64(len(get)) || len(first.Detail.Split) != 2 {
 		t.Errorf("got step %+v", first)
 	}
-	// The end of an answer may come late.
-	if l := must[*Leftover](t)(s.Leftover(ctx, q.Exchanges[1].ID)); l != nil && (string(l.Bytes) != "extra" || l.Size != 5 || l.At.IsZero() || c.Leftover != q.Exchanges[1].ID) {
+	if l := must[*Leftover](t)(s.Leftover(ctx, q.Exchanges[1].ID)); l == nil || string(l.Bytes) != "extra" || l.Size != 5 || l.At.IsZero() || c.Leftover != q.Exchanges[1].ID {
 		t.Errorf("got leftover %+v of exchange %d", l, c.Leftover)
 	}
 	for i, e := range q.Exchanges {
@@ -146,12 +147,16 @@ func TestRecord(t *testing.T) {
 	}
 }
 
-// A request whose response nobody waited for is not taken for answered.
+// A request whose response nobody waited for is not taken for answered, and what came
+// before it is read with the last one that is.
 func TestUnread(t *testing.T) {
 	s := openTest(t)
-	q := play(t, s, serve(t, ok), send(get), engine.Read{Responses: 1}, send(get))
+	q := play(t, s, serve(t, ok+"extra"), send(get), engine.Read{Responses: 1}, send(get))
 	if len(q.Exchanges) != 2 || q.Exchanges[0].Outcome != "complete" || q.Exchanges[1].Outcome != OutcomeUnread {
-		t.Errorf("got %+v", q.Exchanges)
+		t.Fatalf("got %+v", q.Exchanges)
+	}
+	if l := must[*Leftover](t)(s.Leftover(t.Context(), q.Exchanges[0].ID)); l == nil || string(l.Bytes) != "extra" {
+		t.Errorf("got leftover %+v", l)
 	}
 }
 
@@ -205,8 +210,10 @@ func TestUnsent(t *testing.T) {
 		t.Errorf("got request %q", req.Bytes)
 	}
 
-	// A target that cannot be reached.
-	r := begin(t, s, plan(target, send(get), engine.Read{Responses: 1}))
+	// A target that cannot be reached: only one connection says why.
+	p := plan(target, send(get), engine.Read{Responses: 1})
+	p.Connections = append(p.Connections, engine.Connection{ID: "other", Steps: []engine.Step{engine.Sleep{Duration: 1}}})
+	r := begin(t, s, p)
 	if err := r.Finish(nil, &engine.DialError{Connection: "main", Address: "cdn.test:80", Err: errors.New("no route")}); err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +221,9 @@ func TestUnsent(t *testing.T) {
 	c := q.Connections[0]
 	if q.Outcome != OutcomeUnopened || c.Outcome != "failed" || c.Steps[0].Outcome != "skipped" || c.Steps[0].Written != 0 || !strings.Contains(q.Exchanges[0].Unsent, "no route") {
 		t.Errorf("got %+v", q)
+	}
+	if other := q.Connections[1]; other.Outcome != "skipped" || other.Error != "" {
+		t.Errorf("got %+v", other)
 	}
 	if got := left(t, s, 1); got != "2 false|3 false" {
 		t.Errorf("got %s", got)
@@ -380,6 +390,62 @@ func TestFormats(t *testing.T) {
 	}
 }
 
+// A project of any earlier version opens with its history, one that died included.
+func TestEachFormatOpens(t *testing.T) {
+	const answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+	want := ""
+	for version := 1; version <= len(migrations); version++ {
+		path := filepath.Join(t.TempDir(), "p.db")
+		db := must[*sql.DB](t)(connect(path))
+		db.SetMaxOpenConns(1)
+		if err := migrate(db, migrations[:version]); err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range [][]any{
+			{openConnection, 1}, {openConnection, 2}, {"UPDATE connection SET ended_at = 2000, outcome = 'closed' WHERE id = 1"},
+			{"INSERT INTO blob (id, hash, size, data) VALUES (1, x'01', ?, ?), (2, x'02', 2, x'6f6b')", len(get), []byte(get)},
+			{"INSERT INTO send (connection_id, at, start, blob_id, written) VALUES (1, 1000, 0, 1, ?), (2, 1000, 0, 1, ?)", len(get), len(get)},
+			{openedExchange, 1, 1}, {openedRequest, 1, 1, 0, len(get), 1000, 1000, 1},
+			{"UPDATE exchange SET outcome = 'complete', status = 200, type = 'text/html', response_size = 2"},
+			{"INSERT INTO response (exchange_id, connection_id, interim, start, head, blob_id, method, complete) VALUES (1, 1, 0, 0, ?, 2, 'GET', 1)", []byte(answer)},
+			{openedExchange, 2, 2}, {openedRequest, 2, 2, 0, len(get), 1000, 1000, 1},
+			{journaled, 2, 0, 0, len(answer) + 4, []byte(answer + "half"), 1500, 1500},
+			{"INSERT INTO note (exchange_id, actor, at, text) VALUES (1, 'owner', 1, 'mine')"},
+		} {
+			if _, err := db.Exec(statement[0].(string), statement[1:]...); err != nil {
+				t.Fatalf("format %d: %s: %v", version, statement[0], err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s := reopen(t, path)
+		if s.Recovered() != (Recovered{Browser: 1}) {
+			t.Errorf("format %d: recovered %+v", version, s.Recovered())
+		}
+		got := history(t, s)
+		if want == "" {
+			want = got
+			for _, part := range []string{"e1 GET / 200 text/html", `"ok" of 2`, "outcome complete", "e2 GET /a?b=1 200 text/html", `"half" of 4`, "outcome interrupted"} {
+				if !strings.Contains(got, part) {
+					t.Errorf("%q is not in\n%s", part, got)
+				}
+			}
+		}
+		if got != want {
+			t.Errorf("format %d reads as\n%s\nwant\n%s", version, got, want)
+		}
+		whole := Exchange{ID: 1, Connection: 1, Actor: "proxy", At: time.Unix(0, 1000), Scheme: "https", Host: "lab.test", Port: 443, Method: "GET", Path: "/",
+			Status: 200, Type: "text/html", Outcome: "complete", Protocol: engine.ProtocolHTTP1, ResponseSize: 2, Wait: -1, Tags: []string{}}
+		if e := must[Exchange](t)(s.Exchange(t.Context(), 1)); !reflect.DeepEqual(e, whole) {
+			t.Errorf("format %d: got %+v", version, e)
+		}
+		if notes := must[[]Note](t)(s.Notes(t.Context(), 1)); len(notes) != 1 || notes[0].Text != "mine" {
+			t.Errorf("format %d: got notes %+v", version, notes)
+		}
+	}
+}
+
 func TestFileModes(t *testing.T) {
 	s := openTest(t)
 	play(t, s, serve(t, ok), send(get), engine.Read{Responses: 1})
@@ -436,6 +502,7 @@ func TestSearch(t *testing.T) {
 		{Filter{Unsent: &yes}, "4"},
 		{Filter{Unsent: &no, Before: 3}, "2 1"},
 		{Filter{Sequence: 3}, "3"},
+		{Filter{Protocol: "h2"}, ""},
 		{Filter{Only: []int64{4, 2, 9}}, "4 2"},
 		{Filter{Only: []int64{}}, ""},
 	} {
@@ -530,5 +597,88 @@ func TestRebuildAndExport(t *testing.T) {
 	got := must[[]Exchange](t)(copied.Search(ctx, Filter{}, 10))
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// Those past the first group are rebuilt too, each once.
+func TestRebuildALongHistory(t *testing.T) {
+	const exchanges = 2*rebuildGroup + 1
+	s := openTest(t)
+	must[int64](t)(s.Refuse(plan(target, send(strings.Repeat(get, exchanges))), "no"))
+	change(t, s, []any{"UPDATE exchange SET method = 'X'"})
+	if n := must[int](t)(s.Rebuild(t.Context())); n != exchanges {
+		t.Errorf("%d exchanges changed", n)
+	}
+	if n := count(t, s, "SELECT count(*) FROM exchange WHERE method = 'GET'"); n != exchanges {
+		t.Errorf("%d exchanges are right", n)
+	}
+}
+
+// An export that fails leaves no file: neither one that looks whole and prevents the next
+// try, nor the complete copy that a blank one starts from.
+func TestExportFails(t *testing.T) {
+	s := openTest(t)
+	must[int64](t)(s.Refuse(plan(target, send(get)), "no"))
+	dir := t.TempDir()
+	path, work := filepath.Join(dir, "copy.db"), filepath.Join(dir, "work.db")
+	left := func(want string) {
+		t.Helper()
+		var names []string
+		for _, entry := range must[[]os.DirEntry](t)(os.ReadDir(dir)) {
+			names = append(names, entry.Name())
+		}
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("the files are %q, want %q", got, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.Export(ctx, path); err == nil {
+		t.Error("a cancelled export succeeds")
+	}
+	left("")
+	impossible := errors.New("impossible")
+	if err := s.ExportBlank(t.Context(), path, work, func(*Store) error { return impossible }); !errors.Is(err, impossible) {
+		t.Errorf("got %v", err)
+	}
+	left("")
+	if err := s.ExportBlank(t.Context(), path, work, func(*Store) error { return nil }); err != nil {
+		t.Error(err)
+	}
+	left("copy.db")
+}
+
+// What Voight sends waits for the disk, which a power cut does not take back. The traffic
+// of the browser does not, whichever came before.
+func TestSynchronous(t *testing.T) {
+	s := openTest(t)
+	const normal, full = 1, 2
+	for _, test := range []struct {
+		jobs chan job
+		want int
+	}{{s.jobs, full}, {s.browserJobs, normal}, {s.browserJobs, normal}, {s.jobs, full}} {
+		var mode int
+		if err := s.change(test.jobs, func(tx *sql.Tx) error { return tx.QueryRow("PRAGMA synchronous").Scan(&mode) }); err != nil || mode != test.want {
+			t.Errorf("got mode %d, %v, want %d", mode, err, test.want)
+		}
+	}
+}
+
+// The secrets of a request are learned from what leaves: a request in several sends is read
+// as one, and the end of a connection is never glued to the start of the next.
+func TestSent(t *testing.T) {
+	s := openTest(t)
+	p := plan(target, send(get[:10]), engine.Sleep{Duration: 1}, send(get[10:]))
+	p.Connections = append(p.Connections, engine.Connection{ID: "other", Steps: []engine.Step{send(page)}})
+	begin(t, s, p)
+	var all []string
+	yield := func(data []byte, listing bool) { all = append(all, fmt.Sprint(string(data), listing)) }
+	last := must[int64](t)(s.Sent(t.Context(), 0, yield))
+	if want := []string{get + "false", page + "false"}; !slices.Equal(all, want) {
+		t.Errorf("got %q", all)
+	}
+	all = nil
+	if again := must[int64](t)(s.Sent(t.Context(), last, yield)); again != last || len(all) != 0 {
+		t.Errorf("got %d after %d, with %q", again, last, all)
 	}
 }

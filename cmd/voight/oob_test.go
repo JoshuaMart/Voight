@@ -104,7 +104,7 @@ func TestHookdCommand(t *testing.T) {
 	_, failure := d.voight(1, "", "send", url+"/{{oob}}")
 	contains(t, failure, `voight hookd set ADDRESS`)
 
-	out, failure = d.voight(0, server.Key+"\n", "hookd", "set", server.Address)
+	out, failure = d.voight(0, server.Key, "hookd", "set", server.Address)
 	contains(t, out, "it answers, and takes the key")
 	file := filepath.Join(home, "hookd.json")
 	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
@@ -128,8 +128,13 @@ func TestHookdCommand(t *testing.T) {
 	_, failure = d.voight(1, "", "hookd")
 	contains(t, failure, "voight hookd set")
 	_, refused := d.voight(1, "", "send", url+"/{{oob}}")
+	d.stop()
+	again := start(t, home)
+	contains(t, again.log.String(), "warning: OOB is off", "voight hookd set")
 	d.voight(0, "", "hookd", "remove")
-	for _, text := range append(broken, failure, refused, d.log.String()) {
+	d.voight(1, "", "hookd", "remove")
+	d.voight(2, "", "hookd", "set")
+	for _, text := range append(broken, failure, refused, d.log.String(), again.log.String()) {
 		if strings.Contains(text, server.Key) || strings.Contains(text, "another-key") || strings.Contains(text, "half-a-key") || strings.Contains(text, server.Address) {
 			t.Errorf("%q has the key or the address", text)
 		}

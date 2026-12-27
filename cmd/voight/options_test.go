@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/JoshuaMart/voight/internal/api"
+	"github.com/JoshuaMart/voight/internal/edit"
 	"github.com/JoshuaMart/voight/internal/service"
 )
 
@@ -137,6 +138,32 @@ func TestEachFieldHasAnOption(t *testing.T) {
 			if !used[command][option[1]] {
 				t.Errorf("voight %s --%s is not tried here", command, option[1])
 			}
+		}
+	}
+}
+
+// The value of an edit is a text, but for one that is JSON in a JSON body.
+func TestEdits(t *testing.T) {
+	for _, test := range []struct{ op, given, want string }{
+		{"set", "json:user.role=admin", `{"op":"set","part":"json","name":"user.role","value":"admin"}`},
+		{"set", "json:id=2", `{"op":"set","part":"json","name":"id","value":2}`},
+		{"set", `json:id="2"`, `{"op":"set","part":"json","name":"id","value":"2"}`},
+		{"set", "query:id=2", `{"op":"set","part":"query","name":"id","value":"2"}`},
+		{"add", `header:X-Filter={"a":1}`, `{"op":"add","part":"header","name":"X-Filter","value":"{\"a\":1}"}`},
+		{"set", "query:next=https://a.test/?b=c", `{"op":"set","part":"query","name":"next","value":"https://a.test/?b=c"}`},
+		{"set", "path=/admin", `{"op":"set","part":"path","value":"/admin"}`},
+		{"set", "query:q=", `{"op":"set","part":"query","name":"q","value":""}`},
+		{"set", "query:q=\xff", `{"op":"set","part":"query","name":"q","base64":"/w=="}`},
+		{"remove", "cookie:a=b", `{"op":"remove","part":"cookie","name":"a=b"}`},
+		{"convert", "json", `{"op":"convert","to":"json"}`},
+	} {
+		var edits []edit.Edit
+		if err := (changes{&edits, test.op}).Set(test.given); err != nil {
+			t.Errorf("--%s %q: %v", test.op, test.given, err)
+			continue
+		}
+		if got, err := json.Marshal(edits[0]); err != nil || string(got) != test.want {
+			t.Errorf("--%s %q gives %s, %v", test.op, test.given, got, err)
 		}
 	}
 }

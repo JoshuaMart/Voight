@@ -148,8 +148,18 @@ func TestRecoveryReadsAsTheEnd(t *testing.T) {
 			answers(l, "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n", "HEAD", 9, true)
 		},
 		"requests that wait": func(l *Live) { asks(l, page, 100); asks(l, post, 100) },
-		"half a body":        func(l *Live) { asks(l, page, 100); answers(l, html[:len(html)-5], "GET", 9, false) },
-		"half a head":        func(l *Live) { asks(l, page, 100); l.Receiving([]byte("HTTP/1.1 500 Oops\r\nX-Error: SQL"), false) },
+		"half a request": func(l *Live) {
+			req, _ := engine.ParseRequest([]byte(post))
+			l.Request(req, []byte(post[:60]), nil, nil)
+		},
+		"half a body": func(l *Live) { asks(l, page, 100); answers(l, html[:len(html)-5], "GET", 9, false) },
+		"half a head": func(l *Live) { asks(l, page, 100); l.Receiving([]byte("HTTP/1.1 500 Oops\r\nX-Error: SQL"), false) },
+		"half a head, after an answer": func(l *Live) {
+			asks(l, page, 100)
+			answers(l, html, "GET", 100, true)
+			asks(l, post, 100)
+			l.Receiving([]byte("HTTP/1.1 500 Oops\r\nX-Error: SQL"), false)
+		},
 		"bytes that nobody asked for": func(l *Live) {
 			asks(l, page, 100)
 			answers(l, html, "GET", 100, true)
@@ -191,7 +201,9 @@ func TestRecoveryReadsAsTheEnd(t *testing.T) {
 		c.Response(answer, nil, nil)
 		c.Receiving([]byte("all"), fields("grpc-status", "0"), true)
 		c.Close("closed", "")
-		return []*LiveStream{a, b}
+		d := l.Stream(7, asked, nil, nil)
+		d.Sending([]byte("half"), nil)
+		return []*LiveStream{a, b, d}
 	}
 
 	compare := func(name string, o Opened, play func(*Live) []*LiveStream) {

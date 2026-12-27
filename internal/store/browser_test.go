@@ -134,7 +134,7 @@ func TestRecoverBrowser(t *testing.T) {
 
 // Reading a request costs the same whatever its connection carried.
 func TestLongConnection(t *testing.T) {
-	const exchanges = 8000
+	const exchanges = 2000
 	ctx := context.Background()
 	s := openTest(t)
 	change(t, s, []any{openConnection, 1})

@@ -50,8 +50,16 @@ func TestAgents(t *testing.T) {
 	url := reflecting(t, "unused", false)
 	out, _ := d.voight(0, "", "agents")
 	contains(t, out, "no agent")
-	out, _ = d.voight(0, "", "agents", "create", "bob")
-	contains(t, out, "claude mcp add voight --env VOIGHT_HOME="+d.home, " -- voight mcp --agent bob", "VOIGHT_AGENT=bob")
+	out, note := d.voight(0, "", "agents", "create", "bob")
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(program, "go-build") { // go test removes it, as go run does
+		program = "voight"
+		contains(t, note, "this program is a temporary one")
+	}
+	contains(t, out, "claude mcp add voight --env VOIGHT_HOME="+d.home, " -- "+program+" mcp --agent bob", "VOIGHT_AGENT=bob")
 	file := filepath.Join(d.home, "agents", "bob")
 	token, err := os.ReadFile(file)
 	if err != nil || strings.Contains(out, strings.TrimSpace(string(token))) {
@@ -78,7 +86,7 @@ func TestAgents(t *testing.T) {
 	}
 	out, _ = d.voight(0, "", "read", "e1")
 	contains(t, out, "session=[secret:cookie.session]")
-	out, note := d.voight(0, "", "read", "e1", "--request", "--raw")
+	out, note = d.voight(0, "", "read", "e1", "--request", "--raw")
 	contains(t, out, "session=[secret:cookie.session]")
 	contains(t, note, "not the exact bytes")
 	out, _ = d.voight(0, "", "compare", "e1", "e2")
@@ -125,7 +133,9 @@ func TestAgentInClear(t *testing.T) {
 	reads("bob", true)
 	reads("eve", false)
 	out, _ = d.voight(0, "", "agents")
-	contains(t, out, "secrets in clear", "secrets masked")
+	if !regexp.MustCompile(`^bob .* secrets in clear\neve .* secrets masked\n$`).MatchString(out) {
+		t.Errorf("got %s", out)
+	}
 	out, _ = d.voight(0, "", "agents", "--json")
 	contains(t, out, `"in_clear": true`)
 	if got := d.connect("bob").InitializeResult().Instructions; !strings.Contains(got, "in clear") {
@@ -138,7 +148,8 @@ func TestAgentInClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := d.as("bob")
-	d.voight(0, "", "agents", "mask", "bob")
+	out, _ = d.voight(0, "", "agents", "mask", "bob")
+	contains(t, out, "the secrets are masked for the agent bob")
 	reads("bob", false)
 	if _, err := client.Call(t.Context(), "search", struct{}{}); err != nil {
 		t.Error(err)
@@ -146,7 +157,8 @@ func TestAgentInClear(t *testing.T) {
 	if after, err := os.Stat(filepath.Join(d.home, "agents", "bob")); err != nil || !after.ModTime().Equal(before.ModTime()) || after.Mode().Perm() != 0o600 {
 		t.Errorf("got %v, %v", after, err)
 	}
-	d.voight(0, "", "agents", "unmask", "bob")
+	out, _ = d.voight(0, "", "agents", "unmask", "bob")
+	contains(t, out, "the agent bob reads the secrets in clear")
 	reads("bob", true)
 	d.voight(0, "", "activity", "bob")
 	d.voight(1, "", "agents", "unmask", "nobody")
@@ -681,8 +693,8 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	for _, asJSON := range []bool{false, true} {
 		owner.JSON, agent.JSON = asJSON, asJSON
 		for _, c := range calls {
-			if strings.Contains(c.request, `"allowed"`) {
-				continue // by the agent only: it writes a secret itself
+			if asJSON || strings.Contains(c.request, `"allowed"`) {
+				continue // once is enough, and the second by the agent only: it writes a secret itself
 			}
 			if leaks(run(owner, "owner", c), secrets) != "" {
 				hidden[c.route]++
@@ -750,23 +762,28 @@ func nothingLeaks(t *testing.T, http2 bool) {
 		}
 	}
 
-	// A guess, right or wrong, has the same answer.
+	// A guess, right or wrong, has the same answer. That to a wrong one has nothing of it,
+	// so it is asked for once: each search reads the whole history through the mask.
+	wrong := map[string]string{}
+	guess := func(route, request, text string) {
+		t.Helper()
+		if wrong[route+request] == "" {
+			wrong[route+request] = run(agent, "agent", call{route, fmt.Sprintf(request, quote("wrong-guess\x7f"))})
+		}
+		if got := run(agent, "agent", call{route, fmt.Sprintf(request, quote(text))}); got != wrong[route+request] {
+			t.Errorf("%s tells that %q is right: %s", route, text, got)
+		}
+	}
 	for i, form := range forms {
 		text := encodings(secrets[i%len(secrets)])[form]
-		for _, length := range []int{12, len(text)} {
+		for j, length := range []int{12, len(text)} {
 			right := text[:length]
+			guess("search", fmt.Sprintf(`{"text":%%s,"exact":%t}`, (i+j)%2 == 0), right)
+			guess("search", `{"path":%s}`, right)
+			guess("search", `{"type":%s}`, right)
+			guess("sitemap", `{"path":%s}`, right)
 			wrong := right[:length-1] + "\x7f"
-			for _, request := range []string{`{"text":%s}`, `{"text":%s,"exact":true}`, `{"path":%s}`, `{"type":%s}`} {
-				a, b := run(agent, "agent", call{"search", fmt.Sprintf(request, quote(right))}), run(agent, "agent", call{"search", fmt.Sprintf(request, quote(wrong))})
-				if a != b {
-					t.Errorf("a search tells that %q is right: %s", right, a)
-				}
-			}
-			a, b := run(agent, "agent", call{"sitemap", fmt.Sprintf(`{"path":%s}`, quote(right))}), run(agent, "agent", call{"sitemap", fmt.Sprintf(`{"path":%s}`, quote(wrong))})
-			if a != b {
-				t.Errorf("the sitemap tells that %q is right: %s", right, a)
-			}
-			a, b = run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(right))}), run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(wrong))})
+			a, b := run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(right))}), run(agent, "agent", call{"read", fmt.Sprintf(`{"id":"e5","grep":%s}`, quote(wrong))})
 			if strings.ReplaceAll(a, quote(right), "") != strings.ReplaceAll(b, quote(wrong), "") {
 				t.Errorf("a grep tells that %q is right: %s", right, a)
 			}

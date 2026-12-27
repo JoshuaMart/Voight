@@ -106,6 +106,16 @@ func TestProxyCommands(t *testing.T) {
 	}
 	out, _ = d.voight(0, "", "proxy")
 	contains(t, out, "the live proxy listens on "+d.proxyAddress(), "127.0.0.1  1 connections", "to add one: configure --allow localhost,127.0.0.1", "rule r1")
+	out, _ = d.voight(0, "", "proxy", "--json")
+	var status struct {
+		Address string `json:"address"`
+		Ignored []struct {
+			Host string `json:"host"`
+		} `json:"ignored"`
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil || status.Address != d.proxyAddress() || len(status.Ignored) != 1 || status.Ignored[0].Host != "127.0.0.1" || strings.Contains(out, "recording") {
+		t.Errorf("got %s, %v", out, err)
+	}
 	d.voight(0, "", "configure", "--allow", "localhost,127.0.0.1", "--remove-rule", "r1", "--never-decrypt", "bank.test")
 	out, _ = d.voight(0, "", "search", "--host", "127.0.0.1")
 	contains(t, out, "no exchange matches")
@@ -120,9 +130,18 @@ func TestProxyCommands(t *testing.T) {
 	if strings.Contains(out, "PRIVATE") {
 		t.Error("the private key is shown")
 	}
+	mine := filepath.Join(t.TempDir(), "mine")
+	if err := os.WriteFile(mine, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.voight(1, "", "proxy", "certificate", mine)
+	if content, err := os.ReadFile(mine); string(content) != "mine" {
+		t.Errorf("a file is overwritten with %q, %v", content, err)
+	}
 	for _, wrong := range [][]string{
 		{"proxy", "what"}, {"configure", "--add-rule", `{"on":"request","typo":1}`}, {"read", "e1", "2"}, {"read", "e1", "--messages", "--raw"},
-		{"read", "e1", "--browser"}, {"read", "e1", "--messages", "--leftover"},
+		{"read", "e1", "--browser"}, {"read", "e1", "--messages", "--leftover"}, {"read", "e1", "--interim", "--request"},
+		{"read", "e1", "--interim", "--browser"}, {"read", "e1", "--browser", "--request", "--head"},
 	} {
 		d.voight(2, "", wrong...)
 	}
@@ -144,17 +163,29 @@ func TestProxyCommands(t *testing.T) {
 	}
 }
 
-func TestProxyAddress(t *testing.T) {
+func TestAddresses(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer busy.Close()
-	t.Setenv("VOIGHT_HOME", t.TempDir())
-	var log bytes.Buffer
-	c := &cli{stderr: &log}
-	if code := c.run(t.Context(), []string{"serve", "--listen", "127.0.0.1:0", "--proxy", busy.Addr().String()}); code != 1 || !strings.Contains(log.String(), "give another address with --proxy, or off") {
-		t.Errorf("got %d, %s", code, &log)
+	home := t.TempDir()
+	t.Setenv("VOIGHT_HOME", home)
+	// What a daemon that died left. While the next one starts, a command that reads it would
+	// give the token to whoever listens there now.
+	stale := filepath.Join(home, "daemon.json")
+	if err := os.WriteFile(stale, []byte(`{"address":"127.0.0.1:1","pid":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for option, want := range map[string]string{"--proxy": "give another address with --proxy, or off", "--listen": "give another address with --listen"} {
+		args := []string{"serve", "--listen", "127.0.0.1:0", "--proxy", "off", option, busy.Addr().String()} // the last one counts
+		var log bytes.Buffer
+		if code := (&cli{stderr: &log}).run(t.Context(), args); code != 1 || !strings.Contains(log.String(), want) {
+			t.Errorf("%s: got %d, %s", option, code, &log)
+		}
+		if _, err := os.Stat(stale); err == nil {
+			t.Error("the address of a dead daemon is still there")
+		}
 	}
 	off := start(t, t.TempDir(), "--proxy", daemon.NoProxy)
 	out, _ := off.voight(0, "", "proxy")
@@ -457,18 +488,5 @@ func TestStopWithEverythingOpen(t *testing.T) {
 	again := start(t, d.home)
 	if strings.Contains(again.log.String(), "crash") {
 		t.Errorf("something was not recorded:\n%s", again.log)
-	}
-}
-
-// The gaps and what is being recorded are in the answers of the API too.
-func TestProxyJSON(t *testing.T) {
-	d := start(t, t.TempDir())
-	out, _ := d.voight(0, "", "proxy", "--json")
-	var status struct {
-		Address string
-		Ignored []struct{}
-	}
-	if err := json.Unmarshal([]byte(out), &status, json.MatchCaseInsensitiveNames(true)); err != nil || status.Address != d.proxyAddress() || strings.Contains(out, "recording") {
-		t.Errorf("got %s, %v", out, err)
 	}
 }
