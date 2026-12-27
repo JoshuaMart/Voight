@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromLineEnds, lineEnds } from './content.js';
-import { accountsOf, changed, hostOf, loose, pathEdits, places, valueFor, wrongLength } from './draft.js';
+import { changed, hostOf, loose, pathEdits, places, valueFor, wrongLength } from './draft.js';
 import type { Draft } from './types.js';
 
 describe('line ends', () => {
@@ -27,6 +27,12 @@ it('ranks the fields of a name, and skips those of the first line', () => {
 	expect(changed(now, places(draft(['query', 'id', '1'], ['query', 'id', '3'], ['header', 'Host', 'a'], ['header', 'X-A', '1'])))).toEqual(new Set(['query id 1', 'header x-a 1']));
 });
 
+it('has no text for bytes that are not text, and still tells that they changed', () => {
+	const of = (base64: string) => places({ ...draft(), fields: [{ part: 'body', value: { base64 } }] });
+	expect(of('/w==')).toMatchObject([{ key: 'body  0', text: undefined }]);
+	expect([changed(of('/w=='), of('/w==')).size, changed(of('/g=='), of('/w==')).size]).toEqual([0, 1]);
+});
+
 describe('what is typed', () => {
 	it('goes as it is, but for what would end it', () => {
 		expect(valueFor('query', "'%00<\u00e9 &#+")).toEqual({ value: "'%00<%C3%A9%20%26%23+", raw: true });
@@ -38,9 +44,6 @@ describe('what is typed', () => {
 		expect(valueFor('query', '{{7*7}}')).toEqual({ value: '{{7*7}}', raw: true });
 		expect(valueFor('form', "{{'a'.b}}")).toEqual({ value: "{{'a'.b}}", raw: true });
 		expect(valueFor('json', '"{{7*7}}"')).toEqual({ value: '"{{7*7}}"', raw: true });
-		for (const name of ['{{oob}}', '{{oob.http.7d}}', '{{e4.cookie}}', '{{e4.cookie.session}}', '{{bob.header.X-Key}}', '{{bob.token.csrf}}', '{{e4.set-cookie.a}}']) {
-			expect(valueFor('query', 'a=' + name)).toEqual({ value: 'a=' + name });
-		}
 	});
 	it('is JSON when it can be', () => {
 		expect(valueFor('json', '12345678901234567890')).toEqual({ value: '12345678901234567890', raw: true });
@@ -66,12 +69,8 @@ it('counts the bytes after the head', () => {
 	expect(wrongLength('POST / HTTP/1.1\r\ncontent-length: 1\r\n\r\n\u00e9')).toEqual({ said: '1', real: 2 });
 	expect(wrongLength('POST / HTTP/1.1\r\nA: b\r\n\r\nabc')).toEqual({ said: undefined, real: 3 });
 	expect(wrongLength('GET / HTTP/1.1\r\nA: b\r\n\r\n')).toBeUndefined();
+	expect(wrongLength('POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 9\r\n\r\nabc')).toBeUndefined(); // on purpose
 	expect(wrongLength('POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\nabc')).toBeUndefined();
 });
 
-it('knows where the secrets of an account may go', () => {
-	const all = [{ name: 'bob', hosts: ['a.test'] }, { name: 'eve', hosts: ['*.b.test'] }];
-	expect(accountsOf(all, hostOf('https://A.test:8443/'))).toEqual(['bob']);
-	expect(accountsOf(all, hostOf('http://x.b.test'))).toEqual(['eve']);
-	expect(hostOf('http://[::1]:80')).toBe('::1');
-});
+it('reads the host of a target that has a path', () => expect(hostOf('https://a.test:8443/b:1')).toBe('a.test'));

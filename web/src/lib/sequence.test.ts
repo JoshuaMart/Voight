@@ -12,6 +12,9 @@ test('steps say what they did', () => {
 	expect(describe({ kind: 'read', responses: 1 }).text).toBe('read 1 response');
 	expect(describe({ kind: 'send', size: 18, written: 0, outcome: 'skipped' })).toEqual({ text: 'send 18 bytes', wrong: undefined });
 	expect(describe({ kind: 'send', size: 18 }).wrong).toBeUndefined();
+	expect(describe({ kind: 'send', size: 18, start_ms: 0, error: 'broken pipe' }).wrong).toBe('nobody knows how much left, broken pipe');
+	expect(describe({ kind: 'frames', frames: ['DATA'], size: 9, written: 0, start_ms: 0 })).toEqual({ text: 'frames DATA', wrong: '0 bytes of 9 left' });
+	expect(describe(request(1, { unsent: 1 })).wrong).toBe('1 byte of the body did not leave');
 	expect(describe({ kind: 'release', released: 4, bytes: 36, packets: 1, start_ms: 0 })).toEqual({ text: 'release 4 ends, 36 bytes in 1 packet', wrong: undefined });
 	expect(describe({ kind: 'release', released: 90, bytes: 1800, packets: 2, early: 3, start_ms: 0 }).wrong).toMatch(/^they did not arrive together.*3 had their answer/);
 });

@@ -122,11 +122,24 @@ func solve(t *testing.T, server *hookdtest.Server) {
 		}
 	}
 	found := map[string]bool{}
-	// The site is slow to call: wait for the ones of the labels, as for any other.
+	// The site is slow to call: wait for the ones of the labels, as for any other, all at
+	// once since most have none.
+	type heard struct {
+		got *service.OOB
+		err error
+	}
+	answers := make(chan heard, len(sent))
 	for id := range sent {
-		got, err := s.OOB(t.Context(), agent, service.OOBRequest{ID: id, Wait: true, TimeoutMS: 700})
-		if err != nil {
-			t.Fatal(err)
+		go func() {
+			got, err := s.OOB(t.Context(), agent, service.OOBRequest{ID: id, Wait: true, TimeoutMS: 700})
+			answers <- heard{got, err}
+		}()
+	}
+	for range sent {
+		h := <-answers
+		got := h.got
+		if h.err != nil {
+			t.Fatal(h.err)
 		}
 		if got.Failing != "" || got.Off != "" {
 			t.Fatalf("got %+v", got)

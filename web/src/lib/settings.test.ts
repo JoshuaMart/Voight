@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
-import { changeWords, listOf, rateOf, ruleOf, ruleWords, takable } from './settings.js';
-import type { Change, Rule } from './types.js';
+import { changeWords, chrome, listOf, rateOf, ruleOf, ruleWords, takable } from './settings.js';
+import type { Certificate, Change, Rule } from './types.js';
 
 test('what is typed is read', () => {
 	expect(listOf(' lab.test, *.lab.test\nother.test ')).toEqual(['lab.test', '*.lab.test', 'other.test']);
@@ -39,4 +39,10 @@ test('what may tell who sent an exchange', () => {
 	expect(takable(fields, head).map((p) => [p.take, p.likely])).toEqual([
 		['authorization', true], ['header.X-Api-Key', true], ['set-cookie.session', true], ['cookie.theme', false], ['cookie.session', false], ['response-header.X-Token', false]
 	]);
+});
+
+test('Chrome runs with a profile of its own, and sends its local pages through the proxy too', () => {
+	const certificate = { proxy: '127.0.0.1:8080', key_hash: 'abc=' } as Certificate;
+	expect(chrome(certificate, false)).toBe("chrome --user-data-dir=/tmp/voight-chrome --proxy-server=http://127.0.0.1:8080 --proxy-bypass-list='<-loopback>' --ignore-certificate-errors-spki-list=abc=");
+	expect(chrome(certificate, true)).toMatch(/^"\/Applications\/Google Chrome.app\/Contents\/MacOS\/Google Chrome" --/);
 });

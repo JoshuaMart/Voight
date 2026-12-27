@@ -7,6 +7,10 @@ const said = (a: string, b: string) => summary(changes(a, b));
 describe('what a replay changed', () => {
 	const first = request('GET /orders/1041?view=full HTTP/1.1', 'Cookie: s=alice\r\n');
 	it('says nothing of the same request', () => expect(changes(first, first)).toEqual([]));
+	it('names the method, and a header given twice', () => {
+		expect(said(first, first.replace('GET', 'PUT'))).toBe('method \u2192 PUT');
+		expect(said(first, first.replace('Host: lab.test', 'Host: other.test\r\nHost: lab.test'))).toBe('host \u2192 other.test, lab.test');
+	});
 	it('names the path and the query', () => {
 		expect(said(first, first.replace('1041', '1040'))).toBe('path \u2192 1040');
 		expect(said(first, first.replace('full', 'short'))).toBe('view \u2192 short');
@@ -14,6 +18,7 @@ describe('what a replay changed', () => {
 	it('does not show a secret', () => {
 		expect(said(first, first.replace('alice', 'bob'))).toBe('cookie changed');
 		expect(said(first, first.replace('Cookie: s=alice\r\n', ''))).toBe('cookie removed');
+		expect(said(first, first.replace('Cookie: s=alice', 'Cookie: s=alice\r\nAuthorization: Bearer x'))).toBe('authorization changed');
 	});
 	it('reads a JSON body, a form, and any other', () => {
 		const json = (body: string) => request('POST / HTTP/1.1', `Content-Length: ${body.length}\r\n`, body);

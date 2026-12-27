@@ -2,14 +2,14 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import type { Route, Sitemap } from './types.js';
 
 // The daemon, which answers when the test says so.
-const daemon = vi.hoisted(() => ({ waiting: [] as { request: { from?: number; limit: number; not_tried?: string; probed?: boolean }; answer: (m: unknown) => void }[], changed: (_: string) => {} }));
+const daemon = vi.hoisted(() => ({ waiting: [] as { request: { from?: number; limit: number; not_tried?: string; probed?: boolean }; answer: (m: unknown) => void; refuse: (e: Error) => void }[], changed: (_: string) => {} }));
 vi.mock('./api.js', () => ({
 	CallError: class extends Error {},
 	isRefused: () => false,
 	watch: (changed: (project: string) => void) => ((daemon.changed = changed), new Promise(() => {})),
 	call: (_: string, request: never, signal?: AbortSignal) =>
 		new Promise((answer, refuse) => {
-			daemon.waiting.push({ request, answer });
+			daemon.waiting.push({ request, answer, refuse });
 			signal?.addEventListener('abort', () => refuse(new Error('aborted')));
 		})
 }));
@@ -61,6 +61,16 @@ test('a long list stays whole when the project changes', async () => {
 	expect(new Set(sitemap.routes.map((r) => r.path)).size).toBe(sitemap.routes.length);
 });
 
+test('a route that a change pushed to the next page is listed once', async () => {
+	sitemap.refresh();
+	await answer(501);
+	sitemap.more();
+	daemon.waiting.shift()!.answer({ routes: [route(499), route(500)], count: 502, coverage: { routes: 502 } });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(sitemap.routes.slice(-2).map((r) => r.path)).toEqual(['/r499', '/r500']);
+	expect(sitemap.routes.length).toBe(501);
+});
+
 test('what changes while an answer comes is read once it is there, after a pause', async () => {
 	sitemap.follow();
 	sitemap.follow();
@@ -96,6 +106,28 @@ test('a filter stays as long as the project does', async () => {
 	daemon.changed('second');
 	expect(sitemap.asked.left).toBe('');
 	vi.unstubAllGlobals();
+});
+
+test('an answer about another project is not shown', async () => {
+	sitemap.refresh();
+	sitemap.open('e1');
+	const [routes, one] = daemon.waiting.splice(0);
+	sitemap.reset(); // as the project that opens does
+	routes.answer({ routes: [route(1)], count: 1, coverage: { routes: 1 } });
+	one.answer({ route: route(1) });
+	await vi.advanceTimersByTimeAsync(0);
+	expect([sitemap.loaded, sitemap.routes, sitemap.shown]).toEqual([false, [], undefined]);
+});
+
+test('a correction says why it was refused, or reads the routes again', async () => {
+	const refused = sitemap.correct({ split: 'e1' });
+	daemon.waiting.shift()!.refuse(new Error('e1 has no number to split'));
+	expect(await refused).toBe('e1 has no number to split');
+	expect(daemon.waiting).toEqual([]);
+	const done = sitemap.correct({ merge: ['e1', 'e2'] });
+	await answer(0); // that of the correction
+	await answer(1);
+	expect([await done, sitemap.routes.length]).toEqual(['', 1]);
 });
 
 test('those set apart are asked for alone', () => {

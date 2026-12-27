@@ -3,7 +3,7 @@ import type { Draft, Edit } from './types.js';
 
 interface Asked {
 	name: string;
-	request: { raw?: { text: string }; edits?: Edit[]; as?: string[] };
+	request: { id?: string; from?: string; protocol?: string; raw?: { text: string }; edits?: Edit[]; as?: string[] };
 	answer: (m: unknown) => void;
 	refuse: (e: Error) => void;
 }
@@ -84,6 +84,25 @@ test('what did not leave is still to send', async () => {
 	(await asked('replay')).refuse(new CallError('not sent: out of scope', 422));
 	await sent;
 	expect(tab.error).toBe('out of scope');
+	expect(tab.dirty).toBe(true);
+
+	const again = tab.send();
+	(await asked('replay')).refuse(Object.assign(new CallError('not sent: out of scope', 422), { exchanges: ['e2'] }));
+	await again;
+	expect([tab.error, tab.shown, tab.dirty]).toEqual(['', 'e2', true]); // the exchange says why
+});
+
+test('a first line that says the same asks for nothing', async () => {
+	const tab = fromExchange();
+	tab.draft = { request: {}, protocol: 'h2', method: 'GET', path: '/a%20b?c=1', fields: [] };
+	await tab.setMethod(' GET ');
+	await tab.setPath('/a b?c=1');
+	expect(daemon.waiting).toEqual([]);
+	tab.setPath('/b?c=1');
+	const { request, answer } = await asked('draft');
+	expect(request.edits).toEqual([{ op: 'set', part: 'path', value: '/b', raw: true }]);
+	answer({ request: {} });
+	await turn();
 	expect(tab.dirty).toBe(true);
 });
 
@@ -204,13 +223,14 @@ test('an account goes only where its secrets may', async () => {
 	expect(request.as).toEqual(['bob', 'anonymous']);
 	answer({
 		accounts: [
-			{ name: 'bob', replay: { exchanges: [{ id: 'e2' }], comparison: { same_body: true } } },
+			{ name: 'bob', replay: { exchanges: [{ id: 'e2' }], as: { name: 'bob' }, comparison: { same_body: true } } },
 			{ name: 'anonymous', error: { message: 'timeout', exchanges: ['e3'] } }
 		]
 	});
 	await sent;
 	expect(tab.accounts.map((a) => [a.name, a.id, a.same, a.error])).toEqual([['bob', 'e2', true, undefined], ['anonymous', 'e3', undefined, 'timeout']]);
 	expect(tab.sends).toEqual(['e3', 'e2']);
+	expect(tab.said).toEqual({ e2: { as: { name: 'bob' }, lost: undefined } });
 });
 
 test('the open requests come back with the page, those of the project alone', async () => {
@@ -223,6 +243,10 @@ test('the open requests come back with the page, those of the project alone', as
 		expect(repeater.open(exchange)).toBe(tab);
 		await drafted();
 		await drafted(); // the original
+		expect(repeater.open(exchange, 'bob')).not.toBe(tab); // for another account
+		await drafted();
+		await drafted();
+		repeater.close(repeater.current!);
 		tab.apply(edit('1'));
 		await drafted();
 		expect(repeater.open(exchange)).not.toBe(tab); // it is no longer that of the exchange
@@ -237,4 +261,60 @@ test('the open requests come back with the page, those of the project alone', as
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+test('what was written elsewhere is a replay of what left in its place', async () => {
+	const tab = new Tab();
+	tab.raw = { text: 'GET /typed' };
+	tab.target = 'http://lab.test';
+	repeater.take(tab, 'e9');
+	await drafted();
+	await drafted(); // the original
+	expect([repeater.current, tab.shown]).toEqual([tab, 'e9']);
+	tab.setProtocol('h2');
+	const { request, answer } = await asked('draft');
+	expect(request).toMatchObject({ raw: { text: 'GET /typed' }, from: 'http/1.1', protocol: 'h2' });
+	answer({ request: { text: 'HTTP/2' } });
+	const sent = tab.send();
+	const send = await asked('replay');
+	expect(send.request).toMatchObject({ id: 'e9', raw: { text: 'HTTP/2' }, protocol: 'h2' });
+
+	const signal = tab.sending!.signal;
+	const next = repeater.blank(); // to the same target
+	expect([next.target, next.raw?.text]).toEqual(['http://lab.test', 'GET / HTTP/1.1\r\nHost: lab.test\r\n\r\n']);
+	repeater.close(tab);
+	expect(signal.aborted).toBe(true);
+	send.refuse(new Error('aborted'));
+	await sent;
+});
+
+test('a storage that is full, or written by another version, stops nothing', async () => {
+	const full = () => {
+		throw new DOMException('full', 'QuotaExceededError');
+	};
+	vi.stubGlobal('sessionStorage', { getItem: () => '{"tabs":3}', setItem: full });
+	try {
+		repeater.load('three');
+		expect([repeater.tabs, repeater.current]).toEqual([[], undefined]);
+		const tab = repeater.blank();
+		await drafted();
+		tab.write('GET /typed');
+		const sent = tab.send();
+		await drafted();
+		(await asked('send')).answer({ exchanges: [{ id: 'e1' }] });
+		await sent;
+		expect([tab.shown, tab.error]).toEqual(['e1', '']);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+test('bytes in which no request is found say how the connection ended', async () => {
+	const tab = new Tab();
+	tab.write('nothing');
+	const sent = tab.send();
+	await drafted();
+	(await asked('send')).answer({ exchanges: [], connections: [{ outcome: 'timeout' }] });
+	await sent;
+	expect([tab.error, tab.sends]).toEqual(['No request was found in these bytes. The connection ended: timeout', []]);
 });

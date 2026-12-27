@@ -2,19 +2,20 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 interface Asked {
 	name: string;
-	request: { limit: number; before?: string; host?: string };
+	request: { limit: number; before?: string; host?: string; id?: string };
 	answer: (m: unknown) => void;
 	refuse: (e: Error) => void;
 }
 
 // The daemon, which answers when the test says so.
-const daemon = vi.hoisted(() => ({ waiting: [] as Asked[], changed: (_: string) => {} }));
+const daemon = vi.hoisted(() => ({ waiting: [] as Asked[], changed: (_: string) => {}, list: '' }));
 vi.mock('./api.js', () => ({
 	CallError: class extends Error {},
 	isRefused: () => false,
 	watch: (changed: (project: string) => void) => ((daemon.changed = changed), new Promise(() => {})),
 	call: (name: string, request: never, signal?: AbortSignal) => {
 		if (name === 'configure' || name === 'proxy') return Promise.resolve({});
+		if (name === 'activity' && daemon.list !== name) return Promise.resolve({ agents: [], calls: [] }); // it follows the project on every page
 		return new Promise((answer, refuse) => {
 			daemon.waiting.push({ name, request, answer, refuse });
 			signal?.addEventListener('abort', () => refuse(new Error('aborted')));
@@ -23,6 +24,7 @@ vi.mock('./api.js', () => ({
 }));
 
 const { CallError } = await import('./api.js');
+const { activity } = await import('./activity.svelte.js');
 const { history } = await import('./history.svelte.js');
 const { project } = await import('./project.svelte.js');
 const { sequences } = await import('./sequences.svelte.js');
@@ -33,12 +35,26 @@ const turn = async () => {
 
 const lists = [
 	{ name: 'history', call: 'search', key: 'exchanges', page: 200, most: 1000, all: () => history.all, older: () => history.older(), refresh: () => history.refresh(), reset: () => daemon.changed('p' + ++opened), error: () => history.error },
+	{ name: 'activity', call: 'activity', key: 'calls', page: 100, most: 500, all: () => activity.calls, older: () => activity.older(), refresh: () => activity.refresh(), reset: () => activity.open('bot'), error: () => activity.error },
 	{ name: 'sequences', call: 'sequences', key: 'sequences', page: 100, most: 500, all: () => sequences.all, older: () => sequences.older(), refresh: () => sequences.refresh(), reset: () => (sequences.reset(), void sequences.refresh()), error: () => sequences.error }
 ];
 
 let opened = 0;
 vi.stubGlobal('document', { hidden: false, addEventListener: () => {}, removeEventListener: () => {} });
 project.follow(new AbortController().signal);
+
+/** Ends every question that is not answered yet, and those that follow. */
+async function settle() {
+	daemon.list = '';
+	sequences.reset();
+	await turn();
+	while (daemon.waiting.length) {
+		for (const { refuse } of daemon.waiting.splice(0)) refuse(new Error('over'));
+		await turn();
+	}
+}
+
+beforeEach(settle);
 
 describe.each(lists)('the list of $name', ({ call, key, page, most, all, older, refresh, reset, error }) => {
 	/** Answers the oldest question, for a project with so many. The last one is the first of the list. */
@@ -49,7 +65,7 @@ describe.each(lists)('the list of $name', ({ call, key, page, most, all, older, 
 		const from = request.before ? Number(request.before.slice(1)) - 1 : count;
 		const end = Math.max(from - request.limit, 0);
 		const found = Array.from({ length: from - end }, (_, i) => ({ id: project + (from - i), host: 'lab.test', actor: 'owner', statuses: {} }));
-		answer({ [key]: found, before: end > 0 ? project + (end + 1) : undefined });
+		answer({ agents: [], [key]: found, before: end > 0 ? project + (end + 1) : undefined });
 		await turn();
 		return request;
 	}
@@ -57,7 +73,7 @@ describe.each(lists)('the list of $name', ({ call, key, page, most, all, older, 
 	const from = (first: number, last = 1) => Array.from({ length: first - last + 1 }, (_, i) => first - i);
 
 	beforeEach(async () => {
-		await turn();
+		daemon.list = call;
 		reset();
 		await turn();
 		while (daemon.waiting.length) await answer(0);
@@ -174,4 +190,39 @@ test('another filter does not wait for the answer to the one before', async () =
 	await turn();
 	expect(history.all.map((e) => e.id)).toEqual(['e2']);
 	expect(history.hosts).not.toContain('b.test');
+});
+
+test('another project opens without the filter, nor what was seen in the one before', async () => {
+	daemon.changed('p' + ++opened);
+	await turn();
+	daemon.waiting.shift()!.answer({ exchanges: [{ id: 'e1', host: 'a.test', actor: 'agent:bot', sequence: 's1' }] });
+	await turn();
+	history.set({ host: 'a.test', status: '4xx' });
+	history.select('e1');
+	expect([history.hosts, history.agents]).toEqual([['a.test'], ['agent:bot']]);
+	await settle();
+	daemon.changed('p' + ++opened);
+	await turn();
+	expect(daemon.waiting.map((w) => w.request)).toEqual([{ limit: 200 }]);
+	expect([history.hosts, history.agents, history.selected]).toEqual([[], [], '']);
+});
+
+test('the sequence shown is the last one asked for, and is read again with the list', async () => {
+	const read = (id: string, outcome: string) => {
+		const at = daemon.waiting.findIndex((w) => w.request.id === id);
+		daemon.waiting.splice(at, 1)[0].answer({ sequence: { id, outcome } });
+		return turn();
+	};
+	sequences.open('s1');
+	sequences.open('s2');
+	await read('s2', 'running');
+	await read('s1', 'complete'); // too late
+	expect(sequences.shown).toEqual({ id: 's2', outcome: 'running' });
+
+	sequences.refresh();
+	await turn();
+	daemon.waiting.shift()!.answer({ sequences: [] });
+	await turn();
+	await read('s2', 'complete');
+	expect(sequences.shown).toEqual({ id: 's2', outcome: 'complete' });
 });

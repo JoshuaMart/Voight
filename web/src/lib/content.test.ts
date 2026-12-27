@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, test } from 'vitest';
 import { decode, headPieces, jsonPieces, lineEnds, mark, textOf } from './content.js';
 
 const bytes = (...all: number[]) => new Uint8Array(all);
@@ -8,6 +8,7 @@ describe('bytes', () => {
 	it('keeps what is UTF-8, and shows the rest', () => {
 		expect(decode(new TextEncoder().encode('café \u{1f600}'))).toBe('café \u{1f600}');
 		expect(decode(bytes(0x61, 0xe9, 0x00))).toBe('a\\xe9\u0000');
+		expect(decode(bytes(0xef, 0xbb, 0xbf, 0x61))).toBe('\ufeffa'); // a mark that no text shows
 		expect(textOf({ base64: btoa('a\xe9') })).toBe('a\\xe9');
 		expect(textOf(undefined)).toBe('');
 	});
@@ -44,4 +45,10 @@ it('splits a head', () => {
 it('marks a text wherever it is, whatever its characters', () => {
 	expect(mark([{ text: 'a(.*)b' }], ['(.*)'])).toEqual([{ text: 'a' }, { text: '(.*)', kind: 'mark' }, { text: 'b' }]);
 	expect(mark([{ text: 'a' }], ['', 'a'])).toEqual([{ text: 'a' }]);
+});
+
+test('no component makes HTML of a text, which a target may have written', () => {
+	const sources = Object.entries(import.meta.glob<string>('../**/*.svelte', { query: '?raw', import: 'default', eager: true }));
+	expect(sources.length).toBeGreaterThan(50);
+	expect(sources.filter(([, text]) => /\{@html|innerHTML|insertAdjacentHTML|srcdoc/.test(text)).map(([path]) => path)).toEqual([]);
 });

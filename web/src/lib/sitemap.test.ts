@@ -24,4 +24,5 @@ test('a usual port is not written', () => {
 test('only paths of one server that differ at one place merge, each once', () => {
 	const all = [route('/a/x'), route('/pages/contact'), route('/pages/contact', { method: 'POST' }), route('/pages/about'), route('/pages'), route('/pages/'), route('/pages/x', { host: 'other.test' })];
 	expect(mergeable(route('/pages/about'), all).map((r) => r.path)).toEqual(['/pages/contact']);
+	expect(mergeable(route('/pages/'), all)).toEqual([]); // the page of all of them
 });

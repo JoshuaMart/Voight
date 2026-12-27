@@ -85,22 +85,22 @@ func play(t *testing.T, s *service.Service, document string) *service.Sequence {
 	return answer
 }
 
-// One card is credited several times, each time that it is tried. The other ways
-// are there to compare, and their numbers are no promise. VOIGHT_BENCH_RUNS is how
-// many cards each way gets, 20 by default.
+// One card is credited several times, each time that it is tried. The other ways and
+// the shorter window are there to compare, and their numbers are no promise: they get
+// one card, or none, unless VOIGHT_BENCH_RUNS says how many each way gets.
 func TestRace(t *testing.T) {
-	runs := 20
+	windows, runs, compared := []time.Duration{time.Millisecond}, 20, 1
 	if n, err := strconv.Atoi(os.Getenv("VOIGHT_BENCH_RUNS")); err == nil && n > 0 {
-		runs = n
+		windows, runs, compared = append(windows, 100*time.Microsecond), n, n
 	}
-	for _, query := range []time.Duration{time.Millisecond, 100 * time.Microsecond} {
-		t.Run("queries of "+query.String(), func(t *testing.T) { race(t, query, runs) })
+	for _, query := range windows {
+		t.Run("queries of "+query.String(), func(t *testing.T) { race(t, query, runs, compared) })
 	}
 }
 
-func race(t *testing.T, query time.Duration, runs int) {
+func race(t *testing.T, query time.Duration, runs, compared int) {
 	shop, s, target := open(t, query)
-	try := func(name string, document func(code, session string) string, check func(*service.Sequence)) (won int) {
+	try := func(name string, runs int, document func(code, session string) string, check func(*service.Sequence)) (won int) {
 		credits := 0
 		for range runs {
 			code, session := shop.Sell()
@@ -120,7 +120,7 @@ func race(t *testing.T, query time.Duration, runs int) {
 		t.Logf("%-42s won %d times out of %d, a card credited %.1f times on average", name, won, runs, float64(credits)/float64(runs))
 		return won
 	}
-	won := try("HTTP/2, the ends in one packet", func(code, session string) string {
+	won := try("HTTP/2, the ends in one packet", runs, func(code, session string) string {
 		return fmt.Sprintf(singlePacket, target, code, session, `,"hold":true`)
 	}, func(answer *service.Sequence) {
 		steps := answer.Connections[0].Steps
@@ -135,10 +135,10 @@ func race(t *testing.T, query time.Duration, runs int) {
 	if query == time.Millisecond && won < runs*9/10 {
 		t.Errorf("the race is won %d times out of %d", won, runs)
 	}
-	try("HTTP/2, one request after the other", func(code, session string) string {
+	try("HTTP/2, one request after the other", compared, func(code, session string) string {
 		return fmt.Sprintf(oneByOne, target, code, session, "")
 	}, nil)
-	try("HTTP/1.1, the last bytes at the same time", func(code, session string) string { return lastBytes(target, code, session) }, nil)
+	try("HTTP/1.1, the last bytes at the same time", compared, func(code, session string) string { return lastBytes(target, code, session) }, nil)
 }
 
 // Without a race, a card is good once.
