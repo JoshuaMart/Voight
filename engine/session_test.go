@@ -21,6 +21,25 @@ import (
 	"github.com/JoshuaMart/voight/engine"
 )
 
+// wire returns the two ends of a TCP connection.
+func wire(t *testing.T) (ours, theirs net.Conn) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ours, err = net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err = listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ours, theirs
+}
+
 // pair returns the two ends of a connection of HTTP/2.
 func pair(t *testing.T, server engine.SessionOptions) (client, peer *engine.Session) {
 	t.Helper()
@@ -31,19 +50,7 @@ func pair(t *testing.T, server engine.SessionOptions) (client, peer *engine.Sess
 func pairOver(t *testing.T, server engine.SessionOptions, around func(net.Conn) net.Conn) (client, peer *engine.Session) {
 	t.Helper()
 	checkLeaks(t)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	ours, err := net.Dial("tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	theirs, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ours, theirs := wire(t)
 	client, peer = engine.NewSession(ours, engine.SessionOptions{Client: true}), engine.NewSession(around(theirs), server)
 	t.Cleanup(func() { client.Close(); peer.Close() })
 	if err := client.Settled(5 * time.Second); err != nil {
@@ -163,18 +170,23 @@ func TestSessionResets(t *testing.T) {
 	if _, err := a.Read(make([]byte, 1)); !errors.As(err, &reset) || reset.Local || reset.Reason != "RST_STREAM INTERNAL_ERROR" {
 		t.Errorf("got the error %v", err)
 	}
-	// A reader and a writer that wait are woken.
+	// A reader and a writer that wait are woken, on both sides.
 	b, _ := client.Open(nil, fieldsOf("POST", "/b"), false)
 	theirs, _ := accept(t, server)
 	failed := make(chan error, 2)
-	go func() { _, err := theirs.Read(make([]byte, 1)); failed <- err }()
+	go func() { _, err := b.ReadHead(); failed <- err }()
 	go func() { _, err := b.Write(make([]byte, 4<<20)); failed <- err }()
-	time.Sleep(10 * time.Millisecond)
+	for theirs.Buffered() < 1<<20 { // the writer has no room left
+		time.Sleep(time.Millisecond)
+	}
 	b.Reset(uint32(http2.ErrCodeCancel))
 	for range 2 {
-		if err := <-failed; err != nil && !errors.As(err, &reset) {
+		if err := <-failed; !errors.As(err, &reset) || !reset.Local {
 			t.Errorf("got the error %v", err)
 		}
+	}
+	if got, err := io.ReadAll(theirs); len(got) != 1<<20 || !errors.As(err, &reset) || reset.Local {
+		t.Errorf("the other side read %d bytes, then got the error %v", len(got), err)
 	}
 	// The deadline of a read loses nothing.
 	c, _ := client.Open(nil, fieldsOf("GET", "/c"), true)
@@ -257,22 +269,6 @@ func TestSessionLimitInARow(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestSessionEnds(t *testing.T) {
-	client, server := pair(t, engine.SessionOptions{})
-	st, _ := client.Open(nil, fieldsOf("GET", "/a"), true)
-	accept(t, server)
-	server.Close()
-	if _, err := st.ReadHead(); err == nil {
-		t.Error("a head came from a closed connection")
-	}
-	if _, err := client.Accept(); err == nil || client.Err() == nil {
-		t.Error("the session goes on")
-	}
-	if _, err := client.Open(nil, nil, true); err == nil {
-		t.Error("a stream was opened on a closed connection")
 	}
 }
 
@@ -403,39 +399,66 @@ func TestSessionCutInABody(t *testing.T) {
 	if st.Err() == nil {
 		t.Error("nothing says why")
 	}
+	if _, err := client.Accept(); err == nil || client.Err() == nil {
+		t.Error("the session goes on")
+	}
+	if _, err := client.Open(nil, nil, true); err == nil {
+		t.Error("a stream was opened on a closed connection")
+	}
 }
 
 // A number can be taken before the request is known to leave.
 func TestSessionReserve(t *testing.T) {
-	client, server := pair(t, engine.SessionOptions{MaxStreams: 2})
-	one, err := client.Reserve(nil)
+	limit := func(streams uint32) http2.Setting {
+		return http2.Setting{ID: http2.SettingMaxConcurrentStreams, Val: streams}
+	}
+	s, p := greeted(t, engine.SessionOptions{Client: true}, limit(2))
+	if err := s.Settled(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	one, err := s.Reserve(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := client.Reserve(nil)
+	two, err := s.Reserve(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
 	close(done)
-	if _, err := client.Reserve(done); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if _, err := s.Reserve(done); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("a third one: got %v", err)
 	}
+	get := []engine.Field{{Name: ":method", Value: "GET"}}
 	one.Reset(8) // the peer knows nothing of it
-	if err := two.Start([]engine.Field{{Name: ":method", Value: "GET"}}, true); err != nil {
+	var reset *engine.StreamError
+	if err := one.Start(get, true); !errors.As(err, &reset) {
+		t.Errorf("a stream that was reset starts: %v", err)
+	}
+	if err := two.Start(get, true); err != nil {
 		t.Fatal(err)
 	}
-	far, err := server.Accept()
-	if err != nil || far.ID() != 3 {
-		t.Fatalf("got %v, %v", far, err)
+	equal(t, "first frame", p.next().String(), `HEADERS 3 ":method"="GET" end`)
+
+	// A place that the peer adds goes to who waits for one.
+	if _, err := s.Reserve(nil); err != nil {
+		t.Fatal(err)
 	}
-	server.Leave(3, 0, nil)
-	away, err := client.NextGoAway(nil)
+	third := make(chan error, 1)
+	go func() { _, err := s.Reserve(nil); third <- err }()
+	time.Sleep(10 * time.Millisecond) // it waits
+	p.framer.WriteSettings(limit(3))
+	if err := <-third; err != nil {
+		t.Error(err)
+	}
+
+	p.framer.WriteGoAway(3, http2.ErrCodeNo, nil)
+	away, err := s.NextGoAway(nil)
 	if err != nil || away.Last != 3 || away.Number() != 0 {
 		t.Errorf("got %+v, %v", away, err)
 	}
-	server.Close()
-	if _, err := client.NextGoAway(away); err == nil {
+	p.Close()
+	if _, err := s.NextGoAway(away); err == nil {
 		t.Error("another one came")
 	}
 }
@@ -473,6 +496,7 @@ func FuzzPeer(f *testing.F) {
 				theirs.Write(raw)
 				theirs.Close()
 			}()
+			var readers sync.WaitGroup
 			drain := func(st *engine.Stream) {
 				for {
 					if _, err := st.ReadHead(); err != nil {
@@ -497,9 +521,10 @@ func FuzzPeer(f *testing.F) {
 					if err != nil {
 						break
 					}
-					go drain(st)
+					readers.Go(func() { drain(st) })
 				}
 			}
+			readers.Wait()
 			<-said
 			s.Close()
 			<-read

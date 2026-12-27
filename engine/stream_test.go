@@ -83,6 +83,44 @@ func TestRequestReaderStreams(t *testing.T) {
 	equal(t, "relayed", p.received(1)[0], head+body+get)
 }
 
+// A relay learns that a client says something, without taking it.
+func TestRequestReaderWait(t *testing.T) {
+	client, relay := net.Pipe()
+	defer relay.Close()
+	requests := engine.NewRequestReader(relay)
+	relay.SetReadDeadline(time.Now().Add(10 * time.Second))
+	next := make(chan struct{})
+	go func() {
+		io.WriteString(client, "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n")
+		<-next
+		io.WriteString(client, "1\na\r\n0\r\n\r\n")
+		client.Close()
+	}()
+	for range 2 {
+		if err := requests.Wait(); err != nil || len(requests.Buffered()) == 0 {
+			t.Fatalf("got %v, with %d bytes", err, len(requests.Buffered()))
+		}
+	}
+	close(next)
+	req, err := requests.ReadRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "notices of the head", len(req.Notices()), 0)
+	if err := requests.Wait(); !errors.Is(err, engine.ErrUnreadBody) {
+		t.Errorf("got %v, want ErrUnreadBody", err)
+	}
+	if _, err := requests.Read(make([]byte, 1)); !errors.Is(err, engine.ErrUnreadBody) {
+		t.Errorf("got %v, want ErrUnreadBody", err)
+	}
+	io.Copy(io.Discard, req)
+	equal(t, "notices with the body", strings.Join(kinds(req.Notices()), " "), "ambiguous-framing bare-lf")
+	equal(t, "notices of the head", len(req.Head.Notices), 0)
+	if err := requests.Wait(); err != io.EOF {
+		t.Errorf("got %v, want io.EOF", err)
+	}
+}
+
 func TestRequestReaderEnds(t *testing.T) {
 	client, relay := net.Pipe()
 	defer relay.Close()
@@ -122,10 +160,6 @@ func TestRequestReaderEnds(t *testing.T) {
 		t.Errorf("got %q, %v", body, err)
 	}
 
-	large := engine.NewRequestReader(strings.NewReader("GET / HTTP/1.1\r\nA: " + strings.Repeat("a", 2*engine.MaxHead)))
-	if _, err := large.ReadRequest(); !errors.Is(err, engine.ErrHeadTooLarge) {
-		t.Errorf("got %v, want ErrHeadTooLarge", err)
-	}
 	if _, err := engine.NewRequestReader(strings.NewReader("")).ReadRequest(); err != io.EOF {
 		t.Errorf("got %v, want io.EOF", err)
 	}

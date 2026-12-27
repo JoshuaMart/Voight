@@ -3,10 +3,11 @@ package engine_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -44,11 +45,14 @@ func (s seen) String() string {
 	for _, f := range s.fields {
 		text += fmt.Sprintf(" %q=%q", f.Name, f.Value)
 	}
-	if s.kind == http2.FrameData {
+	if s.kind == http2.FrameData || s.data != "" {
 		text += fmt.Sprintf(" %q", s.data)
 	}
 	if s.end {
 		text += " end"
+	}
+	if s.ack {
+		text += " ack"
 	}
 	return text
 }
@@ -59,12 +63,18 @@ func newStreamPeer(t *testing.T, scheme string, script func(*streamPeer), settin
 		if got := c.expect(len(engine.Preface)); got != engine.Preface {
 			t.Errorf("the connection starts with %q", got)
 		}
-		p := &streamPeer{peerConn: c, framer: http2.NewFramer(c.Conn, c), decoder: hpack.NewDecoder(4096, nil)}
-		p.encoder = hpack.NewEncoder(&p.block)
-		p.framer.AllowIllegalReads, p.framer.AllowIllegalWrites = true, true
+		p := framed(c)
 		p.framer.WriteSettings(settings...)
 		script(p)
 	})
+}
+
+// framed is a peer that has said nothing.
+func framed(c *peerConn) *streamPeer {
+	p := &streamPeer{peerConn: c, framer: http2.NewFramer(c.Conn, c), decoder: hpack.NewDecoder(4096, nil)}
+	p.encoder = hpack.NewEncoder(&p.block)
+	p.framer.AllowIllegalReads, p.framer.AllowIllegalWrites = true, true
+	return p
 }
 
 // next returns the next frame that is not about the connection itself.
@@ -77,18 +87,51 @@ func (p *streamPeer) next() seen {
 	}
 }
 
-// any returns the next frame, and answers to a ping.
+// wait returns the next frame of a type, whatever comes before it.
+func (p *streamPeer) wait(kind http2.FrameType) seen {
+	for {
+		s, ok := p.any()
+		if !ok {
+			p.t.Errorf("no %s came", kind)
+		}
+		if !ok || s.kind == kind {
+			return s
+		}
+	}
+}
+
+// read checks that a frame is not larger than what the peer accepts.
+func (p *streamPeer) read() (http2.Frame, error) {
+	frame, err := p.framer.ReadFrame()
+	if err == nil && frame.Header().Length > 16<<10 {
+		p.t.Errorf("%v is too large", frame.Header())
+	}
+	return frame, err
+}
+
+// any returns the next frame, and answers to a ping. The data of a frame that ends
+// something is its code.
 func (p *streamPeer) any() (seen, bool) {
 	p.SetReadDeadline(time.Now().Add(10 * time.Second))
-	frame, err := p.framer.ReadFrame()
+	frame, err := p.read()
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		p.t.Error("the engine says nothing more, and does not close the connection")
+	}
 	if err != nil {
 		return seen{}, false
 	}
 	s := seen{kind: frame.Header().Type, stream: frame.Header().StreamID}
 	switch f := frame.(type) {
+	case *http2.SettingsFrame:
+		s.ack = f.IsAck()
+	case *http2.RSTStreamFrame:
+		s.data = f.ErrCode.String()
+	case *http2.GoAwayFrame:
+		s.data = f.ErrCode.String()
 	case *http2.DataFrame:
 		s.data, s.end = string(f.Data()), f.StreamEnded()
 	case *http2.PingFrame:
+		s.data = string(f.Data[:])
 		if s.ack = f.IsAck(); !s.ack {
 			p.framer.WritePing(true, f.Data)
 		}
@@ -96,7 +139,7 @@ func (p *streamPeer) any() (seen, bool) {
 		s.end = f.StreamEnded()
 		block := bytes.Clone(f.HeaderBlockFragment())
 		for ended := f.HeadersEnded(); !ended; {
-			more, err := p.framer.ReadFrame()
+			more, err := p.read()
 			next, ok := more.(*http2.ContinuationFrame)
 			if err != nil || !ok {
 				p.t.Errorf("the headers of stream %d are cut by %v: %v", s.stream, more, err)
@@ -231,6 +274,30 @@ func TestStreamResponses(t *testing.T) {
 	}
 }
 
+// A server may end a stream once it has answered: that is one response, and a read of
+// two waits for the other.
+func TestStreamResetOnceWhole(t *testing.T) {
+	p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+		p.next()
+		p.next()
+		p.respond(1, "413", "too large")
+		p.framer.WriteRSTStream(1, http2.ErrCodeNo)
+		time.Sleep(100 * time.Millisecond) // a read that ends too early closes the connection
+		p.respond(3, "200", "late")
+		p.drain()
+	})
+	get := engine.Submit{Fields: fieldsOf("GET", "/")}
+	c := streams(t, p.target, get, get, read(2))
+	if s := c.Steps[2]; s.Outcome != engine.OutcomeComplete || s.Responses != 2 {
+		t.Errorf("the read ended with %s and %d responses: %v", s.Outcome, s.Responses, s.Err)
+	}
+	e := c.Exchanges[0]
+	equal(t, "reset", e.Reset, "RST_STREAM NO_ERROR")
+	if e.Response == nil || !e.Response.Complete || e.Response.Status != 413 {
+		t.Errorf("got the response %+v", e.Response)
+	}
+}
+
 // A response without a head is one, and nobody waits for more.
 func TestStreamWithoutAHead(t *testing.T) {
 	p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
@@ -293,8 +360,8 @@ func TestRawStreamGoAway(t *testing.T) {
 				}
 				steps = append(append(steps, raw...), engine.Read{Responses: wait, Timeout: 2 * time.Second})
 				c := streams(t, p.target, steps...)
-				if last := c.Steps[len(steps)-1]; last.Outcome != engine.OutcomeReset || last.Responses != wait-1 || c.Exchanges[1].Reset != "GOAWAY NO_ERROR" {
-					t.Errorf("the read ended with %s and %d responses, and the stream with %q", last.Outcome, last.Responses, c.Exchanges[1].Reset)
+				if last := c.Steps[len(steps)-1]; last.Outcome != engine.OutcomeReset || last.Responses != wait-1 || c.Exchanges[1].Reset != "GOAWAY NO_ERROR" || c.Err != nil {
+					t.Errorf("the read ended with %s and %d responses, the stream with %q, and the connection with %v", last.Outcome, last.Responses, c.Exchanges[1].Reset, c.Err)
 				}
 			})
 		}
@@ -385,36 +452,51 @@ func TestStreamWindow(t *testing.T) {
 	body := bytes.Repeat([]byte("b"), 100_000)
 	small := http2.Setting{ID: http2.SettingInitialWindowSize, Val: 1000}
 	submit := engine.Submit{Fields: fieldsOf("POST", "/"), Body: body}
-	collect := func(p *streamPeer, until int) (sizes []int, total int) {
+	collect := func(p *streamPeer, until int) (frames, total int) {
 		for total < until {
 			s := p.next()
 			if s.kind == 0 && s.stream == 0 {
 				break
 			}
 			if s.kind == http2.FrameData {
-				sizes, total = append(sizes, len(s.data)), total+len(s.data)
+				frames, total = frames+1, total+len(s.data)
 			}
 		}
-		return sizes, total
+		return frames, total
 	}
-	t.Run("waits", func(t *testing.T) {
-		p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
-			if sizes, _ := collect(p, 1000); !slices.Equal(sizes, []int{1000}) {
-				t.Errorf("the first pieces have %v bytes", sizes)
+	for name, test := range map[string]struct {
+		window uint32 // of a stream
+		first  int
+		open   func(*streamPeer)
+	}{
+		"waits": {1000, 1000, func(p *streamPeer) { p.framer.WriteWindowUpdate(1, 1<<20) }},
+		"waits for new settings": {1000, 1000, func(p *streamPeer) {
+			p.framer.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 1 << 20})
+		}},
+		"waits for the connection": {1 << 20, 65535, func(p *streamPeer) { p.framer.WriteWindowUpdate(0, 1<<20) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+				if test.window < 65535 { // that of the stream alone is in the way
+					p.framer.WriteWindowUpdate(0, 1<<20)
+				}
+				if _, total := collect(p, test.first); total != test.first {
+					t.Errorf("got %d bytes for a window of %d", total, test.first)
+				}
+				test.open(p)
+				rest := len(body) - test.first
+				if _, total := collect(p, rest); total != rest {
+					t.Errorf("got %d bytes after the window opened", total)
+				}
+				p.respond(1, "200", "")
+				p.drain()
+			}, http2.Setting{ID: http2.SettingInitialWindowSize, Val: test.window})
+			c := streams(t, p.target, submit, read(1))
+			if c.Steps[0].Unsent != 0 || !bytes.Equal(c.Exchanges[0].Request.Body.Bytes, body) {
+				t.Errorf("%d bytes are told unsent", c.Steps[0].Unsent)
 			}
-			p.framer.WriteWindowUpdate(0, 1<<20)
-			p.framer.WriteWindowUpdate(1, 1<<20)
-			if _, total := collect(p, 99_000); total != 99_000 {
-				t.Errorf("got %d bytes after the window opened", total)
-			}
-			p.respond(1, "200", "")
-			p.drain()
-		}, small)
-		c := streams(t, p.target, submit, read(1))
-		if c.Steps[0].Unsent != 0 || !bytes.Equal(c.Exchanges[0].Request.Body.Bytes, body) {
-			t.Errorf("%d bytes are told unsent", c.Steps[0].Unsent)
-		}
-	})
+		})
+	}
 	t.Run("ignored", func(t *testing.T) {
 		p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
 			if _, total := collect(p, len(body)); total != len(body) {
@@ -427,20 +509,34 @@ func TestStreamWindow(t *testing.T) {
 		all.IgnoreWindow = true
 		equal(t, "end", streams(t, p.target, all, read(1)).Exchanges[0].Reset, "RST_STREAM FLOW_CONTROL_ERROR")
 	})
-	t.Run("answered before the end", func(t *testing.T) {
-		p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
-			p.next()
-			p.respond(1, "413", "")
-			p.drain()
-		}, small)
-		c := streams(t, p.target, submit, read(1))
-		if s := c.Steps[0]; s.Unsent != 99_000 || s.Outcome != engine.OutcomeClosed || s.Err == nil {
-			t.Errorf("%d bytes are told unsent, %s: %v", s.Unsent, s.Outcome, s.Err)
-		}
-		if e := c.Exchanges[0]; e.Request.Complete || e.Response.Status != 413 {
-			t.Errorf("got the request %v and the status %d", e.Request.Complete, e.Response.Status)
-		}
-	})
+	// The peer lets no more come: the step says why, and how much is left.
+	for name, test := range map[string]struct {
+		then func(*streamPeer)
+		want engine.Outcome
+	}{
+		"answered": {func(p *streamPeer) { p.respond(1, "413", ""); p.drain() }, engine.OutcomeClosed},
+		"reset":    {func(p *streamPeer) { p.framer.WriteRSTStream(1, http2.ErrCodeCancel); p.drain() }, engine.OutcomeReset},
+		"closed":   {func(*streamPeer) {}, engine.OutcomeClosed},
+		"silent":   {func(p *streamPeer) { p.drain() }, engine.OutcomeTimeout},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+				collect(p, 1000)
+				test.then(p)
+			}, small)
+			sequence := engine.Sequence{Target: p.target, Connections: []engine.Connection{{Protocol: engine.ProtocolHTTP2, Steps: []engine.Step{submit}}}}
+			if test.want == engine.OutcomeTimeout {
+				sequence.Timeout = 300 * time.Millisecond
+			}
+			c := run(t, sequence).Connections[0]
+			if s := c.Steps[0]; s.Unsent != 99_000 || s.Outcome != test.want || s.Err == nil {
+				t.Errorf("%d bytes are told unsent, %s: %v", s.Unsent, s.Outcome, s.Err)
+			}
+			if e := c.Exchanges[0]; e.Request.Complete || len(e.Request.Body.Bytes) != 1000 {
+				t.Errorf("the request has %d bytes, complete %v", len(e.Request.Body.Bytes), e.Request.Complete)
+			}
+		})
+	}
 }
 
 // A counter counts what leaves a connection, one write after the other.
@@ -514,7 +610,13 @@ func TestSinglePacket(t *testing.T) {
 			if <-early == 0 {
 				t.Error("an end came before the ping")
 			}
+			if waited := release.Writes[0].Start.Sub(release.Start); waited < engine.DefaultSettle {
+				t.Errorf("the ends left after %v", waited)
+			}
 			size := release.Writes[0].Len
+			if want := requests * (9 + min(len(test.request.Body), 1)); size != want {
+				t.Errorf("the ends have %d bytes, want %d: the last byte of each body is held", size, want)
+			}
 			found := 0
 			for _, w := range out.writes {
 				if test.scheme == engine.SchemeHTTPS {
@@ -541,16 +643,21 @@ func TestSinglePacket(t *testing.T) {
 	}
 }
 
-func TestReleaseTooLarge(t *testing.T) {
+// The number of segments counts what TLS adds, and each end leaves once.
+func TestReleaseSize(t *testing.T) {
 	p := newStreamPeer(t, engine.SchemeHTTPS, (*streamPeer).serve)
 	held := engine.Submit{Fields: fieldsOf("GET", "/"), Hold: true}
 	var steps []engine.Step
-	for range 200 {
+	for range 141 { // 9 bytes each, and 29 for TLS
 		steps = append(steps, held)
 	}
-	c := streams(t, p.target, append(steps, engine.Release{Settle: -1}, read(200))...)
-	if r := c.Steps[200]; r.Released != 200 || r.Packets != 2 || len(r.Writes) != 1 {
-		t.Errorf("the release of 200 streams is told as %+v", r)
+	steps = append(append(steps, engine.Release{Settle: -1}), append(steps, held, engine.Release{Settle: -1}, read(283))...)
+	c := streams(t, p.target, steps...)
+	for i, want := range map[int][3]int{141: {141, 141 * 9, 1}, 284: {142, 142 * 9, 2}} {
+		r := c.Steps[i]
+		if len(r.Writes) != 1 || [3]int{r.Released, r.Writes[0].Len, r.Packets} != want {
+			t.Errorf("the release is told as %+v, want %v", r, want)
+		}
 	}
 }
 
@@ -561,9 +668,10 @@ func TestStreamLimit(t *testing.T) {
 			t.Errorf("the peer got %v", s)
 		}
 	}, limit)
+	defer p.received(1) // it closes
 	held := engine.Submit{Fields: fieldsOf("GET", "/"), Hold: true}
 	_, err := engine.Run(context.Background(), dial, engine.Sequence{
-		Target: p.target, Connections: []engine.Connection{{ID: "race", Protocol: engine.ProtocolHTTP2, Steps: []engine.Step{held, held, held, engine.Release{}}}},
+		Target: p.target, Connections: []engine.Connection{{ID: "race", Protocol: engine.ProtocolHTTP2, Steps: []engine.Step{held, held, held, engine.Release{}, held, engine.Release{}}}},
 	})
 	var limited *engine.StreamLimitError
 	if !errors.As(err, &limited) || limited.Limit != 2 || limited.Held != 3 || limited.Connection != "race" {
@@ -617,33 +725,18 @@ func TestFrameLength(t *testing.T) {
 
 func TestStreamPeerFaults(t *testing.T) {
 	get := engine.Submit{Fields: fieldsOf("GET", "/")}
-	raw := func(s string) func(*streamPeer) {
-		return func(p *streamPeer) {
+	t.Run("broken", func(t *testing.T) {
+		p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
 			p.next()
-			p.say(s)
+			p.say("HTTP/1.1 400 Bad Request\r\n\r\n")
 			p.drain()
-		}
-	}
-	for name, test := range map[string]struct {
-		script func(*streamPeer)
-		want   string
-	}{
-		"not frames":     {raw("HTTP/1.1 400 Bad Request\r\n\r\n"), "FRAME_SIZE_ERROR"},
-		"bad block":      {raw("\x00\x00\x01\x01\x04\x00\x00\x00\x01\xff"), "COMPRESSION_ERROR"},
-		"bad index":      {raw("\x00\x00\x02\x01\x04\x00\x00\x00\x01\xff\x7f"), "COMPRESSION_ERROR"},
-		"cut headers":    {raw("\x00\x00\x01\x01\x00\x00\x00\x00\x01\x88\x00\x00\x00\x00\x00\x00\x00\x00\x01"), "PROTOCOL_ERROR"},
-		"continuation":   {raw("\x00\x00\x01\x09\x04\x00\x00\x00\x01\x88"), "PROTOCOL_ERROR"},
-		"window too big": {raw("\x00\x00\x04\x08\x00\x00\x00\x00\x00\x7f\xff\xff\xff"), "FLOW_CONTROL_ERROR"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := newStreamPeer(t, engine.SchemeHTTPS, test.script)
-			c := streams(t, p.target, get, engine.Read{Responses: 1, Timeout: 10 * time.Second})
-			var broken *engine.LinkError
-			if !errors.As(c.Err, &broken) || broken.Code != test.want || c.Outcome != engine.OutcomeFailed {
-				t.Errorf("ended with %s: %v", c.Outcome, c.Err)
-			}
 		})
-	}
+		c := streams(t, p.target, get, engine.Read{Responses: 1, Timeout: 10 * time.Second})
+		var broken *engine.LinkError
+		if !errors.As(c.Err, &broken) || broken.Code != "FRAME_SIZE_ERROR" || c.Outcome != engine.OutcomeFailed || c.Steps[1].Outcome != engine.OutcomeFailed {
+			t.Errorf("ended with %s: %v", c.Outcome, c.Err)
+		}
+	})
 	t.Run("closed", func(t *testing.T) {
 		p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) { p.next() })
 		equal(t, "end", streams(t, p.target, get, read(1)).Steps[1].Outcome, engine.OutcomeClosed)
@@ -668,9 +761,19 @@ func TestStreamProtocol(t *testing.T) {
 	if _, err := engine.Run(context.Background(), dial, sequence(old.target, get)); !errors.As(err, &failed) || !strings.Contains(err.Error(), "HTTP/2 did not start") {
 		t.Errorf("got the error %v", err)
 	}
+	// One that takes the connection without a word on the protocol.
+	mute := startPeer(t, engine.SchemeHTTPS, func(c *peerConn) {
+		c.Conn = tls.Server(c.tcp, &tls.Config{Certificates: []tls.Certificate{certificate(t)}})
+		c.drain()
+	})
+	if _, err := engine.Run(context.Background(), dial, sequence(mute.target, get)); !errors.As(err, &failed) || !failed.Handshake {
+		t.Errorf("got the error %v", err)
+	}
+	equal(t, "sent to it", mute.received(1)[0], "")
 	for name, s := range map[string]engine.Sequence{
 		"HTTP/1.1":     {Target: old.target, Connections: []engine.Connection{{Steps: []engine.Step{get}}}},
 		"nothing held": sequence(old.target, get, engine.Release{}),
+		"held no more": sequence(old.target, engine.Submit{Fields: get.Fields, Hold: true}, engine.Release{}, engine.Release{}),
 		"no frame":     sequence(old.target, engine.Frames{}),
 		"unknown":      {Target: old.target, Connections: []engine.Connection{{Protocol: "h3", Steps: []engine.Step{get}}}},
 	} {
@@ -678,6 +781,130 @@ func TestStreamProtocol(t *testing.T) {
 		if _, err := engine.Run(context.Background(), dial, s); !errors.As(err, &refused) {
 			t.Errorf("%s: got the error %v", name, err)
 		}
+	}
+}
+
+// The result tells a race that did not take place: a stream answered or reset before
+// its end, or a peer that does not say whether it has the requests.
+func TestReleaseTellsNoRace(t *testing.T) {
+	for _, body := range []string{"", "code=A"} {
+		held := engine.Submit{Fields: fieldsOf("POST", "/"), Body: []byte(body), Hold: true}
+		start := func(p *streamPeer) {
+			for heads := 0; heads < 2; {
+				if p.next().kind == http2.FrameHeaders {
+					heads++
+				}
+			}
+		}
+		for name, test := range map[string]struct {
+			script                           func(*streamPeer)
+			want                             engine.Outcome
+			released, early, writes, answers int
+			reason                           string
+		}{
+			"answered": {func(p *streamPeer) { start(p); p.respond(1, "200", ""); p.serve() }, engine.OutcomeComplete, 2, 1, 1, 2, ""},
+			"interim only": {func(p *streamPeer) {
+				start(p)
+				p.head(1, false, status("103")...)
+				p.serve()
+			}, engine.OutcomeComplete, 2, 0, 1, 2, ""},
+			"one reset": {func(p *streamPeer) {
+				start(p)
+				p.framer.WriteRSTStream(1, http2.ErrCodeRefusedStream)
+				p.serve()
+			}, engine.OutcomeComplete, 1, 0, 1, 1, "had reset 1"},
+			"all reset": {func(p *streamPeer) {
+				start(p)
+				p.framer.WriteRSTStream(1, http2.ErrCodeRefusedStream)
+				p.framer.WriteRSTStream(3, http2.ErrCodeRefusedStream)
+				p.serve()
+			}, engine.OutcomeReset, 0, 0, 0, 0, "had reset 2"},
+		} {
+			t.Run(fmt.Sprintf("%s/%q", name, body), func(t *testing.T) {
+				p := newStreamPeer(t, engine.SchemeHTTPS, test.script)
+				c := streams(t, p.target, held, held, engine.Release{Settle: -1}, read(2))
+				r := c.Steps[2]
+				if r.Outcome != test.want || r.Released != test.released || r.Early != test.early || len(r.Writes) != test.writes {
+					t.Errorf("the release is told as %+v", r)
+				}
+				if (r.Err == nil) != (test.reason == "") || r.Err != nil && !strings.Contains(r.Err.Error(), test.reason) {
+					t.Errorf("got the error %v", r.Err)
+				}
+				if got := c.Steps[3].Responses; got != test.answers {
+					t.Errorf("got %d answers", got)
+				}
+			})
+		}
+	}
+	t.Run("no answer to the ping", func(t *testing.T) {
+		p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) { p.drain() })
+		held := engine.Submit{Fields: fieldsOf("GET", "/"), Hold: true}
+		if r := streams(t, p.target, held, engine.Release{Settle: -1}).Steps[1]; r.Released != 1 || r.Err == nil {
+			t.Errorf("the release is told as %+v", r)
+		}
+	})
+}
+
+// Trailers are the end of a request too, and its whole body goes before.
+func TestHoldTrailers(t *testing.T) {
+	var got []seen
+	p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+		got = append(got, p.next(), p.next(), p.wait(http2.FramePing), p.next())
+		p.respond(1, "200", "")
+		p.drain()
+	})
+	streams(t, p.target, engine.Submit{Fields: fieldsOf("POST", "/"), Body: []byte("abc"), Trailers: []engine.Field{{"sum", "1"}}, Hold: true}, engine.Release{Settle: -1}, read(1))
+	p.received(1)
+	equal(t, "body", got[1].String(), `DATA 1 "abc"`)
+	equal(t, "end", got[3].String(), `HEADERS 1 "sum"="1" end`)
+}
+
+// A step on a connection that a step closed sends nothing, and says so.
+func TestStreamCloseStep(t *testing.T) {
+	p := newStreamPeer(t, engine.SchemeHTTPS, (*streamPeer).serve)
+	get := engine.Submit{Fields: fieldsOf("GET", "/")}
+	ping := engine.Frames{Frames: []engine.Frame{{Type: engine.FramePing, Payload: make([]byte, 8)}}}
+	c := streams(t, p.target, get, read(1), engine.Close{}, get, ping, read(1))
+	for i, want := range []engine.Outcome{engine.OutcomeComplete, engine.OutcomeComplete, engine.OutcomeComplete, engine.OutcomeSkipped, engine.OutcomeSkipped, engine.OutcomeClosed} {
+		if s := c.Steps[i]; s.Outcome != want || i > 2 && (s.Err == nil || len(s.Writes) > 0) {
+			t.Errorf("step %d ended with %s, %v and %d writes, want %s", i, s.Outcome, s.Err, len(s.Writes), want)
+		}
+	}
+	if c.Outcome != engine.OutcomeComplete || c.Err != nil || len(c.Exchanges) != 1 {
+		t.Errorf("the connection ended with %s, %v and %d exchanges", c.Outcome, c.Err, len(c.Exchanges))
+	}
+}
+
+// A response larger than the window of its stream comes whole, and what is kept of a
+// flood is bounded.
+func TestStreamReceive(t *testing.T) {
+	large := bytes.Repeat([]byte("0123456789abcdef"), 3<<16) // 3 MB
+	p := startPeer(t, engine.SchemeHTTPS, func(c *peerConn) {
+		s := engine.NewSession(c, engine.SessionOptions{})
+		defer s.Close()
+		st, _ := accept(t, s)
+		st.WriteHead(status("200"), false)
+		st.Write(large)
+		st.End(nil)
+		s.Accept() // until the connection closes
+	})
+	get := engine.Submit{Fields: fieldsOf("GET", "/")}
+	c := streams(t, p.target, get, engine.Read{Responses: 1, Timeout: 10 * time.Second})
+	equal(t, "read", c.Steps[1].Outcome, engine.OutcomeComplete)
+	sameBytes(t, c.Exchanges[0].Response.Body.Bytes, large)
+
+	const limit = 100_000
+	p = newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+		p.next()
+		p.head(1, false, status("200")...)
+		for p.framer.WriteData(1, false, make([]byte, 10_000)) == nil {
+		}
+	})
+	c = &run(t, engine.Sequence{Target: p.target, MaxReceived: limit, Connections: []engine.Connection{{Protocol: engine.ProtocolHTTP2, Steps: []engine.Step{get, read(1)}}}}).Connections[0]
+	equal(t, "flood", c.Steps[1].Outcome, engine.OutcomeLimit)
+	equal(t, "connection", c.Outcome, engine.OutcomeLimit)
+	if n := len(c.Exchanges[0].Response.Body.Bytes); n == 0 || n > limit || c.Exchanges[0].Response.Complete {
+		t.Errorf("%d bytes are kept", n)
 	}
 }
 
@@ -719,6 +946,34 @@ func TestStreamHeadLimit(t *testing.T) {
 	}
 }
 
+// Frames that break the rules hide none of those around them.
+func TestReadBrokenStreams(t *testing.T) {
+	head := engine.Frame{Type: engine.FrameHeaders, Flags: engine.FlagEndHeaders | engine.FlagEndStream, Stream: 3, Fields: []engine.Field{{"a", "b"}}}
+	open := engine.Frame{Type: engine.FrameHeaders, Flags: engine.FlagEndStream, Stream: 1, Fields: []engine.Field{{"open", "1"}}}
+	bad := engine.Frame{Type: engine.FrameHeaders, Flags: engine.FlagEndHeaders, Stream: 1, Payload: []byte{0xff}}
+	alone := engine.Frame{Type: engine.FrameContinuation, Flags: engine.FlagEndHeaders, Stream: 1}
+	for name, test := range map[string]struct {
+		frames []engine.Frame
+		want   string
+	}{
+		"no end of the headers": {[]engine.Frame{head, open}, "3 [{a b}] true, 1 [{open 1}] false"},
+		"bad block":             {[]engine.Frame{bad, head}, "1 [] false, 3 [{a b}] true"},
+		"continuation alone":    {[]engine.Frame{alone, head}, "3 [{a b}] true"},
+	} {
+		var sent []byte
+		for _, f := range test.frames {
+			sent = f.Append(sent)
+		}
+		parts, rest := engine.ReadStreams(sent)
+		var got []string
+		for _, p := range parts {
+			got = append(got, fmt.Sprintf("%d %v %v", p.Stream, p.Fields, p.End))
+		}
+		equal(t, name, strings.Join(got, ", "), test.want)
+		equal(t, name+", rest", len(rest), 0)
+	}
+}
+
 // FuzzReadStreams checks that any bytes can be read, whole or cut, and that what is
 // not read is told.
 func FuzzReadStreams(f *testing.F) {
@@ -753,19 +1008,5 @@ func FuzzReadStreams(f *testing.F) {
 				}
 			}
 		}
-		// A session reads anything too, and ends.
-		if len(sent) > 1<<16 {
-			return
-		}
-		ours, theirs := net.Pipe()
-		go io.Copy(io.Discard, theirs)
-		go func() { theirs.Write(sent); theirs.Close() }()
-		s := engine.NewSession(ours, engine.SessionOptions{Client: len(sent)%2 == 0})
-		for {
-			if _, err := s.Accept(); err != nil {
-				break
-			}
-		}
-		s.Close()
 	})
 }

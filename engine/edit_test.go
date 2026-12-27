@@ -20,6 +20,8 @@ func TestBuildRequest(t *testing.T) {
 		"POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")
 	equal(t, "with a wrong length", engine.BuildRequest("POST", "/", []engine.Field{{"content-length", "9"}}, []byte("abc")),
 		"POST / HTTP/1.1\r\ncontent-length: 9\r\n\r\nabc")
+	equal(t, "with chunks", engine.BuildRequest("POST", "/", []engine.Field{{"transfer-encoding", "chunked"}}, []byte("0\r\n\r\n")),
+		"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n")
 }
 
 // A patch changes the ranges it names and nothing else.
@@ -44,6 +46,9 @@ func TestPatch(t *testing.T) {
 		{"body and its length", odd, func(r *engine.Request) *engine.Patch {
 			return r.Patch().SetBody([]byte("abcd")).Replace(r.Lookup("content-length")[0].Value, []byte("0"))
 		}, strings.Replace(odd, "9\r\n\r\nabc", "0\r\n\r\nabcd", 1)},
+		{"first body and its length", plain, func(r *engine.Request) *engine.Patch {
+			return r.Patch().SetBody([]byte("abc")).AddHeader("content-length", "9")
+		}, "GET / HTTP/1.1\r\nHost: a\r\ncontent-length: 9\r\n\r\nabc"},
 		{"first body", plain, func(r *engine.Request) *engine.Patch { return r.Patch().SetBody([]byte("abc")) },
 			"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc"},
 		{"still no body", plain, func(r *engine.Request) *engine.Patch { return r.Patch().SetBody(nil) }, plain},
@@ -67,6 +72,12 @@ func TestPatch(t *testing.T) {
 			equal(t, "original", req.Raw, test.raw)
 		})
 	}
+	// The close ends the body of a response without a length.
+	const endless = "HTTP/1.1 200 OK\r\n\r\nabc"
+	resp, _ := engine.ParseResponse([]byte(endless), "GET")
+	got, err := resp.Patch().SetBody([]byte("other")).Bytes()
+	equal(t, "patched", got, "HTTP/1.1 200 OK\r\n\r\nother")
+	equal(t, "error", err, nil)
 }
 
 func TestPatchErrors(t *testing.T) {
@@ -81,6 +92,10 @@ func TestPatchErrors(t *testing.T) {
 	}
 	if !coded.AmbiguousFraming() {
 		t.Error("a request with a transfer coding and no chunks is not reported")
+	}
+	cut, _ := engine.ParseRequest([]byte("POST / HTTP/1.1\r\nHost: a"))
+	if _, err := cut.Patch().SetBody([]byte("a")).Bytes(); !errors.Is(err, engine.ErrAmbiguousBody) {
+		t.Errorf("got %v for a head without its end, want ErrAmbiguousBody", err)
 	}
 	if _, err := req.Patch().Replace(req.Headers[0].Line, nil).Replace(req.Headers[0].Value, nil).Bytes(); err == nil {
 		t.Error("two changes overlap without an error")

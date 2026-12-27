@@ -8,9 +8,11 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"math/big"
 	"net"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -122,10 +124,12 @@ func (c *peerConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// drain records everything until the engine closes the connection.
+// drain records everything until the engine closes the connection, which it must do.
 func (c *peerConn) drain() {
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	io.Copy(io.Discard, c)
+	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
+		c.t.Error("the engine does not close the connection")
+	}
 }
 
 // expect waits for n more bytes and returns them.

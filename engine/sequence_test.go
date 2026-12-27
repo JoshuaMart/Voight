@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -193,6 +196,9 @@ func TestReadOutcomes(t *testing.T) {
 			}
 			c := one(t, p.target, send(get), step, engine.Sleep{Duration: 20 * time.Millisecond})
 			equal(t, "read", c.Steps[1].Outcome, test.want)
+			if test.want == engine.OutcomeReset && (!errors.Is(c.Steps[1].Err, syscall.ECONNRESET) || !errors.Is(c.Err, syscall.ECONNRESET)) {
+				t.Errorf("the read says %v, the connection %v", c.Steps[1].Err, c.Err)
+			}
 			if test.end != "" {
 				equal(t, "connection", c.Outcome, test.end)
 			}
@@ -247,6 +253,14 @@ func TestPairing(t *testing.T) {
 		c := one(t, p.target, send(all), read(3))
 		checkPairs(t, c, []string{get, strings.Replace(get, "GET", "HEAD", 1), get},
 			[]string{numbered(1), "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", numbered(3)})
+	})
+	t.Run("one read for each response", func(t *testing.T) {
+		p := newPeer(t, answers(2*len(get), numbered(1)+numbered(2)))
+		c := one(t, p.target, send(get+get), engine.Sleep{Duration: 50 * time.Millisecond}, read(1), read(1))
+		checkPairs(t, c, []string{get, get}, []string{numbered(1), numbered(2)})
+		if c.Steps[2].Responses != 1 || c.Steps[3].Responses != 1 {
+			t.Errorf("the reads got %d and %d responses", c.Steps[2].Responses, c.Steps[3].Responses)
+		}
 	})
 	t.Run("interim", func(t *testing.T) {
 		const interim = "HTTP/1.1 100 Continue\r\n\r\n"
@@ -506,14 +520,15 @@ func TestSequenceDeadline(t *testing.T) {
 func TestCancel(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	reason := errors.New("stopped by the caller")
+	came := make(chan struct{})
 	p := newPeer(t, func(c *peerConn) {
 		c.expect(len(get))
 		c.say("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab")
-		time.Sleep(50 * time.Millisecond)
+		<-came
 		cancel(reason)
 		c.drain()
 	})
-	result, err := engine.Run(ctx, dial, engine.Sequence{Target: p.target, Connections: []engine.Connection{{Steps: []engine.Step{send(get), read(1), send("x")}}}})
+	result, err := engine.Run(ctx, dial, engine.Sequence{Target: p.target, Observer: &closer{first: came}, Connections: []engine.Connection{{Steps: []engine.Step{send(get), read(1), send("x")}}}})
 	if !errors.Is(err, reason) || result == nil {
 		t.Fatalf("got %v, %v", result, err)
 	}
@@ -542,8 +557,80 @@ func TestOneFailedDial(t *testing.T) {
 	if result != nil || !errors.As(err, &failed) || failed.Connection == "" {
 		t.Errorf("got %v, %v", result, err)
 	}
-	time.Sleep(20 * time.Millisecond)
 	equal(t, "received", strings.Join(p.received(1), ""), "")
+}
+
+// A connection of HTTP/2 that waits for its peer ends with the one that cannot open,
+// or with the sequence.
+func TestOpeningEnds(t *testing.T) {
+	refusal := errors.New("no route")
+	for _, want := range []error{refusal, context.DeadlineExceeded} {
+		began := make(chan struct{})
+		p := newPeer(t, func(c *peerConn) { c.expect(len(engine.Preface)); close(began); c.drain() })
+		var calls atomic.Int32
+		flaky := func(ctx context.Context, network, address string) (net.Conn, error) {
+			if calls.Add(1) == 1 {
+				return dial(ctx, network, address)
+			}
+			<-began
+			return nil, refusal
+		}
+		sequence := engine.Sequence{Target: p.target, Timeout: 20 * time.Second, Connections: []engine.Connection{{ID: "a", Protocol: engine.ProtocolHTTP2}}}
+		if want == refusal {
+			sequence.Connections = append(sequence.Connections, engine.Connection{ID: "b", Protocol: engine.ProtocolHTTP2})
+		} else {
+			sequence.Timeout = 200 * time.Millisecond
+		}
+		start := time.Now()
+		if _, err := engine.Run(context.Background(), flaky, sequence); !errors.Is(err, want) {
+			t.Errorf("got %v, want %v", err, want)
+		}
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("the opening took %v", took)
+		}
+		p.received(1)
+	}
+}
+
+// A brokenConn lets one write through.
+type brokenConn struct {
+	net.Conn
+	writes atomic.Int32
+}
+
+func (c *brokenConn) Write(p []byte) (int, error) {
+	if c.writes.Add(1) > 1 {
+		return 0, &net.OpError{Op: "write", Err: os.NewSyscallError("write", syscall.EPIPE)}
+	}
+	return len(p), nil
+}
+
+// A write that fails is not tried again, and the peer is still read.
+func TestFailedWrite(t *testing.T) {
+	near, far := net.Pipe()
+	defer far.Close()
+	conn := &brokenConn{Conn: near}
+	dial := func(context.Context, string, string) (net.Conn, error) { return conn, nil }
+	go func() {
+		time.Sleep(20 * time.Millisecond) // the answer comes after the failure
+		io.WriteString(far, ok)
+	}()
+	result, err := engine.Run(t.Context(), dial, engine.Sequence{
+		Target:      engine.Target{Scheme: engine.SchemeHTTP, Host: "a"},
+		Connections: []engine.Connection{{Steps: []engine.Step{send(get), send("lost"), send("never"), read(1)}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := result.Connections[0]
+	for i, want := range []engine.Outcome{engine.OutcomeComplete, engine.OutcomeReset, engine.OutcomeSkipped, engine.OutcomeComplete} {
+		equal(t, fmt.Sprintf("step %d", i), c.Steps[i].Outcome, want)
+	}
+	equal(t, "sent", c.Sent, get)
+	equal(t, "writes", conn.writes.Load(), int32(2))
+	if !errors.Is(c.Steps[1].Err, syscall.EPIPE) || !errors.Is(c.Steps[2].Err, syscall.EPIPE) {
+		t.Errorf("got the errors %v and %v", c.Steps[1].Err, c.Steps[2].Err)
+	}
 }
 
 func TestReceiveLimit(t *testing.T) {
@@ -557,12 +644,19 @@ func TestReceiveLimit(t *testing.T) {
 		}
 	}
 	p := newPeer(t, flood)
-	c := &run(t, engine.Sequence{Target: p.target, MaxReceived: 100_000, Connections: []engine.Connection{{Steps: []engine.Step{send(get), read(1)}}}}).Connections[0]
+	c := &run(t, engine.Sequence{Target: p.target, MaxReceived: 100_000, Connections: []engine.Connection{{Steps: []engine.Step{send(get), read(1), send("x")}}}}).Connections[0]
 	equal(t, "read", c.Steps[1].Outcome, engine.OutcomeLimit)
+	equal(t, "send past the limit", c.Steps[2].Outcome, engine.OutcomeComplete)
 	resp := c.Exchanges[0].Response
 	if len(resp.Raw) != 100_000 || resp.Complete {
 		t.Errorf("got %d bytes, complete %v", len(resp.Raw), resp.Complete)
 	}
+
+	// One that sends as much as the limit has not passed it.
+	exact := newPeer(t, answers(len(get), ok))
+	c = &run(t, engine.Sequence{Target: exact.target, MaxReceived: int64(len(ok)), Connections: []engine.Connection{{Steps: []engine.Step{send(get), read(1)}}}}).Connections[0]
+	equal(t, "at the limit", c.Steps[1].Outcome, engine.OutcomeComplete)
+	equal(t, "connection at the limit", c.Outcome, engine.OutcomeComplete)
 
 	endless := newPeer(t, func(c *peerConn) {
 		c.expect(len(get))
@@ -574,9 +668,16 @@ func TestReceiveLimit(t *testing.T) {
 	})
 	c = one(t, endless.target, send(get), read(1))
 	equal(t, "interim flood", c.Steps[1].Outcome, engine.OutcomeLimit)
-	if n := len(c.Exchanges[0].Interim); n > engine.MaxResponses {
-		t.Errorf("%d interim responses kept", n)
+	if n := len(c.Exchanges[0].Interim); n > engine.MaxResponses || len(c.Leftover) > 1<<20 {
+		t.Errorf("%d interim responses kept, and %d bytes after them", n, len(c.Leftover))
 	}
+
+	head := newPeer(t, func(c *peerConn) {
+		c.expect(len(get))
+		io.WriteString(c.Conn, "HTTP/1.1 200 OK\r\nA: "+strings.Repeat("a", 2*engine.MaxHead))
+		c.drain()
+	})
+	equal(t, "head too large", one(t, head.target, send(get), read(1)).Steps[1].Outcome, engine.OutcomeLimit)
 }
 
 func TestInvalidSequences(t *testing.T) {

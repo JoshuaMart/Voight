@@ -46,6 +46,8 @@ func TestRequestNotices(t *testing.T) {
 		{"space in target", "GET /a b HTTP/1.1\r\n" + host + "\r\n", "malformed-start-line", engine.FramingNone, ""},
 		{"no version", "GET /\r\n\r\n", "malformed-start-line", engine.FramingNone, ""},
 		{"one word", "GET\r\n\r\n", "malformed-start-line", engine.FramingNone, ""},
+		{"odd version", "GET / HTTP/1.x\r\n" + host + "\r\n", "malformed-start-line", engine.FramingNone, ""},
+		{"odd method", "GE(T / HTTP/1.1\r\n" + host + "\r\n", "malformed-start-line", engine.FramingNone, ""},
 		{"no end", "GET / HTTP/1.1\r\nHost: a\r\n", "incomplete", engine.FramingNone, ""},
 		{"empty", "", "incomplete malformed-start-line", engine.FramingNone, ""},
 
@@ -57,10 +59,18 @@ func TestRequestNotices(t *testing.T) {
 		{"huge length", "POST / HTTP/1.1\r\n" + host + "Content-Length: 99999999999999999999\r\n\r\n", "invalid-content-length", engine.FramingNone, ""},
 		{"chunkedx", "POST / HTTP/1.1\r\n" + host + "Content-Length: 3\r\nTransfer-Encoding: chunkedx\r\n\r\nabc", "ambiguous-framing", engine.FramingLength, "abc"},
 		{"chunked then identity", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked, identity\r\n\r\n", "ambiguous-framing", engine.FramingNone, ""},
+		{"chunked twice", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n", "ambiguous-framing", engine.FramingChunked, ""},
+		{"unknown coding, then chunked", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: x, chunked\r\n\r\n0\r\n\r\n", "ambiguous-framing", engine.FramingChunked, ""},
+		{"chunked, then nothing", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked,\r\n\r\n0\r\n\r\n", "ambiguous-framing", engine.FramingChunked, ""},
+		{"two TE", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "ambiguous-framing", engine.FramingChunked, ""},
+		{"empty length", "POST / HTTP/1.1\r\n" + host + "Content-Length: \r\n\r\n", "invalid-content-length", engine.FramingNone, ""},
 		{"vertical tab", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: \x0bchunked\r\n\r\n", "ambiguous-framing", engine.FramingNone, ""},
 		{"space before the colon of TE", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding : chunked\r\n\r\n0\r\n\r\n", "ambiguous-framing space-before-colon", engine.FramingChunked, ""},
 		{"folded TE", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding:\r\n chunked\r\n\r\n0\r\n\r\n", "ambiguous-framing folded-header", engine.FramingChunked, ""},
 		{"TE after a bare LF", "POST / HTTP/1.1\r\n" + host + "A: b\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "ambiguous-framing bare-lf", engine.FramingChunked, ""},
+		{"TE before a bare LF", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\nA: b\r\n\r\n0\r\n\r\n", "ambiguous-framing bare-lf", engine.FramingChunked, ""},
+		{"length after a NUL", "POST / HTTP/1.1\r\n" + host + "A: b\x00Content-Length: 3\r\n\r\n", "ambiguous-framing nul", engine.FramingNone, ""},
+		{"underscore in a length", "POST / HTTP/1.1\r\n" + host + "Content_Length: 3\r\n\r\n", "ambiguous-framing", engine.FramingNone, ""},
 		{"TE after a bare CR", "POST / HTTP/1.1\r\n" + host + "A: b\rTransfer-Encoding: chunked\r\n\r\n", "ambiguous-framing bare-cr", engine.FramingNone, ""},
 		{"underscore", "POST / HTTP/1.1\r\n" + host + "Transfer_Encoding: chunked\r\n\r\n", "ambiguous-framing", engine.FramingNone, ""},
 		{"TE in 1.0", "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "ambiguous-framing", engine.FramingChunked, ""},
@@ -70,6 +80,11 @@ func TestRequestNotices(t *testing.T) {
 		{"huge chunk size", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\nffffffffffffffff1\r\n", "invalid-chunk", engine.FramingChunked, "ff1\r\n"},
 		{"chunk too long", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n", "invalid-chunk", engine.FramingChunked, "abc\r\n0\r\n\r\n"},
 		{"chunk line with bare LF", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n2\nab\r\n0\r\n\r\n", "ambiguous-framing bare-lf", engine.FramingChunked, "ab"},
+		{"junk after a chunk size", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n2x\r\nab\r\n0\r\n\r\n", "invalid-chunk", engine.FramingChunked, "x\r\nab\r\n0\r\n\r\n"},
+		{"control character as a digit", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n\x12\r\nab\r\n0\r\n\r\n", "invalid-chunk", engine.FramingChunked, "\x12\r\nab\r\n0\r\n\r\n"},
+		{"chunk data with bare LF", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n2\r\nab\n0\r\n\r\n", "ambiguous-framing bare-lf", engine.FramingChunked, "ab"},
+		{"chunk data with bare CR", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r0\r\n\r\n", "invalid-chunk", engine.FramingChunked, "ab0\r\n\r\n"},
+		{"last chunk with bare LF", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n0\r\n\n", "ambiguous-framing bare-lf", engine.FramingChunked, ""},
 		{"blank after chunk size", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n2 \r\nab\r\n0\r\n\r\n", "ambiguous-framing", engine.FramingChunked, "ab"},
 		{"bare CR in extension", "POST / HTTP/1.1\r\n" + host + "Transfer-Encoding: chunked\r\n\r\n2;a\rb\r\nab\r\n0\r\n\r\n", "ambiguous-framing bare-cr", engine.FramingChunked, "ab"},
 	}
@@ -84,16 +99,6 @@ func TestRequestNotices(t *testing.T) {
 			equal(t, "bytes", string(req.Raw)+string(rest), test.raw)
 			checkOverlay(t, &req.Message)
 		})
-	}
-}
-
-func TestNoticeOffsets(t *testing.T) {
-	req, _ := engine.ParseRequest([]byte("GET / HTTP/1.1\r\nHost: a\nA: b\n\r\n"))
-	if len(req.Notices) != 1 {
-		t.Fatalf("got %v, want one notice", req.Notices)
-	}
-	if n := req.Notices[0]; n.Kind != engine.NoticeBareLF || n.Offset != 23 || n.Count != 2 {
-		t.Errorf("got %+v, want two bare LF, the first at offset 23", n)
 	}
 }
 

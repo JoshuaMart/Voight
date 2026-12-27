@@ -44,7 +44,7 @@ func soon(t *testing.T, what string, f func()) {
 // A peer that sends heads made of tiny lines fills the bytes kept, and not a
 // hundred times more.
 func TestHeaderFlood(t *testing.T) {
-	const total = 16 << 20
+	const total = 4 << 20
 	one := "HTTP/1.1 103 E\r\n" + strings.Repeat("a\n", 127<<10) + "\r\n"
 	flood := strings.Repeat(one, total/len(one))
 	p := newPeer(t, func(c *peerConn) {

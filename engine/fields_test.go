@@ -78,6 +78,11 @@ func TestStreamNotices(t *testing.T) {
 		"no name":        {with(engine.Field{"", "\x00"}), []engine.NoticeKind{engine.NoticeEmptyName, engine.NoticeNUL}},
 		"no authority":   {[]engine.Field{base[0], base[1], base[3]}, []engine.NoticeKind{engine.NoticeNoHost}},
 		"nothing at all": {nil, []engine.NoticeKind{engine.NoticePseudoHeader, engine.NoticeNoHost}},
+		"late":           {append([]engine.Field{{"a", "b"}}, base...), []engine.NoticeKind{engine.NoticePseudoHeader}},
+		"host":           {[]engine.Field{base[0], base[1], base[3], {"host", "lab.test"}}, nil},
+		"CONNECT":        {[]engine.Field{{":method", "CONNECT"}, {":authority", "lab.test:443"}}, nil},
+		"te":             {with(engine.Field{"te", "gzip"}), []engine.NoticeKind{engine.NoticeConnectionField}},
+		"te, allowed":    {with(engine.Field{"te", "trailers"}), nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := engine.List(test.fields, nil, []byte("body"))
@@ -103,8 +108,37 @@ func TestStreamNotices(t *testing.T) {
 	}
 }
 
+func TestStreamResponseNotices(t *testing.T) {
+	const cut = false
+	for name, test := range map[string]struct {
+		method   string
+		raw      string
+		complete bool
+		want     string // sorted kinds
+	}{
+		"well formed":         {"GET", "HTTP/2\n:status: 200\ncontent-length: 4\n\nbody", true, ""},
+		"wrong length":        {"GET", "HTTP/2\n:status: 200\ncontent-length: 5\n\nbody", true, "length-mismatch"},
+		"wrong length so far": {"GET", "HTTP/2\n:status: 200\ncontent-length: 5\n\nbody", cut, ""},
+		"HEAD":                {"HEAD", "HTTP/2\n:status: 200\ncontent-length: 5\n\n", true, ""},
+		"304":                 {"GET", "HTTP/2\n:status: 304\ncontent-length: 5\n\n", true, ""},
+		"no status":           {"GET", "HTTP/2\na: b\n\n", true, "pseudo-header"},
+		"late status":         {"GET", "HTTP/2\n:status: 200\nHTTP/2 trailers\n:status: 500\n\n", true, "pseudo-header"},
+	} {
+		r := engine.ParseListedResponse([]byte(test.raw), test.method, test.complete)
+		equal(t, name, strings.Join(kinds(r.Notices), " "), test.want)
+		equal(t, name+", listing", r.Listing(), test.raw)
+	}
+}
+
+func TestRequestFields(t *testing.T) {
+	got := engine.RequestFields("POST", "https", "a", "/b", []engine.Field{{"X-Role", "Admin"}}, []byte("body"))
+	equal(t, "with a body", engine.List(got, nil, nil), "HTTP/2\n:method: POST\n:scheme: https\n:authority: a\n:path: /b\nx-role: Admin\ncontent-length: 4\n\n")
+	got = engine.RequestFields("POST", "https", "a", "/b", []engine.Field{{"Content-Length", "9"}}, []byte("body"))
+	equal(t, "with a length", engine.List(got, nil, nil), "HTTP/2\n:method: POST\n:scheme: https\n:authority: a\n:path: /b\ncontent-length: 9\n\n")
+}
+
 func TestStreamPatch(t *testing.T) {
-	raw := "HTTP/2\n:method: POST\n:path: /a\\\\b?q=1\ncookie: a=1\ncookie: s=\\r2\ncontent-length: 4\nx: y\n\nbody"
+	raw := "HTTP/2\n:method: POST\n:path: /a\\\\b?q=1\ncookie: a=1\ncookie: s=\\r2\ncontent-length: 4\nx: y\nHTTP/2 trailers\nsum: 1\n\nbody"
 	for name, test := range map[string]struct {
 		change func(*engine.Request, *engine.Patch)
 		want   func(string) string
@@ -120,6 +154,16 @@ func TestStreamPatch(t *testing.T) {
 		"body": {func(_ *engine.Request, p *engine.Patch) { p.SetBody([]byte("a longer one")) }, func(s string) string {
 			return replacing("length: 4", "length: 12")(replacing("body", "a longer one")(s))
 		}},
+		"body and its length": {func(r *engine.Request, p *engine.Patch) {
+			p.SetBody([]byte("a longer one")).Replace(r.Lookup("Content-Length")[0].Value, []byte("4"))
+		}, replacing("body", "a longer one")},
+		"value with its separator": {func(r *engine.Request, p *engine.Patch) {
+			h := r.Lookup("x")[0]
+			p.Replace(engine.Part{Offset: h.Separator.Offset, Bytes: make([]byte, h.Value.End()-h.Separator.Offset)}, []byte(": z"))
+		}, replacing("x: y", "x: z")},
+		"value of a removed field": {func(r *engine.Request, p *engine.Patch) {
+			p.Replace(r.Lookup("x")[0].Value, []byte("z")).Replace(r.Lookup("x")[0].Line, nil)
+		}, replacing("x: y\n", "")},
 		"in body": {func(r *engine.Request, p *engine.Patch) { p.Replace(r.Body, nil) }, replacing("\n\nbody", "\n\n")},
 	} {
 		t.Run(name, func(t *testing.T) {

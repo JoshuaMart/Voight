@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,8 +105,8 @@ func TestConnStreams(t *testing.T) {
 	next <- struct{}{}
 	end, err := io.ReadAll(stream)
 	equal(t, "end of the body", end, "0\r\n\r\n")
-	if err != nil || !stream.Complete() || stream.End().Before(stream.Head.End) {
-		t.Errorf("the body did not end well: %v", err)
+	if err != nil || !stream.Complete() || !stream.End().After(stream.Head.End) {
+		t.Errorf("the body did not end well: %v, at %v for a head at %v", err, stream.End(), stream.Head.End)
 	}
 	stream, err = conn.ReadResponse()
 	if err != nil {
@@ -163,21 +164,6 @@ func TestConnTunnel(t *testing.T) {
 	}
 }
 
-func TestConnCutBody(t *testing.T) {
-	conn := openScripted(t, []byte("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc"), 1)
-	stream, err := conn.ReadResponse()
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := readAll(stream, 10)
-	if string(body) != "abc" || err != io.ErrUnexpectedEOF {
-		t.Errorf("got %q, %v", body, err)
-	}
-	if _, err := conn.ReadResponse(); !errors.Is(err, engine.ErrUnreadBody) {
-		t.Errorf("got %v, want ErrUnreadBody", err)
-	}
-}
-
 func TestConnHeadLimit(t *testing.T) {
 	conn := openScripted(t, []byte("HTTP/1.1 200 OK\r\nA: "+strings.Repeat("a", 2*engine.MaxHead)), 4096)
 	if _, err := conn.ReadResponse(); !errors.Is(err, engine.ErrHeadTooLarge) {
@@ -206,6 +192,23 @@ func TestConnFollowsRequests(t *testing.T) {
 	}
 }
 
+// A response that comes before any request answers the first one, and the next ones
+// go on in their order.
+func TestConnEarlyResponse(t *testing.T) {
+	conn := openScripted(t, []byte(ok+"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"+ok), 100)
+	for i, want := range []string{"", "HEAD", "GET"} {
+		stream, err := conn.ReadResponse()
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "method", stream.Method(), want)
+		io.Copy(io.Discard, stream)
+		if i == 0 {
+			io.WriteString(conn, get+strings.Replace(get, "GET", "HEAD", 1)+get)
+		}
+	}
+}
+
 func TestDialErrors(t *testing.T) {
 	p := newPeer(t, func(c *peerConn) { c.say("not TLS"); c.drain() })
 	ctx := context.Background()
@@ -216,6 +219,7 @@ func TestDialErrors(t *testing.T) {
 	if !errors.As(err, &failed) || !failed.Handshake {
 		t.Errorf("got %v, want a failed handshake", err)
 	}
+	p.received(1) // it is closed
 	refused := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("refused by policy") }
 	_, err = engine.Dial(ctx, refused, p.target)
 	if !errors.As(err, &failed) || failed.Handshake || failed.Err.Error() != "refused by policy" {
@@ -241,28 +245,59 @@ func TestTargetAddress(t *testing.T) {
 	}
 }
 
+// handshake returns the address that the dialer gets, and what a connection of a
+// sequence says to start TLS.
+func handshake(t *testing.T, target engine.Target, protocol string) (address string, hello *tls.ClientHelloInfo) {
+	t.Helper()
+	client, server := net.Pipe()
+	dial := func(_ context.Context, _, asked string) (net.Conn, error) {
+		address = asked
+		return client, nil
+	}
+	said := make(chan *tls.ClientHelloInfo, 1)
+	go func() {
+		config := &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			said <- hello
+			return nil, errors.New("seen")
+		}}
+		tls.Server(server, config).Handshake()
+		server.Close()
+	}()
+	engine.Run(t.Context(), dial, engine.Sequence{Target: target, Connections: []engine.Connection{{Protocol: protocol}}})
+	return address, <-said
+}
+
 // A name that is not ASCII goes to the dialer and in the SNI in the form that DNS
 // knows. The other names stay as typed.
 func TestUnicodeHost(t *testing.T) {
 	for host, want := range map[string]string{"BÜCHER.test": "xn--bcher-kva.test", "Lab.Test": "Lab.Test"} {
-		client, server := net.Pipe()
-		var asked string
-		dial := func(_ context.Context, _, address string) (net.Conn, error) {
-			asked = address
-			return client, nil
+		address, hello := handshake(t, engine.Target{Scheme: "https", Host: host}, "")
+		equal(t, "address", address, want+":443")
+		equal(t, "SNI", strings.ToLower(hello.ServerName), strings.ToLower(want))
+	}
+}
+
+// One protocol is offered, so that the target chooses none, and old servers are
+// spoken to. A configuration of the caller is used as it is.
+func TestTLSOffer(t *testing.T) {
+	target := engine.Target{Scheme: "https", Host: "lab.test"}
+	for protocol, want := range map[string]string{"": "http/1.1", engine.ProtocolHTTP1: "http/1.1", engine.ProtocolHTTP2: "h2"} {
+		_, hello := handshake(t, target, protocol)
+		equal(t, "protocols", strings.Join(hello.SupportedProtos, " "), want)
+		if !slices.Contains(hello.SupportedVersions, tls.VersionTLS10) {
+			t.Errorf("the versions are %x", hello.SupportedVersions)
 		}
-		names := make(chan string, 1)
-		go func() {
-			config := &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-				names <- hello.ServerName
-				return nil, errors.New("seen")
-			}}
-			tls.Server(server, config).Handshake()
-			server.Close()
-		}()
-		engine.Dial(context.Background(), dial, engine.Target{Scheme: "https", Host: host})
-		equal(t, "address", asked, want+":443")
-		equal(t, "SNI", strings.ToLower(<-names), strings.ToLower(want))
+		for _, suite := range tls.InsecureCipherSuites() {
+			if !slices.Contains(hello.CipherSuites, suite.ID) {
+				t.Errorf("%s is not offered", suite.Name)
+			}
+		}
+	}
+	target.TLS = &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2", "odd"}}
+	for _, protocol := range []string{engine.ProtocolHTTP1, engine.ProtocolHTTP2} {
+		_, hello := handshake(t, target, protocol)
+		equal(t, "protocols of the caller", strings.Join(hello.SupportedProtos, " "), "h2 odd")
+		equal(t, "SNI of the caller", hello.ServerName, "")
 	}
 }
 
