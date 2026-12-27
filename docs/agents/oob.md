@@ -66,6 +66,6 @@ An interaction is shown as the request, the mail, or the question that it was, r
 
 - Hookd is not a target: its calls bypass the scope and the history. They use an ordinary `net/http` client, to the configured address only, without redirections nor the proxy of the environment.
 - `internal/hookd` is our own client. That of Hookd takes no context, follows redirections with the key, and skips in silence an interaction that it cannot read, which an acknowledgement would then erase.
-- The address and the key are in `hookd.json`, in the folder of Voight, set by `voight hookd set`. No route gives nor changes them, and no error names them. The daemon reads the file each time.
+- The address and the key are in `hookd.json`, in the folder of Voight, set by `voight hookd set`. No route gives nor changes them, and no error names them. The daemon reads the file each time. The start checks the server for 3 seconds at most, and tells the result without the address.
 - The server must be 1.5 or later, which has the cursor.
 - A [copy](store.md#secrets) of a project has no owner secret, and its hooks are `copied`: two readers would each take a part of the interactions.

@@ -97,7 +97,7 @@ func TestHookdCommand(t *testing.T) {
 	server := hookdtest.NewFake(t, false)
 	home := t.TempDir()
 	d := start(t, home)
-	contains(t, d.log.String(), "OOB is off")
+	contains(t, d.log.String(), "- OOB         off", "voight hookd set ADDRESS")
 	out, _ := d.voight(0, "", "hookd")
 	contains(t, out, "no Hookd server is set")
 	url, _ := lab(t, found)
@@ -122,6 +122,16 @@ func TestHookdCommand(t *testing.T) {
 	// Neither an error nor an answer has what is private.
 	_, wrong := d.voight(1, "another-key\n", "hookd", "set", server.Address)
 	broken := []string{out, failure, sent, waited, listed, wrong}
+
+	// The start tells whether the server answers and takes the key, and goes on if not.
+	d.stop()
+	wrongKey := start(t, home)
+	contains(t, wrongKey.log.String(), "! OOB         a Hookd server is set, but the check failed", "Hookd refuses the key", "to check it again: voight hookd")
+	wrongKey.voight(0, server.Key, "hookd", "set", server.Address)
+	wrongKey.stop()
+	d = start(t, home)
+	contains(t, d.log.String(), "✓ OOB         the Hookd server answers")
+	broken = append(broken, wrongKey.log.String())
 	if err := os.WriteFile(file, []byte(`{"address":"http://a.test","key":"half-a-key`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +140,7 @@ func TestHookdCommand(t *testing.T) {
 	_, refused := d.voight(1, "", "send", url+"/{{oob}}")
 	d.stop()
 	again := start(t, home)
-	contains(t, again.log.String(), "warning: OOB is off", "voight hookd set")
+	contains(t, again.log.String(), "! OOB         off: ", "voight hookd set")
 	d.voight(0, "", "hookd", "remove")
 	d.voight(1, "", "hookd", "remove")
 	d.voight(2, "", "hookd", "set")

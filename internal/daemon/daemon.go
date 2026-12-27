@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/JoshuaMart/voight/internal/api"
-	"github.com/JoshuaMart/voight/internal/hookd"
 	"github.com/JoshuaMart/voight/internal/proxy"
 	"github.com/JoshuaMart/voight/internal/service"
 	"github.com/JoshuaMart/voight/web"
@@ -48,6 +47,8 @@ type Options struct {
 	Settings service.ConfigureRequest
 	// Log receives a few lines for the owner. No secret goes there.
 	Log io.Writer
+	// Colors is for a Log that is a terminal.
+	Colors bool
 }
 
 // Run runs the daemon until ctx ends, then stops it cleanly: what is being sent
@@ -98,7 +99,8 @@ func Run(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return err
 	}
-	if _, err := s.Configure(ctx, service.Owner, o.Settings); err != nil {
+	configured, err := s.Configure(ctx, service.Owner, o.Settings)
+	if err != nil {
 		return err
 	}
 
@@ -123,33 +125,10 @@ func Run(ctx context.Context, o Options) (err error) {
 		return err
 	}
 	defer os.Remove(o.Home.path("daemon.json"))
-	fmt.Fprintf(o.Log, "Voight listens on %s, project %s (%s)\n", address, project.Name, project.Path)
-	fmt.Fprintln(o.Log, "the interface: \"voight ui\" opens it in your browser")
-	if project.Recovered > 0 {
-		fmt.Fprintf(o.Log, "sequences that a crash interrupted: %d, their exchanges say \"interrupted\"\n", project.Recovered)
-	}
-	if project.RecoveredBrowser > 0 {
-		fmt.Fprintf(o.Log, "connections of the browser that a crash cut: %d\n", project.RecoveredBrowser)
-	}
-	switch hooks, err := o.Home.Hookd(); {
-	case err != nil:
-		fmt.Fprintf(o.Log, "warning: OOB is off: %s\n", err)
-	case hooks == (hookd.Config{}):
-		fmt.Fprintln(o.Log, "OOB is off: \"voight hookd set ADDRESS\" sets the Hookd server that receives the callbacks")
-	default:
-		fmt.Fprintln(o.Log, "OOB is on: a Hookd server is set")
-	}
-	for _, warning := range project.Warnings {
-		fmt.Fprintf(o.Log, "warning: %s\n", warning)
-	}
-
+	out := screen{o.Log, o.Colors}
+	o.started(ctx, out, address.String(), project, configured.Settings, browsers)
 	if browsers != nil {
-		at := browsers.Addr().(*net.TCPAddr)
-		fmt.Fprintf(o.Log, "the live proxy listens on %s: \"voight proxy certificate\" tells how to connect a browser\n", at)
-		if !at.IP.IsLoopback() {
-			fmt.Fprintln(o.Log, "warning: other machines can use the proxy, and their traffic is recorded here")
-		}
-		go watch(ctx, s, o.Log)
+		go watch(ctx, s, out)
 	}
 
 	select {
@@ -157,7 +136,7 @@ func Run(ctx context.Context, o Options) (err error) {
 		return err
 	case <-ctx.Done():
 	}
-	fmt.Fprintln(o.Log, "Voight stops")
+	fmt.Fprintln(o.Log, "\nVoight stops") // after the ^C of the terminal
 	stopped := s.Stop()
 	ending, cancel := context.WithTimeout(context.Background(), stopTimeout)
 	defer cancel()
@@ -166,7 +145,7 @@ func Run(ctx context.Context, o Options) (err error) {
 
 // watch tells when the traffic of the browser is no longer recorded, and when it
 // is again.
-func watch(ctx context.Context, s *service.Service, log io.Writer) {
+func watch(ctx context.Context, s *service.Service, out screen) {
 	ticker := time.NewTicker(watchEvery)
 	defer ticker.Stop()
 	failing := false
@@ -179,10 +158,10 @@ func watch(ctx context.Context, s *service.Service, log io.Writer) {
 		r := s.Recording()
 		switch now := r.Failing != ""; {
 		case now && !failing:
-			fmt.Fprintf(log, "RECORDING STOPPED: %s. The browser goes on, and what it does is lost once the memory is full\n", r.Failing)
+			fmt.Fprintf(out, "%s: %s. The browser goes on, and what it does is lost once the memory is full\n", out.paint(red, "RECORDING STOPPED"), r.Failing)
 			failing = true
 		case !now && failing:
-			fmt.Fprintln(log, "recording again: \"voight proxy\" tells what is missing, if anything")
+			fmt.Fprintf(out, "%s: \"voight proxy\" tells what is missing, if anything\n", out.paint(green, "recording again"))
 			failing = false
 		}
 	}

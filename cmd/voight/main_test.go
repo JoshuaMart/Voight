@@ -82,11 +82,7 @@ func start(t *testing.T, home string, args ...string) *daemonProcess {
 			}
 		}
 	})
-	last := "the live proxy listens on" // what a crash left comes before
-	if slices.Contains(args, daemon.NoProxy) {
-		last = "Voight listens on"
-	}
-	waitFor(t, "the daemon", func() bool { return strings.Contains(d.log.String(), last) })
+	waitFor(t, "the daemon", func() bool { return strings.Contains(d.log.String(), "Ctrl-C stops Voight") }) // the last line
 	return d
 }
 
@@ -266,7 +262,7 @@ func TestCommands(t *testing.T) {
 	_, failure := d.voight(1, "", "search")
 	contains(t, failure, "not running")
 	d = start(t, d.home)
-	contains(t, d.log.String(), "project second")
+	contains(t, d.log.String(), "Project     second")
 	if token, _ := os.ReadFile(filepath.Join(d.home, "token")); strings.Contains(d.log.String(), strings.TrimSpace(string(token))) {
 		t.Error("the token is in the log")
 	}
@@ -364,7 +360,7 @@ func TestKill(t *testing.T) {
 	contains(t, failure, "not running")
 
 	d = start(t, d.home)
-	waitFor(t, "the recovery", func() bool { return strings.Contains(d.log.String(), "a crash interrupted: 1,") })
+	waitFor(t, "the recovery", func() bool { return strings.Contains(d.log.String(), "a crash interrupted: 1\n") })
 	out, _ := d.voight(0, "", "search")
 	contains(t, out, "e1  GET "+url+"/before  200", "e2  GET "+url+"/first  200", "e3  GET "+url+"/second  500", "e4  GET "+url+"/third  no response", "ended by: interrupted")
 	out, _ = d.voight(0, "", "read", "e2", "--raw")
@@ -595,7 +591,7 @@ func TestNewerProject(t *testing.T) {
 	d.stop()
 	_, failure = d.voight(1, "", "serve", "--listen", "127.0.0.1:0", "--proxy", "off", "--project", "newer")
 	contains(t, failure, "newer.db", "update Voight")
-	contains(t, start(t, d.home).log.String(), "project default")
+	contains(t, start(t, d.home).log.String(), "Project     default")
 }
 
 // The page for the owner has every command, and none that is gone.

@@ -29,14 +29,16 @@ L'agent et toi utilisez donc les mêmes opérations : ce qu'il fait, tu le vois 
 
 `voight serve` démarre le démon et le proxy, jusqu'à Ctrl-C. Les autres commandes lui parlent : voir [Utiliser Voight](utiliser.md#les-commandes). `voight ui` ouvre l'interface dans ton navigateur. `voight help` les résume, et `--json` donne une réponse pour un script.
 
-| Fichier de `~/.voight` | Contenu |
-| --- | --- |
-| `projects/` | Un fichier par projet |
-| `token` | Ton jeton. Il donne tous les droits : ne le partage pas |
-| `agents/` | Le jeton de chaque agent, et s'il lit les secrets en clair |
-| `hookd.json` | L'adresse et la clé de ton serveur Hookd |
-| `ui.html` | La page que `voight ui` ouvre. Elle contient ton jeton : ne la partage pas non plus |
-| `authority.pem` | L'autorité du proxy, avec sa clé privée. Qui l'a peut lire le HTTPS du navigateur qui l'accepte |
+Certains fichiers de `~/.voight` n'existent qu'une fois utiles :
+
+| Fichier de `~/.voight` | Contenu | Créé par |
+| --- | --- | --- |
+| `projects/` | Un fichier par projet | `voight serve` |
+| `token` | Ton jeton. Il donne tous les droits : ne le partage pas | `voight serve` |
+| `agents/` | Le jeton de chaque agent, et s'il lit les secrets en clair | `voight agents create` |
+| `hookd.json` | L'adresse et la clé de ton serveur Hookd | `voight hookd set` |
+| `ui.html` | La page que `voight ui` ouvre. Elle contient ton jeton : ne la partage pas non plus | `voight ui` |
+| `authority.pem` | L'autorité du proxy, avec sa clé privée. Qui l'a peut lire le HTTPS du navigateur qui l'accepte | `voight serve` |
 
 Tout ce dossier est lisible par toi seul. La variable `VOIGHT_HOME` en choisit un autre.
 

@@ -30,7 +30,7 @@ import (
 // proxyAddress is where the live proxy of a daemon listens.
 func (d *daemonProcess) proxyAddress() string {
 	d.t.Helper()
-	found := regexp.MustCompile(`live proxy listens on (\S+):`).FindStringSubmatch(d.log.String())
+	found := regexp.MustCompile(`Live proxy +(\S+)`).FindStringSubmatch(d.log.String())
 	if found == nil {
 		d.t.Fatalf("no proxy in\n%s", d.log)
 	}

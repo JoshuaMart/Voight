@@ -151,7 +151,7 @@ func start(t *testing.T) (program, home string, voight func(args ...string) *exe
 	}
 	t.Cleanup(func() { daemon.Process.Signal(syscall.SIGTERM); daemon.Wait() })
 	for lines := bufio.NewScanner(logs); proxy == nil && lines.Scan(); {
-		if found := regexp.MustCompile(`live proxy listens on (\S+):`).FindStringSubmatch(lines.Text()); found != nil {
+		if found := regexp.MustCompile(`Live proxy +(\S+)`).FindStringSubmatch(lines.Text()); found != nil {
 			proxy = &url.URL{Scheme: "http", Host: found[1]}
 		}
 	}

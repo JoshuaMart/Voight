@@ -22,6 +22,14 @@ La commande arrive dans `$(go env GOPATH)/bin`, qui doit être dans ton `PATH`. 
 voight serve --project demo --allow exemple.test
 ```
 
+Voight affiche alors l'état de chaque partie :
+
+| Signe | Sens |
+| --- | --- |
+| `✓` vert | En marche |
+| `-` gris | Pas réglé ou éteint, sans que ce soit un problème. L'OOB le reste tant que tu n'as pas donné de serveur [Hookd](briques/oob.md) |
+| `!` jaune | À regarder : Hookd ne répond pas, un arrêt brutal a coupé des échanges, ou d'autres machines peuvent utiliser le proxy |
+
 Laisse ce terminal ouvert : les autres commandes parlent à ce processus. Le projet est créé s'il n'existe pas. `--allow` limite Voight à un hôte. Ce [scope](briques/scope.md) reste dans le projet : au lancement suivant, il vaut encore sans l'option. `voight configure --allow ''` le retire, et tous les hôtes passent, comme dans un projet neuf. Sans `--project`, il reprend le dernier projet ouvert.
 
 Dans un second terminal, ouvre l'interface :

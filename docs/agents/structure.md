@@ -24,7 +24,7 @@ Module `github.com/JoshuaMart/voight`, lower case like the owner's other Go modu
 | `internal/api` | Transport only: decode, call the service, encode | `service`, `text` |
 | `internal/mcp` | The tools. Each one is a call of the API | The MCP SDK |
 | `cmd/voight` | The command line: a client of the API, and what starts the daemon | `daemon`, `mcp`, and the types of a call: `api`, `service`, `engine`, `edit`, `hookd`, `proxy`, `text` |
-| `internal/daemon` | The life of the process: folder, lock, token, authority, start, stop | `service`, `api`, `proxy`, `hookd`, `web` |
+| `internal/daemon` | The life of the process: folder, lock, token, authority, start, stop, and what the terminal of the owner shows | `service`, `api`, `proxy`, `hookd`, `web` |
 | `bench/` | Vulnerable labs that the tests attack, under the license of Voight, or its own beside it | What its test needs |
 | `web/` | The interface, and the Go handler that serves its files, embedded | The API, over HTTP. The handler: standard library |
 

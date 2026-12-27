@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -76,17 +75,7 @@ func (c *cli) hookd(ctx context.Context, flags *flag.FlagSet, args []string) err
 }
 
 func (c *cli) checkHookd(ctx context.Context, config hookd.Config) error {
-	client, err := hookd.New(config)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if err := client.Check(ctx); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = errors.New("Hookd cannot be reached: it takes too long to answer")
-		}
+	if err := daemon.CheckHookd(ctx, config, 20*time.Second); err != nil {
 		return err
 	}
 	fmt.Fprintln(c.stdout, "it answers, and takes the key")
@@ -95,18 +84,16 @@ func (c *cli) checkHookd(ctx context.Context, config hookd.Config) error {
 
 // secret reads a line of the input, without showing it when it is typed.
 func (c *cli) secret(ctx context.Context, question string) (string, error) {
-	if file, isFile := c.stdin.(*os.File); isFile {
-		if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
-			fmt.Fprint(c.stderr, question)
-			echo := func(how string) {
-				command := exec.Command("stty", how)
-				command.Stdin = file
-				command.Run() // without it, the line shows
-			}
-			echo("-echo")
-			defer fmt.Fprintln(c.stderr)
-			defer echo("echo")
+	if isTerminal(c.stdin) {
+		fmt.Fprint(c.stderr, question)
+		echo := func(how string) {
+			command := exec.Command("stty", how)
+			command.Stdin = c.stdin
+			command.Run() // without it, the line shows
 		}
+		echo("-echo")
+		defer fmt.Fprintln(c.stderr)
+		defer echo("echo")
 	}
 	type line struct {
 		text string

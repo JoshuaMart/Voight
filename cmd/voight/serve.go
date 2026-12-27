@@ -4,6 +4,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"runtime"
 
@@ -23,8 +25,23 @@ func (c *cli) serve(ctx context.Context, flags *flag.FlagSet, args []string) err
 		return err
 	}
 	return daemon.Run(ctx, daemon.Options{
-		Home: home, Address: *address, Proxy: *through, Project: *project, Settings: settings(allowed, excluded, *rate), Log: c.stderr,
+		Home: home, Address: *address, Proxy: *through, Project: *project, Settings: settings(allowed, excluded, *rate), Log: c.stderr, Colors: colors(c.stderr),
 	})
+}
+
+// colors tells whether what is written there is read on a terminal that has them.
+func colors(w io.Writer) bool {
+	return isTerminal(w) && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+}
+
+// isTerminal takes the input or an output.
+func isTerminal(stream any) bool {
+	file, isFile := stream.(*os.File)
+	if !isFile {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // ui opens the interface. The address with the token is in a private file: on the
