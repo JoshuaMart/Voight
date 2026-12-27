@@ -530,7 +530,7 @@ func (v *reader) apply(ctx context.Context, stored *store.Request, host, name, m
 	return request, applied, nil
 }
 
-var signIn = regexp.MustCompile(`(?i)log-?in|sign-?in|sso|oauth|/auth|session`)
+var signIn = regexp.MustCompile(`(?i)log[-_]?in|sign[-_]?in|sso|oauth|/auth|session`)
 
 // judge looks for the end of a session in the answer to an identity.
 func (v *reader) judge(ctx context.Context, applied *Applied, exchange int64) error {

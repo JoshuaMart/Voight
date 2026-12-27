@@ -2,6 +2,7 @@ package mask
 
 import (
 	"bytes"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,6 +71,19 @@ func unescape(text []byte) (plain []byte, all places) {
 	}
 	return append(plain, text[copied:]...), all
 }
+
+// cutEscape is an escape without its end, as [escape] reads them. The first half of a
+// character on two is one too.
+var cutEscape = regexp.MustCompile(`(?:%[0-9a-fA-F]?|&(?:#[xX]?[0-9a-fA-F]*|[a-z]*)|` +
+	`\\(?:x[0-9a-fA-F]?|u[0-9a-fA-F]{0,3}|u[dD][89abAB][0-9a-fA-F]{2}(?:\\(?:u[0-9a-fA-F]{0,3})?)?)?)$`)
+
+// unfinished returns the size of the escape that the end of a text cuts, or 0.
+func unfinished(text []byte) int {
+	return len(cutEscape.Find(text[max(0, len(text)-longestEscape):]))
+}
+
+// longestEscape is the size of a character on two, in JSON.
+const longestEscape = 12
 
 // escape appends what the escape at the start of a text stands for. size is that
 // of the escape, 0 when there is none.

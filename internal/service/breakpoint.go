@@ -221,7 +221,7 @@ func (h *hold) tell(e HoldEvent) {
 }
 
 // on returns what holds a request, or nil when no breakpoint wants it.
-func (b *breaks) on(host, method, path string) proxy.Pause {
+func (b *breaks) on(project context.Context, host, method, path string) proxy.Pause {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	at := slices.IndexFunc(b.holds, func(h *hold) bool { return h.when.Accepts(host, method, path) })
@@ -229,7 +229,13 @@ func (b *breaks) on(host, method, path string) proxy.Pause {
 		return nil
 	}
 	h := b.holds[at]
-	return func(ctx context.Context, request proxy.Paused) proxy.Released { return b.pause(ctx, h, request) }
+	return func(ctx context.Context, request proxy.Paused) proxy.Released {
+		released := b.pause(ctx, h, request)
+		if project.Err() != nil {
+			<-ctx.Done() // it follows, and may be late: nothing leaves for a project that closes
+		}
+		return released
+	}
 }
 
 func (b *breaks) pause(ctx context.Context, h *hold, request proxy.Paused) proxy.Released {

@@ -344,6 +344,28 @@ func TestAnswerCutInASecret(t *testing.T) {
 	}
 }
 
+// The end of a cookie is often an escape, which the cut may split.
+func TestAnswerCutInAnEscape(t *testing.T) {
+	const session, half = "Zk3v9QpL7xW2mT8=", "Zk3v9QpL7xW2mT8"
+	for _, end := range []string{"%", "%3", `\u00`, "&#6"} {
+		s := newTest(t)
+		target, pieces := pushing(t)
+		pieces <- "HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nyou are " + half + end
+		close(pieces)
+		mustSend(t, s, rawRequest(target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: session="+session+"\r\n\r\n"))
+		v, err := s.Read(t.Context(), agent, ReadRequest{ID: "e1", Side: "response"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := shown(v.Response.Body); got != "you are [secret:cut]" {
+			t.Errorf("%s: got %q", end, got)
+		}
+		if strings.Contains(exported(t, s, agent), half) {
+			t.Errorf("%s: the copy has the session", end)
+		}
+	}
+}
+
 // The offset of a notice is one of the bytes that its reader gets.
 func TestNoticesFollowTheMask(t *testing.T) {
 	s, l := newTest(t), newLab(t, response("", "ok"))

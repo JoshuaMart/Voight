@@ -456,3 +456,44 @@ func FuzzApply(f *testing.F) {
 		}
 	})
 }
+
+// A value cannot end its part without a word, whether it is new or not.
+func TestValueWithTheBoundary(t *testing.T) {
+	request := post("multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--b--")
+	for _, op := range []string{"add", "set"} {
+		got, _, err := apply(t, request, `{"op":"`+op+`","part":"form","name":"a","value":"x\r\n--b\r\ny"}`)
+		if err == nil || !strings.Contains(err.Error(), "has the boundary") {
+			t.Errorf("%s: got %q, %v", op, got, err)
+		}
+		if got, _, err := apply(t, request, `{"op":"`+op+`","part":"form","name":"a","value":"x\r\n--b\r\ny","raw":true}`); err != nil || !strings.Contains(got, "\r\n\r\nx\r\n--b\r\ny\r\n--b") {
+			t.Errorf("%s, raw: got %q, %v", op, got, err)
+		}
+	}
+}
+
+// A part may end right after its headers, without the line ending of the next delimiter.
+func TestPartWithoutContent(t *testing.T) {
+	const a, empty = "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n", "--b\r\nContent-Disposition: form-data; name=\"e\"\r\n\r\n"
+	for edits, want := range map[string]string{
+		`{"op":"set","part":"form","name":"e","value":"2"}`: a + empty + "2\r\n--b--",
+		`{"op":"set","part":"form","name":"e","value":""}`:  a + empty + "--b--",
+		`{"op":"remove","part":"form","name":"e"}`:          a + "--b--",
+	} {
+		got, _, err := apply(t, post("multipart/form-data; boundary=b", a+empty+"--b--"), edits)
+		if _, body, _ := strings.Cut(got, "\r\n\r\n"); body != want || err != nil {
+			t.Errorf("%s: got %q, %v", edits, body, err)
+		}
+	}
+}
+
+// Servers read a name that the standard would want between quotes.
+func TestNameWithoutQuotes(t *testing.T) {
+	for head, want := range map[string]string{
+		`name=a[]`: "a%5B%5D=1", `x; Name = "a;\"b[" ; name=c; y=[]`: "a%3B%22b%5B=1", `name="a"; filename*=x; z=[`: "a=1",
+	} {
+		request := post("multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; "+head+"\r\n\r\n1\r\n--b--")
+		if got, losses, err := apply(t, request, `{"op":"convert","to":"form"}`); err != nil || len(losses) > 0 || !strings.HasSuffix(got, "\r\n\r\n"+want) {
+			t.Errorf("%s: got %q, %v, %v", head, got, losses, err)
+		}
+	}
+}

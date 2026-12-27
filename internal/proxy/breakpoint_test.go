@@ -345,3 +345,29 @@ func TestCheckRequest(t *testing.T) {
 		t.Error("no error")
 	}
 }
+
+// A request released while the proxy is closing a connection that the target ended goes
+// on another one too.
+func TestPauseEndsAsTheTargetCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newStillLab(t)
+		d := l.desk()
+		l.secure("a.test:443", nil, func(conn net.Conn) {
+			r := bufio.NewReader(conn)
+			first := strings.Contains(hear(r, "\r\n\r\n"), "/first")
+			io.WriteString(conn, okay)
+			if first {
+				closeWrite(conn) // it reads nothing more: the proxy takes a while to close
+			}
+			<-t.Context().Done()
+		})
+		b := l.secured("a.test:443", "a.test")
+		b.say("GET /first HTTP/1.1\r\n\r\n")
+		b.expect(okay)
+		b.say("GET /held HTTP/1.1\r\n\r\n")
+		next(t, d.came)
+		synctest.Wait()
+		d.answers <- nil
+		b.expect(okay)
+	})
+}

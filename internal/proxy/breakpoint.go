@@ -129,11 +129,12 @@ func (c *client) pause(hold Pause, request Paused) (released Released, left bool
 	return released, left
 }
 
-// spent reports whether the target ended the connection with nothing left to say.
+// spent reports whether the target ended the connection with nothing left to say. The
+// proxy may still be closing it.
 func (u *upstream) spent() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.over && len(u.waiting) == 0 && !u.receiving && !u.tunnel
+	return (u.over || u.outcome != "") && len(u.waiting) == 0 && !u.receiving && !u.tunnel
 }
 
 // reopen connects again to a target that closed while a request was held: many do so

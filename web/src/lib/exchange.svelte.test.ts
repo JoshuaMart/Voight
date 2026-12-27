@@ -94,3 +94,15 @@ test('what a replay changed is read once, and again in another project', async (
 	await changesOf('e2', 'e1');
 	expect(await asked()).toEqual(['raw e1', 'raw e2']);
 });
+
+test('an exchange of another project that looks the same is read', async () => {
+	daemon.exchanges = { e1: { at: '2020-01-01T00:00:00Z', status: 200, response_size: 5 } };
+	let id = $state('e1');
+	show(() => id);
+	expect((await asked()).length).toBe(5);
+	id = ''; // as the page of the held requests does when the project changes
+	await asked();
+	daemon.exchanges = { e1: { at: '2020-01-02T00:00:00Z', status: 200, response_size: 5 } };
+	id = 'e1';
+	expect((await asked()).length).toBe(5);
+});

@@ -498,3 +498,16 @@ func TestIdentityStaysOnItsSite(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+// The page to sign in has many names, and an underscore in some.
+func TestDoubtOfASignInWithAnUnderscore(t *testing.T) {
+	s := newTest(t)
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", Hosts: []string{"127.0.0.1"}, Cookies: []string{"session=" + bobSession}}}})
+	for _, page := range []string{"/users/sign_in", "/log_in", "/login"} {
+		l := newLab(t, "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: "+page+"\r\n\r\n")
+		id := mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")).Exchanges[0].ID
+		if a := mustReplay(t, s, ReplayRequest{ID: id, As: []string{"bob"}}).As; !strings.Contains(a.Doubt, "sign in") {
+			t.Errorf("%s: got %+v", page, a)
+		}
+	}
+}

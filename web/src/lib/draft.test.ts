@@ -74,3 +74,11 @@ it('counts the bytes after the head', () => {
 });
 
 it('reads the host of a target that has a path', () => expect(hostOf('https://a.test:8443/b:1')).toBe('a.test'));
+
+it('sends the line ends of a value, and not the characters that show them', () => {
+	// A field shows its value with lineEnds, and gives back what was typed in it.
+	const typed = lineEnds('1\r\n', true).replace('1', '2');
+	expect(valueFor('form', typed)).toEqual({ value: '2%0D%0A', raw: true });
+	expect(valueFor('query', '{{bob.token.csrf}}\u240d')).toEqual({ value: '{{bob.token.csrf}}\r' });
+	expect(valueFor('json', '{\u240d\n"a": 1}')).toEqual({ value: '{\r\n"a": 1}', raw: true });
+});

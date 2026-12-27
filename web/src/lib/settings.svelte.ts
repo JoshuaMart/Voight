@@ -13,6 +13,7 @@ class Settings {
 	left = $state(0);
 	error = $state('');
 
+	#reading = false; // older changes are on their way
 	#turn = 0; // an answer older than the last change is not shown
 
 	async refresh() {
@@ -53,14 +54,29 @@ class Settings {
 	}
 
 	async more() {
-		const last = this.older.at(-1) ?? this.config?.changes?.at(-1);
-		if (!last) return;
+		if (this.#reading) return;
+		this.#reading = true;
 		try {
-			const { changes = [], changes_left = 0 } = await call<Configuration>('configure', { history: true, before: last.id });
-			[this.older, this.left] = [[...this.older, ...changes], changes_left];
+			const of = this.config?.project;
+			for (;;) {
+				const last = this.#last;
+				if (!last) return;
+				const { changes = [], changes_left = 0 } = await call<Configuration>('configure', { history: true, before: last });
+				if (of !== this.config?.project) return;
+				if (last !== this.#last) continue; // a new change pushed another one out of the first page
+				[this.older, this.left] = [[...this.older, ...changes], changes_left];
+				return;
+			}
 		} catch (e) {
 			this.error = (e as Error).message;
+		} finally {
+			this.#reading = false;
 		}
+	}
+
+	/** The oldest change that is listed. */
+	get #last() {
+		return (this.older.at(-1) ?? this.config?.changes?.at(-1))?.id;
 	}
 
 	#take(config: Configuration) {

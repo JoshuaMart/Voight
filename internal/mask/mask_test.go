@@ -296,3 +296,25 @@ func BenchmarkMask(b *testing.B) {
 		}
 	})
 }
+
+// The cut may be inside an escape, whose start is not a character of the text.
+func TestCutInsideAnEscape(t *testing.T) {
+	for secret, texts := range map[string][]string{
+		"0123456789abcde=": {"0123456789abcde%3D", `0123456789abcde\u003d`, `0123456789abcde\x3d`, "0123456789abcde&#61;", "0123456789abcde&#x3d;", "0123456789abcde%253D"},
+		"0123456789abcde<": {"0123456789abcde&lt;", "0123456789abcde&#60;"},
+		"0123456789abcde😀": {`0123456789abcde\ud83d\ude00`},
+	} {
+		x := New()
+		x.Add("a", secret)
+		for _, text := range texts {
+			for size := MinLength; size < len(text); size++ {
+				if got := string(x.Mask([]byte(text[:size]), true).Bytes); got != "[secret:cut]" {
+					t.Errorf("%s: got %s", text[:size], got)
+				}
+			}
+			if got := string(x.Mask([]byte(text), true).Bytes); got != "[secret:a]" {
+				t.Errorf("%s: got %s", text, got)
+			}
+		}
+	}
+}

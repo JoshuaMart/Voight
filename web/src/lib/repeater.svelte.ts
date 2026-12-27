@@ -92,7 +92,14 @@ export class Tab {
 		}
 	}
 
+	/** What is typed from now on is another change. */
+	#typed() {
+		clearTimeout(this.#typing);
+		this.#typing = undefined;
+	}
+
 	#keep() {
+		this.#typed();
 		this.past = [...this.past.slice(-99), { edits: this.edits, raw: this.raw, protocol: this.protocol }];
 		this.dirty = true;
 		this.#lacking = false;
@@ -101,8 +108,7 @@ export class Tab {
 	/** Waits for the changes asked so far. */
 	async settled() {
 		if (this.#typing) {
-			clearTimeout(this.#typing);
-			this.#typing = undefined;
+			this.#typed();
 			this.load();
 		}
 		await this.#last;
@@ -197,6 +203,8 @@ export class Tab {
 			const before = this.past.at(-1);
 			if (!before) return;
 			Object.assign(this, before);
+			this.#typed();
+			this.dirty = true;
 			this.#lacking = false;
 			this.past = this.past.slice(0, -1);
 			this.draft = await this.#ask();

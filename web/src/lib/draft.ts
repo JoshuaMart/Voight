@@ -61,8 +61,9 @@ function isValue(text: string) {
 // text between braces is a test of template injection.
 const name = /\{\{(?:oob(?:\.(?:https?|smtp))?(?:\.\d{1,4}[mhd])?|[\w-]+\.(?:(?:cookie|set-cookie|authorization|proxy-authorization)(?:\.[^{}\r\n]+)?|(?:header|token)\.[^{}\r\n]+))\}\}/;
 
-/** The value of an edit, for what is typed in the place of a field. */
-export function valueFor(part: string, text: string, multipart = false): Pick<Edit, 'value' | 'raw'> {
+/** The value of an edit, for what is typed in the place of a field, which shows it with [lineEnds]. */
+export function valueFor(part: string, typed: string, multipart = false): Pick<Edit, 'value' | 'raw'> {
+	const text = fromLineEnds(typed, true);
 	// The daemon encodes the value of a name such as {{bob.token.csrf}} for its place, and
 	// only in a value that it encodes.
 	const named = name.test(text);
@@ -71,8 +72,7 @@ export function valueFor(part: string, text: string, multipart = false): Pick<Ed
 		if (!isValue(text)) return { value: text };
 		return named ? { value: JSON.parse(text) } : { value: text.trim(), raw: true }; // JSON.parse would round a large number
 	}
-	const value = fromLineEnds(text, true);
-	return part === 'header' && /[\r\n]/.test(value) ? { value, raw: true } : { value };
+	return part === 'header' && /[\r\n]/.test(text) ? { value: text, raw: true } : { value: text };
 }
 
 /** The edits that give a request another path, with its query. */

@@ -400,7 +400,7 @@ func (l *link) askPing() <-chan struct{} {
 // read passes on what the peer says, until the end of the connection, which it
 // returns.
 func (l *link) read(source io.Reader) error {
-	reader := bufio.NewReaderSize(source, idleSize)
+	reader := &watched{Reader: bufio.NewReaderSize(source, idleSize)}
 	if !l.client {
 		got := make([]byte, len(preface))
 		if n, err := io.ReadFull(reader, got); err != nil {
@@ -442,6 +442,9 @@ func (l *link) read(source io.Reader) error {
 			l.control(func(f *http2.Framer) { f.WriteRSTStream(ofStream.StreamID, ofStream.Code) })
 			l.handler.reset(ofStream.StreamID, uint32(ofStream.Code), now)
 			continue
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) && !reader.ended {
+			return linkError(http2.ErrCodeFrameSize, "%s on stream %d is too short for its flags", header.Type, header.StreamID)
 		}
 		if err != nil {
 			return readError(framer, err)
@@ -508,6 +511,19 @@ func (l *link) read(source io.Reader) error {
 		}
 		open.stream = 0
 	}
+}
+
+// A watched reader tells whether it failed. The framer gives the same error for a frame
+// that the end of the connection cuts, and for a whole one that lacks a field.
+type watched struct {
+	*bufio.Reader
+	ended bool
+}
+
+func (w *watched) Read(p []byte) (int, error) {
+	n, err := w.Reader.Read(p)
+	w.ended = w.ended || err != nil
+	return n, err
 }
 
 // readError tells a frame that cannot be read from a connection that ended.

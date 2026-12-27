@@ -37,9 +37,10 @@ export class Shown {
 	}
 
 	// The exchange at each change of the project, and its bytes only if it changed itself.
+	// Its date tells it from the one that has its identifier in another project.
 	async #load(asked: string, signal: AbortSignal) {
 		const r = await call<Reading>('read', { id: asked }, signal);
-		const now = JSON.stringify([r.exchange.id, r.exchange.outcome, r.exchange.request_size, r.exchange.response_size, r.exchange.status]);
+		const now = JSON.stringify([r.exchange.id, r.exchange.at, r.exchange.outcome, r.exchange.request_size, r.exchange.response_size, r.exchange.status]);
 		if (now !== this.#seen) {
 			const part = (side: string, view: string) => call<Reading>('read', { id: asked, side, view, length: most }, signal);
 			const side = async (name: 'request' | 'response'): Promise<Read> => {

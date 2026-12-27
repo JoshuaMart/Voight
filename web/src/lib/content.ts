@@ -61,7 +61,22 @@ export function isJSON(text: string) {
 }
 
 /** The parts of a JSON document, as they are written. */
-export const jsonTokens = (text: string): string[] => text.match(/"(?:[^"\\]|\\.)*"|[{}[\],:]|[^\s{}[\],:"]+/g) ?? [];
+export function jsonTokens(text: string): string[] {
+	const out: string[] = [];
+	for (let at = 0, end = 0; at < text.length; at = end) {
+		end = at + 1;
+		if (text[at] === '"') {
+			// A regular expression fails on a text of some megabytes.
+			while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+			end++;
+		} else if (blank.includes(text[at])) continue;
+		else if (!marks.includes(text[at])) while (end < text.length && !marks.includes(text[end]) && !blank.includes(text[end]) && text[end] !== '"') end++;
+		out.push(text.slice(at, end));
+	}
+	return out;
+}
+
+const [marks, blank] = ['{}[],:', ' \t\r\n'];
 
 /**
  * Indents a JSON document, or returns nothing if it is not one. The values keep their

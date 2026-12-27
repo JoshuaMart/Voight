@@ -85,6 +85,10 @@ type span struct {
 // may be the start of a pattern there is one too.
 func (x *Index) find(text []byte, cut bool) (all []span) {
 	h := hashes{index: x, text: text}
+	whole := len(text)
+	if cut {
+		whole -= unfinished(text)
+	}
 	start := uint64(0)
 	for i, c := range text {
 		start = (start<<8 | uint64(c)) & (1<<(8*MinLength) - 1)
@@ -97,7 +101,7 @@ func (x *Index) find(text []byte, cut bool) (all []span) {
 		if len(lengths) == 0 {
 			continue
 		}
-		if cut && at+lengths[0].n > len(text) {
+		if cut && at+lengths[0].n > whole {
 			all = append(all, span{start: at, end: len(text), label: -1})
 		}
 		before := uint64(0)

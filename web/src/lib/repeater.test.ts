@@ -318,3 +318,27 @@ test('bytes in which no request is found say how the connection ended', async ()
 	await sent;
 	expect([tab.error, tab.sends]).toEqual(['No request was found in these bytes. The connection ended: timeout', []]);
 });
+
+test('a request that is undone after its send is still to send', async () => {
+	const tab = fromExchange();
+	tab.apply(edit('1'));
+	await drafted();
+	const sent = tab.send();
+	(await asked('replay')).answer({ exchanges: [{ id: 'e2' }] });
+	await sent;
+	expect(tab.dirty).toBe(false);
+	tab.undo();
+	await drafted();
+	expect([tab.edits, tab.dirty]).toEqual([[], true]);
+});
+
+test('what is typed right after an undo can be undone', async () => {
+	const tab = fromExchange();
+	tab.raw = { text: 'GET /a' };
+	tab.write('GET /ab');
+	tab.undo();
+	await drafted();
+	expect(tab.raw?.text).toBe('GET /a');
+	tab.write('GET /ac');
+	expect(tab.past.length).toBe(1);
+});

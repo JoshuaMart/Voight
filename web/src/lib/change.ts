@@ -61,26 +61,30 @@ class Values extends Map<string, Value> {
 function leaves(text: string): Values {
 	const tokens = jsonTokens(text);
 	const out = new Values();
-	let next = 0;
-	const read = (at: string) => {
+	// The arrays and the objects around a value. A document may be deeper than calls can be.
+	const around: { at: string; object: boolean; index: number }[] = [];
+	for (let next = 0, at = ''; ; ) {
 		const token = tokens[next++];
-		const [object, end] = [token === '{', token === '{' ? '}' : ']'];
-		if (token !== '{' && token !== '[') return out.put(at, token, token[0] === '"' ? JSON.parse(token) : token);
-		if (tokens[next] === end) {
+		const end = token === '{' ? '}' : token === '[' ? ']' : '';
+		if (end && tokens[next] !== end) around.push({ at, object: token === '{', index: 0 });
+		else {
+			if (end) next++;
+			out.put(at, token + end, token[0] === '"' ? JSON.parse(token) : token + end);
+			while (around.length > 0 && tokens[next] !== ',') {
+				around.pop();
+				next++;
+			}
+			if (around.length === 0) return out;
 			next++;
-			return out.put(at, token + end, token + end);
+			around.at(-1)!.index++;
 		}
-		for (let i = 0; ; i++) {
-			if (object) {
-				const name = JSON.parse(tokens[next]);
-				next += 2; // with its colon
-				read(at ? `${at}.${name}` : name);
-			} else read(`${at}[${i}]`);
-			if (tokens[next++] === end) return;
-		}
-	};
-	read('');
-	return out;
+		const inside = around.at(-1)!;
+		if (inside.object) {
+			const name = JSON.parse(tokens[next]);
+			next += 2; // with its colon
+			at = inside.at ? `${inside.at}.${name}` : name;
+		} else at = `${inside.at}[${inside.index}]`;
+	}
 }
 
 /** The parameters of a query or of a form. */
@@ -141,7 +145,7 @@ export function changes(before: string, after: string): Change[] {
 		const form = (r: Request) => r.headers.get('content-type')?.includes('x-www-form-urlencoded');
 		const inside = isJSON(a.body) && isJSON(b.body) ? between('body', leaves(a.body), leaves(b.body))
 			: form(a) && form(b) ? between('body', parameters(a.body), parameters(b.body)) : [];
-		out.push(...(inside.length > 0 ? inside : [{ where: 'body', before: a.body, after: b.body }]));
+		return out.concat(inside.length > 0 ? inside : [{ where: 'body', before: a.body, after: b.body }]);
 	}
 	return out;
 }

@@ -58,3 +58,19 @@ describe('what a replay changed', () => {
 		expect(said(first, listing)).toBe('over HTTP/2');
 	});
 });
+
+describe('a large body', () => {
+	const request = (body: string) => 'POST / HTTP/1.1\r\n\r\n' + body;
+	it('has as many changes as it needs', () => {
+		const numbers = (n: number) => request(JSON.stringify(Array.from({ length: 200_000 }, (_, i) => i + n)));
+		expect(changes(numbers(0), numbers(1)).length).toBe(200_000);
+	});
+	it('may have a long text', () => {
+		const text = (end: string) => request(JSON.stringify({ a: 'x"\\'.repeat(3_000_000) + end }));
+		expect(changes(text('1'), text('2')).map((c) => c.where)).toEqual(['body a']);
+	});
+	it('may be deep', () => {
+		const deep = (value: string) => request('['.repeat(20_000) + value + ']'.repeat(20_000));
+		expect(changes(deep('1'), deep('2'))).toEqual([{ where: 'body ' + '[0]'.repeat(20_000), before: '1', after: '2' }]);
+	});
+});

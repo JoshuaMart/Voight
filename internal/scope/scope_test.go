@@ -141,3 +141,19 @@ func TestSharedHosts(t *testing.T) {
 		}
 	}
 }
+
+// A caller that had already gone takes nothing from the next one.
+func TestLimiterGivesBackAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var l Limiter
+		l.SetRate(1)
+		gone, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := l.Reserve(gone, "a", 1); err == nil {
+			t.Error("no error")
+		}
+		if wait, err := l.Reserve(t.Context(), "a", 1); wait != 0 || err != nil {
+			t.Errorf("the next one waited %v, %v", wait, err)
+		}
+	})
+}

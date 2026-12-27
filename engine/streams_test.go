@@ -1010,3 +1010,32 @@ func FuzzReadStreams(f *testing.F) {
 		}
 	})
 }
+
+// A frame too short for its flags is a fault of the peer, and not its end. A frame that
+// the end of the connection cuts is one.
+func TestShortFrame(t *testing.T) {
+	for name, frame := range map[string]string{
+		"headers with a priority": "\x00\x00\x01\x01\x24\x00\x00\x00\x01\x88",
+		"padded data":             "\x00\x00\x00\x00\x08\x00\x00\x00\x01",
+		"cut":                     "\x00\x00\x09\x01\x24\x00\x00\x00\x01\x88",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newStreamPeer(t, engine.SchemeHTTPS, func(p *streamPeer) {
+				p.next()
+				p.say(frame)
+				if name != "cut" {
+					p.drain() // the peer closes nothing
+				}
+			})
+			c := streams(t, p.target, engine.Submit{Fields: fieldsOf("GET", "/")}, engine.Read{Responses: 1, Timeout: 5 * time.Second})
+			var broken *engine.LinkError
+			if name == "cut" {
+				if c.Outcome != engine.OutcomeClosed {
+					t.Errorf("the connection ended with %s: %v", c.Outcome, c.Err)
+				}
+			} else if c.Outcome != engine.OutcomeFailed || !errors.As(c.Err, &broken) || broken.Code != "FRAME_SIZE_ERROR" {
+				t.Errorf("the connection ended with %s: %v", c.Outcome, c.Err)
+			}
+		})
+	}
+}

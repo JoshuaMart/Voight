@@ -96,7 +96,7 @@ func (s *Service) Route(host string) (*proxy.Route, error) {
 			defer p.mu.RUnlock()
 			return p.compiled
 		},
-		Break: func(method, path string) proxy.Pause { return p.breaks.on(r.host, method, path) },
+		Break: func(method, path string) proxy.Pause { return p.breaks.on(p.ctx, r.host, method, path) },
 		Open:  func(c proxy.Connection) proxy.Record { return liveRecord{p.store.Live(opened(c))} },
 		Unsent: func(c proxy.Connection, request []byte, reason string) {
 			p.store.Unsent(opened(c), request, reason)

@@ -125,6 +125,9 @@ func TestBreakpointOfAClosedProject(t *testing.T) {
 	if err := <-ended; !errors.Is(err, errProjectClosed) {
 		t.Errorf("the breakpoint ended with %v", err)
 	}
+	if got := l.bytes(); got != "" {
+		t.Errorf("the target received %q", got)
+	}
 }
 
 func TestBreakpointRefusals(t *testing.T) {

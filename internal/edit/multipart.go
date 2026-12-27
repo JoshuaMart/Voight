@@ -104,7 +104,7 @@ func disposition(lines []string) (name string, f *file) {
 		case "content-type":
 			contentType = value
 		case "content-disposition":
-			_, params, _ := mime.ParseMediaType(value)
+			params := parameters(value)
 			name = unescapeName(params["name"])
 			if filename, found := params["filename"]; found {
 				f = &file{name: unescapeName(filename)}
@@ -115,6 +115,50 @@ func disposition(lines []string) (name string, f *file) {
 		f.contentType = contentType
 	}
 	return name, f
+}
+
+// parameters reads those of a Content-Disposition. Servers accept more than the standard,
+// such as name=a[]: what it refuses is read as they do, and the first of a name counts.
+func parameters(value string) map[string]string {
+	if _, all, err := mime.ParseMediaType(value); err == nil {
+		return all
+	}
+	all := map[string]string{}
+	_, rest, _ := strings.Cut(value, ";")
+	for rest != "" {
+		name, after, found := strings.Cut(rest, "=")
+		if !found {
+			break
+		}
+		name = strings.ToLower(strings.TrimSpace(name[strings.LastIndexByte(name, ';')+1:]))
+		var text string
+		if quoted, is := strings.CutPrefix(strings.TrimLeft(after, " \t"), `"`); is {
+			text, rest = quotedText(quoted)
+			_, rest, _ = strings.Cut(rest, ";")
+		} else {
+			text, rest, _ = strings.Cut(after, ";")
+			text = strings.TrimSpace(text)
+		}
+		if _, known := all[name]; !known {
+			all[name] = text
+		}
+	}
+	return all
+}
+
+// quotedText reads a text until its closing quote, and returns what follows.
+func quotedText(s string) (text, rest string) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '"':
+			return b.String(), s[i+1:]
+		case s[i] == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\'):
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String(), ""
 }
 
 // The browsers write these three in a name, and nothing else.
@@ -158,11 +202,11 @@ func (e *Edit) multipart(content []byte, contentType string) ([]byte, error) {
 			return nil, err
 		}
 	}
+	mark, _ := boundary(contentType)
+	if bytes.Contains(value, []byte(mark)) && !e.Raw {
+		return nil, errors.New("the value has the boundary of the body: add raw to send it as it is")
+	}
 	if e.Op == opAdd {
-		mark, _ := boundary(contentType)
-		if bytes.Contains(value, []byte(mark)) && !e.Raw {
-			return nil, errors.New("the value has the boundary of the body: add raw to send it as it is")
-		}
 		at := bytes.Index(content, []byte("--"+mark)) // where the first part would be
 		if len(parts) > 0 {
 			at = parts[len(parts)-1].to
@@ -190,10 +234,20 @@ func (e *Edit) multipart(content []byte, contentType string) ([]byte, error) {
 	}
 	out := bytes.Clone(content)
 	for _, i := range slices.Backward(picked) {
-		if p := found[i]; e.Op == opSet {
-			out = slices.Replace(out, p.start, p.end, value...)
+		p := found[i]
+		// A part without content may leave no line ending to the delimiter that follows.
+		bare := content[p.to] == '-'
+		if e.Op == opSet {
+			text := value
+			if bare && len(value) > 0 {
+				text = append(slices.Clip(value), lineEnding(content[:p.start])...)
+			}
+			out = slices.Replace(out, p.start, p.end, text...)
 		} else {
 			from, to := p.from, p.to
+			if bare && from > 0 {
+				from += bytes.IndexByte(content[from:], '-') // it keeps that of this one
+			}
 			if from == 0 && to < len(content) && content[to] != '-' {
 				to += bytes.IndexByte(content[to:], '\n') + 1 // nothing is before the first one
 			}
@@ -201,4 +255,12 @@ func (e *Edit) multipart(content []byte, contentType string) ([]byte, error) {
 		}
 	}
 	return out, nil
+}
+
+// lineEnding is that of a text that ends with one.
+func lineEnding(text []byte) string {
+	if bytes.HasSuffix(text, []byte("\r\n")) {
+		return "\r\n"
+	}
+	return "\n"
 }

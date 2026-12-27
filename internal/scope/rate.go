@@ -33,9 +33,12 @@ func (l *Limiter) SetRate(perSecond float64) {
 // long it waited. When ctx ends first, the reservation is given back.
 func (l *Limiter) Reserve(ctx context.Context, host string, n int) (time.Duration, error) {
 	host = Host(host)
+	if ctx.Err() != nil {
+		return 0, context.Cause(ctx)
+	}
 	wait, b := l.take(host, n, time.Now())
 	if wait <= 0 {
-		return 0, context.Cause(ctx)
+		return 0, nil
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
