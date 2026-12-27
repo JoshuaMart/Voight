@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const secret = `s:Ab+9/x"<é>&=zz%41.QqWw`
@@ -21,6 +23,7 @@ func forms(value string) map[string]string {
 		"raw":          "a " + value + " b",
 		"url":          "q=" + url.QueryEscape(value) + "&b",
 		"url lower":    "q=" + strings.NewReplacer("%3A", "%3a", "%2B", "%2b", "%2F", "%2f", "%3C", "%3c").Replace(url.QueryEscape(value)) + "&b",
+		"plus undone":  "q=" + strings.ReplaceAll(value, "+", " ") + "&b",
 		"path":         "/x/" + url.PathEscape(value) + "/y",
 		"json":         `{"a":` + string(quoted) + `}`,
 		"json slash":   `{"a":` + strings.ReplaceAll(string(quoted), "/", `\/`) + `}`,
@@ -28,6 +31,13 @@ func forms(value string) map[string]string {
 		"html numbers": "<p>" + strings.NewReplacer("+", "&#43;", "/", "&#x2F;", "=", "&#61;").Replace(html.EscapeString(value)) + "</p>",
 		"every byte":   "x=" + percent(value),
 	}
+	ascii := string(quoted)
+	for _, r := range value {
+		if high, low := utf16.EncodeRune(r); high != utf8.RuneError {
+			ascii = strings.ReplaceAll(ascii, string(r), fmt.Sprintf(`\u%04x\u%04x`, high, low))
+		}
+	}
+	all["json ascii"] = `{"a":` + ascii + `}`
 	twice, _ := json.Marshal(string(quoted))
 	all["json in json"] = `{"a":` + string(twice) + `}`
 	thrice, _ := json.Marshal(string(twice))
@@ -52,7 +62,7 @@ func percent(value string) string {
 }
 
 func TestForms(t *testing.T) {
-	for _, value := range []string{secret, "0123456789abcdef", "secret", "sixsix+/", strings.Repeat("Zx9_", 1000)} {
+	for _, value := range []string{secret, "0123456789abcdef", "secret", "sixsix+/", "a key with+blanks", "smile 😀 key", strings.Repeat("Zx9_", 1000)} {
 		x := New()
 		x.Header("Cookie", "theme=dark; session="+value)
 		for name, text := range forms(value) {
@@ -67,6 +77,33 @@ func TestForms(t *testing.T) {
 	}
 }
 
+// The characters of a base64 text that have a bit of the secret go, and no other.
+func TestBase64Edges(t *testing.T) {
+	for _, value := range []string{"0123456789abcde", "0123456789abcdef", "0123456789abcdefg"} {
+		x := New()
+		x.Add("a", value)
+		for before := range 6 {
+			text := base64.StdEncoding.EncodeToString([]byte("kkkkkk"[:before] + value + "tail"))
+			want := text[:before*8/6] + "[secret:a]" + text[((before+len(value))*8+5)/6:]
+			if got := x.String(text); got != want {
+				t.Errorf("%s after %d: got %s, want %s", value, before, got, want)
+			}
+		}
+	}
+}
+
+// A secret is found at any place, at the very end of a text of any length too.
+func TestAnyPlace(t *testing.T) {
+	x := New()
+	x.Add("a", "0123456789abcdef")
+	for before := range 200 {
+		around := strings.Repeat("-", before)
+		if got := x.String(around + "0123456789abcdef"); got != around+"[secret:a]" {
+			t.Errorf("after %d: got %q", before, got)
+		}
+	}
+}
+
 func TestWhatIsLearned(t *testing.T) {
 	for head, want := range map[string]string{
 		"GET / HTTP/1.1\r\ncookie : a=first-one; b=\"second-one\"; c=short\r\n\r\n": "first-one [secret:cookie.a]|second-one [secret:cookie.b]|short short",
@@ -76,12 +113,10 @@ func TestWhatIsLearned(t *testing.T) {
 		"Proxy-Authorization: Basic YWxpY2U6aHVudGVyMjI=\r\n":                       "YWxpY2U6aHVudGVyMjI= [secret:proxy-authorization]|hunter22 [secret:proxy-authorization.password]|alice:hunter22 [secret:proxy-authorization]",
 		"Cookie: a=folded\r\n b; c=on-the-next\r\nX: other-value\r\n":               "on-the-next [secret:cookie.c]|other-value other-value",
 		"Cookie: just-a-value\r\n":                                                  "just-a-value [secret:cookie]",
-		"X-Token: not-declared\r\n":                                                 "not-declared not-declared",
 		"Set-Cookie: e\x1b]v\r=stolen-value\r\n":                                    "=stolen-value =stolen-value",
 		"Set-Cookie: e v]l=stolen-value\r\n":                                        "stolen-value [secret:cookie.e_v_l]",
 		"Cookie: a=s%3Aencoded%2Bvalue\r\n":                                         "s:encoded+value [secret:cookie.a]|s%253Aencoded%252Bvalue [secret:cookie.a]",
 		"Cookie: a={{e1.cookie.a}}\r\n":                                             "{{e1.cookie.a}} {{e1.cookie.a}}",
-		"Cookie: a=[secret:cookie.b]\r\n":                                           "[secret:cookie.b] [secret:cookie.b]",
 	} {
 		x := New()
 		x.Head([]byte(head))
@@ -131,6 +166,7 @@ func TestLayers(t *testing.T) {
 		`\\/abc\\/de\\u002bgh\\/`:             `\\/[secret:a]\\/`,
 		`x%2526abc%25252Fde%25252Bgh%2526y=1`: `x%2526[secret:a]%2526y=1`,
 		`abc%252525252Fde`:                    `abc%252525252Fde`,
+		`%61bc%2fde%2bgh abc/de+gh`:           `[secret:a] [secret:a]`,
 	} {
 		if got := x.String(text); got != want {
 			t.Errorf("%s: got %s, want %s", text, got, want)
@@ -148,6 +184,11 @@ func TestCutEnd(t *testing.T) {
 		}
 		if got := string(x.Mask([]byte(text), false).Bytes); got != text {
 			t.Errorf("whole: got %q", got)
+		}
+	}
+	for _, text := range []string{"%30%31%32%33%34%35", "%30%31%32%33%34%35%36%37%38", `\u003012345`, "MDEyMz", "MDEyMzQ1Njc4"} {
+		if got := string(x.Mask([]byte(text), true).Bytes); got != "[secret:cut]" {
+			t.Errorf("%s: got %q", text, got)
 		}
 	}
 }

@@ -32,6 +32,8 @@ func TestBodies(t *testing.T) {
 		{"", "same", "same", "bytes"},
 		{"", `{"a":1,"b":[1,2],"c":{"d":"x"},"e":0}`, `{"a": 1,"b":[1,3,4],"c":{"d":"y"},"f":null}`, `json|b[1]: -2 +3|b[2]: +4|c.d: -"x" +"y"|e: -0|f: +null`},
 		{"", `[{"i":1},{"i":2},{"i":3}]`, `[{"i":0},{"i":1}, {"i":2},{"i":3}]`, `json|[0]: +{"i":0}`},
+		{"", `[{"i": 1},{"s":"a b"}]`, `[0,{"i":1}, {"s":"a b" }]`, `json|[0]: +0`},
+		{"", `{"s":"a b"}`, `{"s":"ab"}`, `json|s: -"a b" +"ab"`},
 		{"", `{"a":1,"a":2}`, `{"a":1,"a":3,"a":4}`, `json|a: -2 +3|a: +4`},
 		{"", `{"a":1.0}`, `{"a":1}`, `json|a: -1.0 +1`},
 		{"", `{"a":1}`, `[1]`, `json|$: -{"a":1} +[1]`},
@@ -41,10 +43,16 @@ func TestBodies(t *testing.T) {
 		{"", "a\nb\nc\nd", "1\nb\n3\n4", "lines|line 1: -a +1|lines 3 to 4: -c\nd +3\n4"},
 		{"", "a\nb", "a\nx\ny\nb", "lines|before line 2: +x\ny"},
 		{"text/html", "<p class=a>Hello  <b>Bob</b></p><script>1</script>", "<p>Hello <b>Eve</b></p><script>2</script>", "text|line 2: -Bob +Eve"},
+		{"text/html", "<style>1</style><script>1</script><p>Bob</p>", "<style>2</style><script>2</script><p>Eve</p>", "text|line 1: -Bob +Eve"},
 		{"text/html", "<p class=a>Hello</p>", "<p class=b>Hello</p>", "markup|line 1: -<p class=a>Hello</p> +<p class=b>Hello</p>"},
 		{"", "\x00a", "\x00b", "bytes"},
 		{"", long + "x", long + "y", "lines|line 1: -..." + long[:30] + "x +..." + long[:30] + "y"},
 		{"", "", long, "lines|line 1: - +" + long[:160] + "...(140 more bytes)"},
+		{"", "a\nb", "a\n" + long + "\nb", "lines|before line 2: +" + long[:160] + "...(140 more bytes)"},
+		{"", "a\n" + long + "\nb", "a\nb", "lines|line 2: -" + long[:160] + "...(140 more bytes)"},
+		// Never in the middle of a character.
+		{"", "", "x" + strings.Repeat("é", 100), "lines|line 1: - +x" + strings.Repeat("é", 79) + "...(42 more bytes)"},
+		{"", strings.Repeat("é", 100) + "xy", strings.Repeat("é", 100) + "xz", "lines|line 1: -..." + strings.Repeat("é", 15) + "xy +..." + strings.Repeat("é", 15) + "xz"},
 	} {
 		if got := describe(Bodies(Body{Content: []byte(test.a), Type: test.kind}, Body{Content: []byte(test.b), Type: test.kind}, same)); got != test.want {
 			t.Errorf("%q and %q:\ngot  %s\nwant %s", test.a, test.b, got, test.want)
@@ -52,26 +60,11 @@ func TestBodies(t *testing.T) {
 	}
 }
 
-func TestNoise(t *testing.T) {
-	compare := func(a, b string) Result { return Bodies(Body{Content: []byte(a)}, Body{Content: []byte(b)}, same) }
-	r, masked := compare(`{"time":1,"user":{"id":1,"token":"a"}}`, `{"time":3,"user":{"id":2,"token":"c"}}`).
-		Without(compare(`{"time":1,"user":{"id":1,"token":"a"}}`, `{"time":2,"user":{"id":1,"token":"b"}}`))
-	if got := describe(r); got != "json|user.id: -1 +2" || fmt.Sprint(masked) != "[time user.token]" {
-		t.Errorf("got %s, %v", got, masked)
-	}
-	r, masked = compare("a\ntoken 1\nb\nc", "a\ntoken 3\nb\nd").Without(compare("a\ntoken 1\nb\nc", "a\ntoken 2\nb\nc"))
-	if got := describe(r); got != "lines|line 4: -c +d" || fmt.Sprint(masked) != "[line 2]" {
-		t.Errorf("got %s, %v", got, masked)
-	}
-	// An error page in place of a document: nothing says what is noise in it.
-	if r, masked = compare(`{"a":1}`, "error").Without(compare(`{"a":1}`, `{"a":2}`)); len(r.Differences) != 1 || masked != nil {
-		t.Errorf("got %s, %v", describe(r), masked)
-	}
-}
-
 // Only what changes by itself is left out, and not what is around it.
-func TestNoiseIsExact(t *testing.T) {
+func TestNoise(t *testing.T) {
 	for name, test := range map[string]struct{ original, again, other, want, masked string }{
+		"values beside":      {`{"time":1,"user":{"id":1,"token":"a"}}`, `{"time":2,"user":{"id":1,"token":"b"}}`, `{"time":3,"user":{"id":2,"token":"c"}}`, "json|user.id: -1 +2", "[time user.token]"},
+		"error page once":    {`{"a":1}`, "error", `{"a":2}`, "json|a: -1 +2", "[]"}, // nothing says what is noise in a document
 		"parent replaced":    {`{"data":{"ts":1,"iban":"x"}}`, `{"data":{"ts":2,"iban":"x"}}`, `{"data":null}`, `json|data: -{"ts":1,"iban":"x"} +null`, "[]"},
 		"parent removed":     {`{"data":{"ts":1},"a":1}`, `{"data":{"ts":2},"a":1}`, `{"a":1}`, `json|data: -{"ts":1}`, "[]"},
 		"noise removed":      {`{"token":"a","b":1}`, `{"token":"b","b":1}`, `{"b":1}`, `json|token: -"a"`, "[]"},
@@ -82,6 +75,9 @@ func TestNoiseIsExact(t *testing.T) {
 		"line added beside":  {"a\nb\nc\ntime 1\nd\ne\nf", "a\nb\nc\ntime 2\nd\ne\nf", "a\nb\nc\ntime 3\nadmin\nd\ne\nf", "lines|line 4: -time 1 +time 3\nadmin", "[]"},
 		"line removed":       {"a\nb\nc\ntime 1\nd\ne\nf", "a\nb\nc\ntime 2\nd\ne\nf", "a\nb\nc\nd\ne\nf", "lines|line 4: -time 1", "[]"},
 		"list that varies":   {"a\nb\nc\nx\nd\ne\nf", "a\nb\nc\ny\nz\nd\ne\nf", "a\nb\nc\nv\nw\nu\nd\ne\nf", "lines", "[line 4]"},
+		"list elsewhere":     {"a\nb\nx\nc\nd\ne", "a\nb\ny\nz\nc\nd\ne", "a\nb\nx\nc\ne", "lines|line 5: -d", "[]"},
+		"gone, or changed":   {"a\nb\nx\nc\nd", "a\nb\nc\nd", "a\nb\nX\nc\nd", "lines|line 3: -x +X", "[]"},
+		"gone, or replaced":  {"a\nb\nx\ny\nc\nd", "a\nb\nc\nd", "a\nb\nz\nc\nd", "lines|lines 3 to 4: -x\ny +z", "[]"},
 	} {
 		compare := func(a, b string) Result { return Bodies(Body{Content: []byte(a)}, Body{Content: []byte(b)}, same) }
 		r, masked := compare(test.original, test.other).Without(compare(test.original, test.again))
@@ -106,6 +102,30 @@ func TestMasked(t *testing.T) {
 		got := describe(Bodies(Body{Content: fmt.Appendf(nil, format, a), Type: "text/html"}, Body{Content: fmt.Appendf(nil, format, b), Type: "text/html"}, mask))
 		if strings.Contains(got, "sss") || !strings.Contains(got, "[hidden]y") {
 			t.Errorf("got %s", got)
+		}
+	}
+}
+
+// A secret that covers several values is found in none of them: the object that has them
+// is one difference, as the reader sees it.
+func TestSecretOverSeveralValues(t *testing.T) {
+	const secret = `"a":"one","b":"two"`
+	mask := func(b Body) View {
+		from := bytes.Index(b.Content, []byte(secret))
+		return View{
+			Text: func(start, end int) []byte {
+				return bytes.ReplaceAll(b.Content[start:end], []byte(secret), []byte("[hidden]"))
+			},
+			Hides: func(start, end int) bool { return from >= 0 && start < end && start < from+len(secret) && from < end },
+		}
+	}
+	with, without := `{"n":1,"o":{`+secret+`}}`, `{"n":2,"o":{"a":"one","b":"six"}}`
+	for _, test := range []struct{ a, b, want string }{
+		{with, without, `json|n: -1 +2|o: -{[hidden]} +{"a":"one","b":"six"}`},
+		{without, with, `json|n: -2 +1|o: -{"a":"one","b":"six"} +{[hidden]}`},
+	} {
+		if got := describe(Bodies(Body{Content: []byte(test.a)}, Body{Content: []byte(test.b)}, mask)); got != test.want {
+			t.Errorf("got %s, want %s", got, test.want)
 		}
 	}
 }

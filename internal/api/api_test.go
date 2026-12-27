@@ -61,6 +61,7 @@ func TestProtection(t *testing.T) {
 	}{
 		"valid":            {nil, 200},
 		"localhost":        {func(r *http.Request) { r.Host = "LOCALHOST:8484" }, 200},
+		"IPv6":             {func(r *http.Request) { r.Host = "[::1]:8484" }, 200},
 		"rebinding":        {func(r *http.Request) { r.Host = "evil.test:8484" }, 403},
 		"other port":       {func(r *http.Request) { r.Host = "127.0.0.1:80" }, 403},
 		"no host":          {func(r *http.Request) { r.Host = "" }, 403},
@@ -77,6 +78,10 @@ func TestProtection(t *testing.T) {
 		}, "projects", "{}")
 		if w.Code != test.want {
 			t.Errorf("%s: got %d, want %d", name, w.Code, test.want)
+		}
+		// No program may keep an answer, nor read it as something else.
+		if h := w.Header(); h.Get("X-Content-Type-Options") != "nosniff" || test.want != 403 && h.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: got %v", name, h)
 		}
 		for header := range w.Header() {
 			if strings.HasPrefix(header, "Access-Control-") {
@@ -222,8 +227,13 @@ func TestStrictCalls(t *testing.T) {
 			t.Errorf("%q: got %d, want %d: %s", body, w.Code, want, w.Body)
 		}
 	}
-	if w := post(h, nil, "nothing", "{}"); w.Code != 404 {
-		t.Errorf("got %d", w.Code)
+	if w := post(h, nil, "nothing", "{}"); w.Code != 404 || !strings.Contains(w.Body.String(), `"not-found"`) {
+		t.Errorf("got %d %s", w.Code, w.Body)
+	}
+	for _, name := range []string{"raw", "events", "projects", "projects/open"} {
+		if w := post(h, nil, name, `{"idd":"e1"}`); w.Code != 400 || !strings.Contains(w.Body.String(), "idd") {
+			t.Errorf("%s: got %d %s", name, w.Code, w.Body)
+		}
 	}
 	if w := post(h, nil, "raw", `{"id":"e1"}`); w.Code != 404 || !strings.Contains(w.Body.String(), `"not-found"`) {
 		t.Errorf("got %d %s", w.Code, w.Body)
@@ -238,6 +248,31 @@ func TestStrictCalls(t *testing.T) {
 	}
 }
 
+// The status tells what kind of failure it is, and the text what to do.
+func TestRefusals(t *testing.T) {
+	h := newServer(t)
+	text := func(r *http.Request) { r.Header.Set("Accept", "text/plain") }
+	agent := func(r *http.Request) { text(r); r.Header.Set("Authorization", "Bearer agent-token") }
+	if w := post(h, text, "configure", `{"allowed":["lab.test"]}`); w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	for _, test := range []struct {
+		as         func(*http.Request)
+		name, body string
+		code       int
+		want       string
+	}{
+		{text, "send", `{"url":"http://cdn.test/"}`, 409, "not sent: host \"cdn.test\" is outside the scope of Voight (allowed: lab.test)\nrecorded as e1\n"},
+		{agent, "hold", `{}`, 400, "an agent has no breakpoint"},
+		{agent, "release", `{"id":"b1"}`, 400, "an agent has no breakpoint"},
+		{text, "oob", `{"create":1}`, 502, "OOB is off"},
+	} {
+		if w := post(h, test.as, test.name, test.body); w.Code != test.code || !strings.Contains(w.Body.String(), test.want) {
+			t.Errorf("%s: got %d %s", test.name, w.Code, w.Body)
+		}
+	}
+}
+
 func TestClient(t *testing.T) {
 	var seen *http.Request
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -245,24 +280,29 @@ func TestClient(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/cut":
 			w.Header().Set(cutHeader, "true")
+			w.Header().Set(noteHeader, "why")
 		case "/api/wrong":
 			w.WriteHeader(400)
 		}
 		w.Write([]byte("answer"))
 	}))
 	defer server.Close()
-	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1") // may be Voight itself
 	c := &Client{Address: strings.TrimPrefix(server.URL, "http://"), Token: "secret", JSON: true}
 	answer, err := c.Call(context.Background(), "search", struct{}{})
 	if string(answer) != "answer" || err != nil || seen.Header.Get("Authorization") != "Bearer secret" || seen.Header.Get("Accept") != "application/json" {
 		t.Errorf("got %q, %v", answer, err)
 	}
-	if answer, err = c.Call(context.Background(), "cut", struct{}{}); string(answer) != "answer" || !errors.Is(err, ErrCut) {
+	var notes []string
+	c.JSON, c.Note = false, func(note string) { notes = append(notes, note) }
+	if answer, err = c.Call(context.Background(), "cut", struct{}{}); string(answer) != "answer" || !errors.Is(err, ErrCut) || seen.Header.Get("Accept") != "text/plain" {
 		t.Errorf("got %q, %v", answer, err)
 	}
 	var failed *AnswerError
 	if _, err = c.Call(context.Background(), "wrong", struct{}{}); !errors.As(err, &failed) || string(failed.Answer) != "answer" {
 		t.Errorf("got %v", err)
+	}
+	if !slices.Equal(notes, []string{"why"}) {
+		t.Errorf("got the notes %q", notes)
 	}
 }
 

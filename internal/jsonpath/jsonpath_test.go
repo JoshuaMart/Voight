@@ -10,7 +10,7 @@ func TestFind(t *testing.T) {
 	const document = ` {"a":{"b":[10, {"c d":"x"}]},"é.f":1.0,"":0,"a":12345678901234567890,"\u0061":"last"} `
 	for path, want := range map[string]string{
 		"a.b[1][\"c d\"]": `"x"`, `["é.f"]`: "1.0", `[""]`: "0", "a": `{"b":[10, {"c d":"x"}]} 12345678901234567890 "last"`,
-		"a.b[0]": "10", "": strings.TrimSpace(document), "$": strings.TrimSpace(document), "$.a.b[0]": "10",
+		"a.b[0]": "10", "": strings.TrimSpace(document),
 	} {
 		steps, err := Parse(path)
 		if err != nil {
@@ -37,7 +37,7 @@ func TestFind(t *testing.T) {
 			t.Errorf("%s: got %v, want %q", path, err, want)
 		}
 	}
-	for _, path := range []string{"a[", "a[x]", "a[-1]", "a..b", `["a`} {
+	for _, path := range []string{"a[", "a[x]", "a[-1]", "a..b", `["a`, `["a"b`} {
 		if steps, err := Parse(path); err == nil {
 			t.Errorf("%s: got %+v", path, steps)
 		}

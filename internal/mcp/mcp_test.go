@@ -22,7 +22,34 @@ type schema struct {
 	Items      *schema           `json:"items"`
 	Enum       []string          `json:"enum"`
 	Required   []string          `json:"required"`
+	Additional *bool             `json:"additionalProperties"`
 	Rest       jsontext.Value    `json:",unknown"`
+}
+
+// typeOf returns the type of a value in JSON, or nothing when it has several.
+func typeOf(of reflect.Type) string {
+	for of.Kind() == reflect.Pointer {
+		of = of.Elem()
+	}
+	if of == reflect.TypeFor[jsontext.Value]() || reflect.PointerTo(of).Implements(reflect.TypeFor[json.UnmarshalerFrom]()) {
+		return ""
+	}
+	switch of.Kind() {
+	case reflect.Slice:
+		if of.Elem().Kind() == reflect.Uint8 {
+			return "string"
+		}
+		return "array"
+	case reflect.Struct:
+		return "object"
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Int, reflect.Int64:
+		return "integer"
+	case reflect.Float64:
+		return "number"
+	}
+	return of.Kind().String()
 }
 
 // requests are the calls that the tools make.
@@ -45,6 +72,14 @@ func TestSchemas(t *testing.T) {
 		if s.Properties == nil {
 			return
 		}
+		if s.Additional == nil || *s.Additional {
+			t.Errorf("%s: the schema takes a field that does not exist", at)
+		}
+		for _, name := range s.Required {
+			if _, known := s.Properties[name]; !known {
+				t.Errorf("%s: %q is required and does not exist", at, name)
+			}
+		}
 		var names, known []string
 		for name := range s.Properties {
 			known = append(known, name)
@@ -57,6 +92,9 @@ func TestSchemas(t *testing.T) {
 			}
 			names = append(names, name)
 			if p, ok := s.Properties[name]; ok {
+				if want := typeOf(field.Type); p.Type != nil && want != "" && string(p.Type) != `"`+want+`"` {
+					t.Errorf("%s.%s: the schema says %s, the call takes %s", at, name, p.Type, want)
+				}
 				compare(at+"."+name, p, field.Type)
 			}
 		}
@@ -97,6 +135,27 @@ func TestDescriptionsAreShort(t *testing.T) {
 	}
 }
 
+// connect starts a server, and checks that it ends well once the client leaves.
+func connect(t *testing.T, inClear bool, call Caller) *mcp.ClientSession {
+	t.Helper()
+	in, toServer := io.Pipe()
+	fromServer, out := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- Serve(context.Background(), in, out, inClear, call) }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.IOTransport{Reader: fromServer, Writer: toServer}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		session.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return session
+}
+
 // A client gets the text of the daemon, and an error as one.
 func TestServe(t *testing.T) {
 	var name string
@@ -108,15 +167,7 @@ func TestServe(t *testing.T) {
 		}
 		return "the answer", nil
 	}
-	in, toServer := io.Pipe()
-	fromServer, out := io.Pipe()
-	done := make(chan error, 1)
-	go func() { done <- Serve(t.Context(), in, out, false, call) }()
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	session, err := client.Connect(t.Context(), &mcp.IOTransport{Reader: fromServer, Writer: toServer}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := connect(t, false, call)
 	if got := session.InitializeResult(); got.Instructions != instructions || got.Capabilities.Logging != nil {
 		t.Errorf("got %+v", got)
 	}
@@ -141,21 +192,11 @@ func TestServe(t *testing.T) {
 			t.Errorf("%v: called %s with %s", test.arguments, name, given)
 		}
 	}
-	session.Close()
-	if err := <-done; err != nil {
-		t.Error(err)
-	}
 }
 
 // An agent that reads the secrets is not told that it cannot.
 func TestInstructionsInClear(t *testing.T) {
-	client, server := mcp.NewInMemoryTransports()
-	go newServer(true, nil).Run(t.Context(), server)
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(), client, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := session.InitializeResult().Instructions; !strings.Contains(got, shown) || strings.Contains(got, "cannot see") {
+	if got := connect(t, true, nil).InitializeResult().Instructions; !strings.Contains(got, shown) || strings.Contains(got, hidden) {
 		t.Errorf("got %s", got)
 	}
 }

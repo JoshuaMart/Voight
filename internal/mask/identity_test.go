@@ -49,6 +49,9 @@ func TestOwn(t *testing.T) {
 			t.Errorf("%s is not masked", value)
 		}
 	}
+	x.Content([]byte("csrf=letters-and-no-digit&my_csrf=other-7-name&csrf='type it once more here'<input name=\"csrf-old\" value=\"other-8-name\">"))
+	see("letters-and-no-digit", "[secret:token.csrf#7]")
+	see("other-7-name other-8-name type it once more here", "other-7-name other-8-name type it once more here")
 	// Words that are no token, and the same value with its escapes.
 	x.Content([]byte(`if (csrf == required) { csrf = getToken(a1); } csrf=` + url.QueryEscape("token/of&bob+1")))
 	see("required getToken", "required getToken")

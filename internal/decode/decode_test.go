@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"errors"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -50,6 +51,7 @@ func TestBody(t *testing.T) {
 		{"none", "", text},
 		{"identity", "identity", text},
 		{"gzip", "GZip", pack(t, text, toGzip)},
+		{"x-gzip", "x-gzip", pack(t, text, toGzip)},
 		{"deflate", "deflate", pack(t, text, toZlib)},
 		{"raw deflate", "deflate", pack(t, text, toFlate)},
 		{"brotli", "br", pack(t, text, toBrotli)},
@@ -87,9 +89,20 @@ func TestBodyLimit(t *testing.T) {
 		encoding string
 		open     func(io.Writer) io.WriteCloser
 	}{{"gzip", toGzip}, {"br", toBrotli}, {"zstd", toZstd}, {"deflate", toZlib}} {
-		got, err := Body(pack(t, bomb, c.open), c.encoding, 1000)
+		if got, err := Body(pack(t, bomb[:1000], c.open), c.encoding, 1000); err != nil || len(got) != 1000 {
+			t.Errorf("%s: a body as large as the limit gives %d bytes, %v", c.encoding, len(got), err)
+		}
+		packed := pack(t, bomb, c.open)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		got, err := Body(packed, c.encoding, 1000)
+		runtime.ReadMemStats(&after)
 		if !errors.Is(err, ErrTooLarge) || len(got) != 1000 {
 			t.Errorf("%s: got %d bytes, %v", c.encoding, len(got), err)
+		}
+		// The window of zstd takes 8 MB by itself.
+		if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 12 {
+			t.Errorf("%s: %d MB for 1000 bytes", c.encoding, used)
 		}
 	}
 }

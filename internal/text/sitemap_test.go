@@ -28,8 +28,9 @@ not counted: 1 request that did not leave
 		answer service.Sitemap
 		want   string
 	}{
-		"apart":  {service.Sitemap{Coverage: service.Coverage{Probed: 2}}, "no route matches\nset apart: 2 that only tries made up, all answered 404 or 405. List them with: sitemap --probed\n"},
-		"listed": {service.Sitemap{Routes: []service.Route{probed}, Count: 1, Coverage: service.Coverage{Probed: 1}}, "e9  PUT https://lab.test/a  bob 1 x 405\n"},
+		"apart":        {service.Sitemap{Coverage: service.Coverage{Probed: 2}}, "no route matches\nset apart: 2 that only tries made up, all answered 404 or 405. List them with: sitemap --probed\n"},
+		"past the end": {service.Sitemap{Count: 3, From: 5}, "3 routes match, none from 5\n"},
+		"listed":       {service.Sitemap{Routes: []service.Route{probed}, Count: 1, Coverage: service.Coverage{Probed: 1}}, "e9  PUT https://lab.test/a  bob 1 x 405\n"},
 	} {
 		if _, got, _ := strings.Cut(Sitemap(&test.answer), "\n"); got != test.want {
 			t.Errorf("%s: got\n%s", name, got)
@@ -41,13 +42,18 @@ not counted: 1 request that did not leave
 	route.Methods = []service.MethodSeen{{Method: "PUT", Example: "e9", Probed: true}, {Method: "POST", Example: "e5"}}
 	route.Replayed = []service.Replayed{{Actor: "agent:a", Count: 3, Same: 1, Changed: []service.Changed{{Part: "path", Name: "{id}", Count: 2}, {Part: "body", Count: 1}}}}
 	route.Written = []service.Written{{Actor: "owner", Count: 1}}
+	route.Corrected, route.Formats, route.Types, route.Parameters[1].Added = true, []string{"form"}, []string{"json", "x\n"}, true
 	got = Sitemap(&service.Sitemap{Route: &route, As: "bob"})
 	for _, line := range []string{
-		"never called as: alice, anonymous", "other method: PUT  e9  only tries, all 404 or 405\n", "other method: POST  e5\n", `query q\x1b: NOT TRIED as bob`, "path {id}: tried by 1 replay as bob  (bob 1)", "cut: 7 more parameters",
+		"never called as: alice, anonymous", "other method: PUT  e9  only tries, all 404 or 405\n", "other method: POST  e5\n", `query q\x1b: NOT TRIED as bob`, "path {id}: tried by 1 replay as bob  (bob 1)  only replays have it", "3 exchanges  path corrected by hand", "bodies sent: form", `answers: json, x\n`, "its exchanges: search --route e4", "cut: 7 more parameters",
 		"replayed by agent:a: 3 times, changed path {id} (2), body, 1 with no other value", "owner wrote 1 request to it",
 	} {
 		if !strings.Contains(got, line) {
 			t.Errorf("no %q in\n%s", line, got)
 		}
+	}
+	got = Sitemap(&service.Sitemap{Route: &service.Route{Example: "e1", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Exchanges: 1}, As: "bob"})
+	if want := "GET http://a/  1 exchange\nno parameter\nNOT REPLAYED as bob\nits exchanges: search --route e1\n"; got != want {
+		t.Errorf("got\n%s", got)
 	}
 }

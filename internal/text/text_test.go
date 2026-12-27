@@ -50,6 +50,75 @@ func TestTargetDataIsMarked(t *testing.T) {
 	}
 }
 
+// An answer without anything says so: an agent takes an empty one for a failure.
+func TestNothing(t *testing.T) {
+	for want, got := range map[string]string{
+		"no exchange matches\n": Search(&service.SearchResult{}),
+		"no project\n":          Projects(nil),
+		"no sequence with more than one request and one read\n":                                                                                Sequences(&service.Sequences{}),
+		"no agent made a call in this project\n":                                                                                               Activity(&service.Activity{}),
+		"no hook yet: write {{oob.http}} in a request where a URL goes, or {{oob}} for the host name alone\n":                                  OOB(&service.OOB{}),
+		"project: a\nallowed hosts: all\nexcluded hosts: none\nrate: no limit\nnever decrypted by the proxy: none\nrules of the proxy: none\n": Configuration(&service.Configuration{Project: "a"}),
+		"the live proxy does not run: start Voight without --proxy off\nrules of the proxy: none\n":                                            ProxyStatus(&service.ProxyStatus{}),
+		"s1  no request found in the bytes  ended by: closed\n":                                                                                Send(&service.Sequence{ID: "s1", Connections: []service.Connection{{Outcome: "closed"}}}),
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+// Binary data is described, never dumped, and what is not whole says why.
+func TestExcerpts(t *testing.T) {
+	text := service.NewBytes([]byte("abc"))
+	for want, e := range map[string]service.Excerpt{
+		"body, 9 bytes: a PNG image\n":                            {Content: text, Size: 9, Binary: "a PNG image"},
+		"body, 0 bytes:\n":                                        {},
+		"body, 3 bytes:\n--- target data ---\nabc\n--- end ---\n": {Content: text, Size: 3},
+		"body, 9 bytes, decoded from gzip, from 6, the end was not kept:\n--- target data ---\nabc\n--- end ---\n":                  {Content: text, Size: 9, From: 6, Encoding: "gzip", Problem: "the end was not kept"},
+		"body, 9 bytes, from 5:\n--- target data ---\nabc\n--- end ---\ncut: 1 bytes left, read on with: read e1 --body --from 8\n": {Content: text, Size: 9, From: 5},
+	} {
+		w := newWriter()
+		w.excerpt("body", &e, "read e1 --body")
+		same(t, w.String(), want)
+	}
+}
+
+func TestWebSocketMessages(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6e6, time.UTC)
+	text := &service.Excerpt{Content: service.NewBytes([]byte("abc")), Size: 5}
+	r := &service.Reading{Exchange: &service.Exchange{ID: "e1", Actor: "owner"}, Messages: &service.Messages{Count: 9, Shown: []service.WebSocketMessage{
+		{Number: 3, At: at, Outgoing: true, Kind: "text", Content: text}, {Number: 4, At: at, Kind: "ping", Content: &service.Excerpt{}},
+	}}}
+	_, got, _ := strings.Cut(Reading(r), "\n")
+	same(t, got, `9 WebSocket messages
+message 3 to the target, text, 03:04:05.006, 5 bytes:
+--- target data ---
+abc
+--- end ---
+cut: 2 bytes left, read on with: read e1 --messages 3 --from 3
+message 4 from the target, ping, 03:04:05.006, 0 bytes:
+cut: 5 messages left, read on with: read e1 --messages --from 5
+`)
+}
+
+// A file with the secrets in clear is never taken for one without.
+func TestExports(t *testing.T) {
+	har := &service.HARExport{File: "/a.har", Exchanges: 2, Lost: []service.Loss{{What: "the trailers", Exchanges: 1}}, Unwritten: []string{"s4"}}
+	masked := *har
+	masked.Masked = true
+	for want, got := range map[string]string{
+		"exported to /a.db\n": Export(&service.Export{Path: "/a.db"}),
+		"exported to /a.db, with stars in place of the secrets: a replay from it is not authenticated\n":                                                                           Export(&service.Export{Path: "/a.db", Blank: true}),
+		"2 exchanges exported to /a.har, with their secrets in clear\nmissing from 1 of them: the trailers\nnot there: the exchanges of s4, which cannot be written yet\n":         HAR(har),
+		"2 exchanges exported to /a.har, with labels in place of the secrets\nmissing from 1 of them: the trailers\nnot there: the exchanges of s4, which cannot be written yet\n": HAR(&masked),
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 // Reading on gives the rest of the same list: the second send is not made again.
 func TestCompareReadsOn(t *testing.T) {
 	after := "x"
@@ -104,6 +173,53 @@ func TestStreams(t *testing.T) {
 	}
 }
 
+// A step that did not do all that was asked says how far it went.
+func TestSteps(t *testing.T) {
+	start, end, part := 1.0, 12.0, int64(5)
+	for want, one := range map[string]service.Step{
+		"+1.0 ms  send 5 of 9 bytes in 2 writes  reset  after 11 ms":                         {Kind: "send", Written: &part, Size: 9, Writes: 2, Outcome: "reset", StartMS: &start, EndMS: &end},
+		"send an unknown number of 9 bytes in 0 writes  interrupted":                         {Kind: "send", Size: 9, Outcome: "interrupted"},
+		"+1.0 ms  read 1 of 3 responses  timeout  after 11 ms":                               {Kind: "read", Got: 1, StepDetail: store.StepDetail{Responses: 3}, Outcome: "timeout", StartMS: &start, EndMS: &end},
+		"read 3 responses  not run":                                                          {Kind: "read", StepDetail: store.StepDetail{Responses: 3}, Outcome: "not run"},
+		"+1.0 ms  sleep 11 ms  complete":                                                     {Kind: "sleep", StepDetail: store.StepDetail{Millis: 11}, Outcome: "complete", StartMS: &start, EndMS: &end},
+		`wait a\nb  timeout  nobody\n`:                                                       {Kind: "wait", StepDetail: store.StepDetail{Name: "a\nb"}, Outcome: "timeout", Error: "nobody\n"},
+		"request on stream 3, whatever the window, 7 bytes of its body did not leave  reset": {Kind: "request", Stream: 3, StepDetail: store.StepDetail{IgnoreWindow: true}, StepFinding: store.StepFinding{Unsent: 7}, Outcome: "reset"},
+		"frames PING, DATA, 5 of 9 bytes sent  reset":                                        {Kind: "frames", Written: &part, Size: 9, StepDetail: store.StepDetail{Frames: []string{"PING", "DATA"}}, Outcome: "reset"},
+	} {
+		if got := step(&one); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+}
+
+// Only requests that went the same way take one line: another one would hide there.
+func TestStepsAlike(t *testing.T) {
+	for name, change := range map[string]func(*service.Step){
+		"same": func(*service.Step) {}, "kind": func(s *service.Step) { s.Kind = "read" }, "outcome": func(s *service.Step) { s.Outcome = "reset" },
+		"error": func(s *service.Step) { s.Error = "no" }, "size": func(s *service.Step) { s.Size = 9 }, "hold": func(s *service.Step) { s.Hold = true },
+		"window": func(s *service.Step) { s.IgnoreWindow = true }, "unsent": func(s *service.Step) { s.Unsent = 1 },
+	} {
+		steps := slices.Repeat([]service.Step{{Kind: "request", Outcome: "complete"}}, 3)
+		change(&steps[1])
+		w := newWriter()
+		w.steps(steps)
+		if lines := strings.Count(w.String(), "\n"); name == "same" && lines != 1 || name != "same" && lines != 3 {
+			t.Errorf("%s: got\n%s", name, w)
+		}
+	}
+}
+
+// A command that an answer gives can be pasted, whatever the value.
+func TestArgument(t *testing.T) {
+	for given, want := range map[string]string{
+		"a/b_1.c:2,é": "a/b_1.c:2,é", "": "''", "-x": "'-x'", "a b": "'a b'", "it's": `'it'\''s'`, "$(id)": "'$(id)'", "\x1b": `'\x1b'`,
+	} {
+		if got := Argument(given); got != want {
+			t.Errorf("%q: got %s, want %s", given, got, want)
+		}
+	}
+}
+
 func TestLongValuesAreCut(t *testing.T) {
 	line := Exchange(&service.Exchange{ID: "e1", Actor: "owner", Method: "GET", Path: "/" + strings.Repeat("é", 5000)})
 	if len(line) > 400 || !strings.Contains(line, "...(10001 bytes)") {
@@ -115,7 +231,7 @@ func TestLongValuesAreCut(t *testing.T) {
 func TestCuts(t *testing.T) {
 	long := service.NewBytes([]byte("abc"))
 	excerpt := &service.Excerpt{Content: long, Size: 9}
-	s := &service.Sequence{NotDetailed: 2, Connections: []service.Connection{{Leftover: excerpt, LeftoverExchange: "e4", Unparsed: 7}}}
+	s := &service.Sequence{NotDetailed: 2, Connections: []service.Connection{{Leftover: excerpt, LeftoverExchange: "e4", Unparsed: 7, Steps: []service.Step{{StepFinding: store.StepFinding{Unsent: 8}}}}}}
 	for _, id := range []string{"e3", "e4", "e5"} {
 		s.Exchanges = append(s.Exchanges, service.Answer{Exchange: service.Exchange{ID: id, Actor: "owner"}})
 	}
@@ -135,7 +251,7 @@ func TestCuts(t *testing.T) {
 			"cut: the notices and the bodies of the last 2 exchanges are not shown, read each with: read e4\n",
 			`va\nl is reflected at offset 12 of the body: read e3 --body --from 12` + "\n",
 			"cut: 3 more values are reflected, find one with: read e3 --grep VALUE\n",
-			"read on with: read e4 --leftover --from 3\n", "7 bytes sent are not read as requests\n",
+			"read on with: read e4 --leftover --from 3\n", "7 bytes sent are not read as requests\n", "8 bytes of the body did not leave",
 		}},
 		{Reading(reading), []string{
 			"read on with: read e3 --interim --from 3\n", "read on with: read e3 --leftover --from 3\n",

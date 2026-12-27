@@ -42,6 +42,14 @@ func TestEditsOnAListing(t *testing.T) {
 	}
 }
 
+// Host stands for :authority there, and no other name does.
+func TestListingWithoutTheHeader(t *testing.T) {
+	_, _, err := Apply([]byte(listed), true, []Edit{{Op: "set", Part: "header", Name: "X-None", Value: []byte(`"1"`)}}, nil)
+	if err == nil || !strings.Contains(err.Error(), `none of the headers is named "X-None"`) {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestVersions(t *testing.T) {
 	const old = "POST /a?b=1 HTTP/1.1\r\nHost: lab.test\r\nConnection: keep-alive\r\nX-A: 1\r\nCookie: a=1; b=2\r\nTE: trailers\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nbody\r\n0\r\nSum: 1\r\n\r\n"
 	got, losses, err := ToHTTP2([]byte(old), "https", "other")
@@ -67,7 +75,15 @@ func TestVersions(t *testing.T) {
 	if string(got) != "GET /x / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n" || len(losses) != 5 {
 		t.Errorf("got\n%s\n%v", got, losses)
 	}
-	if got, _, _ := ToHTTP1([]byte("HTTP/2\n:method: POST\n:path: /\n\n"), "https"); !strings.Contains(string(got), "Content-Length: 0") {
-		t.Errorf("got %q", got)
+	// A length or a host given twice would make the request another test.
+	for listing, want := range map[string]string{
+		":method: POST\n:path: /\n":                              "POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+		":method: POST\n:path: /\ncontent-length: 0\nx: 1\n":     "POST / HTTP/1.1\r\ncontent-length: 0\r\nx: 1\r\n\r\n",
+		":method: GET\n:path: /\n:authority: a\nx: 1\nhost: a\n": "GET / HTTP/1.1\r\nx: 1\r\nhost: a\r\n\r\n",
+		":method: GET\n:path: /\n:authority: a\nx: a\n":          "GET / HTTP/1.1\r\nHost: a\r\nx: a\r\n\r\n",
+	} {
+		if got, _, err := ToHTTP1([]byte("HTTP/2\n"+listing+"\n"), "https"); string(got) != want || err != nil {
+			t.Errorf("%q: got %q, %v", listing, got, err)
+		}
 	}
 }

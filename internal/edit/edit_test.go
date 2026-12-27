@@ -40,7 +40,7 @@ func post(contentType, body string) string {
 func TestEditsOnTheHead(t *testing.T) {
 	for _, test := range []struct{ edit, from, to string }{
 		{`{"op":"set","part":"method","value":"PROPFIND"}`, "GET ", "PROPFIND "},
-		{`{"op":"set","part":"path","value":"/é x/%2e%2e;a=b"}`, "/a//b/../%7euser", "/%C3%A9%20x/%2e%2e;a=b"},
+		{`{"op":"set","part":"path","value":"/é x#/%2e%2e;a=b"}`, "/a//b/../%7euser", "/%C3%A9%20x%23/%2e%2e;a=b"},
 		{`{"op":"set","part":"path","find":"b/..","value":"c"}`, "b/..", "c"},
 		{`{"op":"set","part":"path","value":"/x?y z","raw":true}`, "/a//b/../%7euser", "/x?y z"},
 		{`{"op":"set","part":"query","name":"q","value":"' or 1=1&"}`, "a+b%20c", "%27%20or%201%3D1%26"},
@@ -58,10 +58,9 @@ func TestEditsOnTheHead(t *testing.T) {
 		{`{"op":"set","part":"header","name":"HOST","value":"evil.test"}`, "hOsT:lab.test", "hOsT:evil.test"},
 		{`{"op":"set","part":"header","name":"X-Dup","index":1,"value":"9"}`, "x-dup:   2  ", "x-dup:   9  "},
 		{`{"op":"set","part":"header","name":"host","find":"lab","value":"x"}`, "lab.test", "x.test"},
-		{`{"op":"remove","part":"header","name":"x-dup","all":true}`, "", ""},
 		{`{"op":"add","part":"header","name":"X-New","value":"é"}`, "Cookie:\r\n", "Cookie:\r\nX-New: é\r\n"},
 		{`{"op":"add","part":"header","name":"X","value":"a\r\nY: b","raw":true}`, "Cookie:\r\n", "Cookie:\r\nX: a\r\nY: b\r\n"},
-		{`{"op":"set","part":"cookie","name":"b","value":"x; y"}`, `"2"`, "x%3B y"},
+		{`{"op":"set","part":"cookie","name":"b","value":"x; y\r\nX: z"}`, `"2"`, "x%3B y%0D%0AX: z"},
 		{`{"op":"set","part":"cookie","name":"a","index":1,"value":"9"}`, "a=4", "a=9"},
 		{`{"op":"remove","part":"cookie","name":"a","index":0}`, "a=1; ", ""},
 		{`{"op":"remove","part":"cookie","name":"c"}`, "c=3;  ", ""},
@@ -69,19 +68,15 @@ func TestEditsOnTheHead(t *testing.T) {
 		{`{"op":"add","part":"cookie","name":"n","value":"1"}`, "Cookie:\r\n", "Cookie:n=1\r\n"},
 	} {
 		want := strings.Replace(odd, test.from, test.to, 1)
-		if strings.Contains(test.edit, `"x-dup","all"`) {
-			want = strings.Replace(strings.Replace(odd, "X-Dup: 1\r\n", "", 1), "x-dup:   2  \r\n", "", 1)
-		}
-		if test.from == "id=2" {
-			want = strings.Replace(odd, "&id=2", "&"+test.to, 1)
-		}
-		if test.edit == `{"op":"set","part":"cookie","name":"a","index":1,"value":"9"}` {
-			want = strings.Replace(odd, "a=4", "a=9", 1)
-		}
 		got, losses, err := apply(t, odd, test.edit)
 		if got != want || err != nil || len(losses) > 0 {
 			t.Errorf("%s: %v\ngot  %q\nwant %q", test.edit, err, got, want)
 		}
+	}
+	// Two that are not side by side.
+	want := strings.NewReplacer("X-Dup: 1\r\n", "", "x-dup:   2  \r\n", "").Replace(odd)
+	if got, _, err := apply(t, odd, `{"op":"remove","part":"header","name":"x-dup","all":true}`); got != want || err != nil {
+		t.Errorf("got %q, %v", got, err)
 	}
 	// The last cookies of a header leave no separator after those that stay.
 	last := "GET / HTTP/1.1\r\nCookie: b=1; a=1; a=2\r\n\r\n"
@@ -189,7 +184,9 @@ func TestEditErrors(t *testing.T) {
 		{odd, `{"op":"set","part":"query","name":"id","value":"3"}`, `2 parameters are named "id"; give index 0 or 1, or all`},
 		{odd, `{"op":"set","part":"query","name":"id","index":2,"value":"3"}`, "the index goes from 0 to 1"},
 		{odd, `{"op":"set","part":"query","name":"nope","value":"3"}`, `none of the parameters is named "nope": there are ["flag" "id" "q" "\xff"]`},
-		{odd, `{"op":"remove","part":"header","name":"nope"}`, "none of the headers"},
+		{"GET /?" + strings.Repeat("a&", 30) + "b&c&d&e&f&g&h&i&j&k&l&m&n&o&p&q&r&s&t&u&v&w HTTP/1.1\r\n\r\n", `{"op":"remove","part":"query","name":"x"}`, `"s" "t"] and 3 more`},
+		{post("multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--b--"), `{"op":"remove","part":"form","name":"z"}`, `none of the fields is named "z": there are ["a"]`},
+		{odd, `{"op":"remove","part":"header","name":"nope"}`, `none of the headers is named "nope": there are ["Cookie" "X-Bad\xe9" "X-Dup" "hOsT" "x-dup"]`},
 		{odd, `{"op":"set","part":"cookie","name":"A","value":""}`, `none of the cookies is named "A": there are ["a" "b" "c"]`},
 		{odd, `{"op":"set","part":"cookie","name":"a","value":""}`, "2 cookies are named"},
 		{odd, `{"op":"set","part":"path","find":"zz","value":""}`, `"zz" is not in the path`},
@@ -223,6 +220,8 @@ func TestEditErrors(t *testing.T) {
 		{post("application/json", `{} x`), `{"op":"set","part":"json","name":"a","value":3}`, "at offset 3"},
 		{post("application/xml", `<a><b></a>`), `{"op":"convert","to":"json"}`, "not XML at offset 6"},
 		{post("application/xml", `<a>`), `{"op":"convert","to":"json"}`, "at offset 3"},
+		{post("application/xml", `<!-- a -->`), `{"op":"convert","to":"json"}`, "ends before its root element"},
+		{post("application/xml", `<a/><b/>`), `{"op":"convert","to":"json"}`, "second root element"},
 		{post("application/xml", strings.Repeat("<a>", 1000)), `{"op":"convert","to":"json"}`, "nested"},
 		{post("application/json", strings.Repeat("[", 1000)+strings.Repeat("]", 1000)), `{"op":"convert","to":"xml"}`, "nested"},
 		{post("multipart/form-data", `--b`), `{"op":"convert","to":"json"}`, "no boundary"},
@@ -264,24 +263,27 @@ func TestConversions(t *testing.T) {
 	const form, js, xml = "application/x-www-form-urlencoded", "application/json", "application/xml"
 	for _, test := range []struct{ from, body, options, to, want, losses string }{
 		{form, "a=1&b=x+y%26&c=true&d=007&e", ``, "json", `{"a":"1","b":"x y&","c":"true","d":"007","e":""}`, "e: it had no = sign"},
-		{form, "a=1&c=true&d=007&e=-1.50&f=1e5&g=12345678901234567890", `,"types":true`, "json", `{"a":1,"c":true,"d":"007","e":-1.50,"f":"1e5","g":12345678901234567890}`, ""},
+		{form, "a=1&c=true&d=007&e=-1.50&f=1e5&g=12345678901234567890&h=false", `,"types":true`, "json", `{"a":1,"c":true,"d":"007","e":-1.50,"f":"1e5","g":12345678901234567890,"h":false}`, ""},
 		{form, "a=1&b=2&a=3&a=4", ``, "json", `{"a":["1","3","4"],"b":"2"}`, "a: the fields with this name are an array"},
 		{form, "u[n]=1&u[t][]=2&u[t][]=3&v.w=4&x[0][k]=5", `,"nested":true`, "json", `{"u":{"n":"1","t":["2","3"]},"v":{"w":"4"},"x":[{"k":"5"}]}`, "u[n]: its name is read as a path"},
-		{form, "u[n]=1&u=2&u[n]=3&[x]=4&a[b=5", `,"nested":true`, "json", `{"u":[{"n":"1"},"2"],"u[n]":"3","[x]":"4","a[b":"5"}`, "it is kept as a plain name"},
+		{form, "u[n]=1&u=2&u[n]=3&[x]=4&a[b=5&a[b]c]=6", `,"nested":true`, "json", `{"u":[{"n":"1"},"2"],"u[n]":"3","[x]":"4","a[b":"5","a[b]c]":"6"}`, "it is kept as a plain name"},
 		{form, "u[n]=1", ``, "json", `{"u[n]":"1"}`, `u[n]: its name is kept as it is: "nested" makes objects of it`},
 		{form, "a=%ff%00", ``, "json", `{"a":"/wA="}`, "a: it is in base64"},
 		{js, `{"a":1.0,"b":"x y","c":null,"d":[1,2],"e":{"f":[{"g":true}]},"h":{},"a":12345678901234567890}`, ``, "form",
 			"a=1.0&b=x%20y&c=&d%5B%5D=1&d%5B%5D=2&e%5Bf%5D%5B0%5D%5Bg%5D=true&a=12345678901234567890",
 			"c: null is an empty value|d: it was nested|h: it is empty|5 numbers or booleans are plain text"},
 		{js, `{"d":[1,2],"e":{"f":3}}`, `,"dots":true`, "form", "d.0=1&d.1=2&e.f=3", "d: it was nested"},
+		{js, `{"a":[{"b":"\ud800"}]}`, ``, "form", "a%5B0%5D%5Bb%5D=%EF%BF%BD", "a.0.b: it was not valid Unicode"},
 		{js, `["a",{"b":"c"}]`, ``, "form", "0=a&1%5Bb%5D=c", "1: it was nested"},
 		{js, `{"a":1,"b":[1,[2,3]],"c d":"<&\u0001","e":null,"1":{"@x":"y"}}`, ``, "xml",
 			`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<root><a>1</a><b>1</b><b><item>2</item><item>3</item></b><c_d>PCYB</c_d><e></e><_1><_x>y</_x></_1></root>`,
 			"c d: its name is no element name: it is c_d|c d: it is in base64|e: null is an empty element|types are plain text"},
+		{js, `{"a":"x\ty\n"}`, ``, "xml", `<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<root><a>x&#x9;y&#xA;</a></root>`, "types are plain text"},
 		{js, `[1]`, ``, "xml", `<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<root><item>1</item></root>`, "elements named item"},
 		{xml, `<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><u id="1"><!-- c --><n:a>x&amp;&x;&#65;</n:a><b>1</b><b>2</b><c/>t<d><![CDATA[&x;]]></d></u>`, ``, "json",
 			`{"@id":"1","n:a":"x&A","b":["1","2"],"c":"","d":"&x;","#text":"t"}`,
 			"@id: it was an attribute|n:a: an entity is dropped|the comments are dropped|the document type is dropped|#text|the name of the root element"},
+		{xml, `<?xml version="1.0" encoding="ISO-8859-1"?>` + "\n" + `<root><a>&lt;</a></root>` + "\n", ``, "json", `{"a":"<"}`, ""},
 		{xml, `<root><a>1</a></root>`, `,"types":true`, "form", "a=1", ""},
 	} {
 		got, losses, err := apply(t, post(test.from, test.body), `{"op":"convert","to":"`+test.to+`"`+test.options+`}`)
@@ -303,9 +305,9 @@ func TestConversions(t *testing.T) {
 
 func TestMethods(t *testing.T) {
 	const get = "GET /p?a=1&&b=%41+c HTTP/1.1\r\nHost: a\r\n\r\n"
-	const asPost = "POST /p HTTP/1.1\r\nHost: a\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 13\r\n\r\na=1&&b=%41+c"
+	const asPost = "POST /p HTTP/1.1\r\nHost: a\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\na=1&&b=%41+c"
 	got, _, err := apply(t, get, `{"op":"convert","to":"POST"}`)
-	if want := strings.Replace(asPost, "13", "12", 1); got != want || err != nil {
+	if got != asPost || err != nil {
 		t.Errorf("got %q, %v", got, err)
 	}
 	if back, _, err := apply(t, got, `{"op":"convert","to":"GET"}`); back != get || err != nil {

@@ -133,10 +133,32 @@ func TestManyValues(t *testing.T) {
 			[]string{"GET /blog/feed 1", fmt.Sprintf("GET /blog/{slug} %d", Threshold)}},
 		"another status stays apart": {func(h *history) {
 			h.many(Threshold, "GET /%s", "404 html")
+			h.add("GET /login 200 html")
 			h.add("GET /zz 200 html")
 			h.add("GET /zz 404 html")
 		},
-			[]string{"GET /zz 2", fmt.Sprintf("GET /{slug} %d", Threshold)}},
+			[]string{"GET /login 1", "GET /zz 2", fmt.Sprintf("GET /{slug} %d", Threshold)}},
+		"a cached page": {func(h *history) { h.many(Threshold, "GET /blog/post-%s", "200 html"); h.add("GET /blog/post-aa 304") },
+			[]string{fmt.Sprintf("GET /blog/{slug} %d", Threshold+1)}},
+		"answers in another order": {func(h *history) {
+			h.many(Threshold/2, "GET /blog/post-%s", "200 html")
+			h.many(Threshold, "GET /blog/post-%s", "500 html")
+			h.many(Threshold, "GET /blog/post-%s", "200 html")
+		},
+			[]string{fmt.Sprintf("GET /blog/{slug} %d", 5*Threshold/2)}},
+		"with a slash at the end": {func(h *history) {
+			h.many(Threshold, "GET /%s/", "200 html")
+			h.add("GET /docs/ 200 html")
+			h.add("GET /docs/start 200 html")
+		},
+			[]string{"GET /docs/ 1", "GET /docs/start 1", fmt.Sprintf("GET /{slug}/ %d", Threshold)}},
+		"replays are tries": {func(h *history) {
+			h.many(Threshold, "GET /blog/post-%s", "200 html")
+			for _, line := range []string{"GET /blog/post-aa 500 html", "GET /blog/post-ab' 404 html", "GET /blog/other 200 json"} {
+				h.replay(1, line)
+			}
+		},
+			[]string{fmt.Sprintf("GET /blog/{slug} %d", Threshold+3)}},
 		"in the middle": {func(h *history) {
 			h.many(Threshold, "GET /p/%s/reviews", "200 html")
 			h.add("GET /p/aa 200 html")
@@ -172,19 +194,62 @@ func TestReplaysStay(t *testing.T) {
 	files := h.add("GET /files/7/raw 200 json")
 	for _, line := range []string{
 		"GET /users/13 403 json", "GET /users/12'%20or%201=1 500 json", "GET /users/admin 404 json", "GET /users/12 200 json", "GET /users/../../etc/passwd 400 json",
-		"GET /users/me 200 json", "GET /users/me 401 json", "GET /users/export 200 json", "GET /users/12/roles 200 json", "GET /admin/12 200 json", "DELETE /users/12 200 json",
+		"GET /users/me 200 json", "GET /users/me 401 json", "GET /users/export 200 json", "GET /users/12/roles 200 json", "GET /users/13/roles 200 json",
+		"GET /users/login 302 html", "GET /users/nobody 0", "GET /admin/12 200 json", "DELETE /users/12 200 json",
 	} {
 		h.replay(first, line)
 	}
 	h.replay(files, "GET /files/7'/raw 200 json")
 	v := h.View(nil)
-	expect(t, list(v), "GET /admin/{id} 1", "GET /files/{id}/raw 2", "GET /users/export 2", "GET /users/me 2", "DELETE /users/{id} 1", "GET /users/{id} 6", "GET /users/{id}/roles 1")
-	if r := v.Of(first); r.Params[0].Count != 4 || r.Replayed != 5 || r.Replays["agent:x"].Same != 1 {
+	expect(t, list(v), "GET /admin/{id} 1", "GET /files/{id}/raw 2", "GET /users/export 2", "GET /users/me 2", "DELETE /users/{id} 1", "GET /users/{id} 8", "GET /users/{id}/roles 2")
+	if r := v.Of(first); r.Params[0].Count != 6 || r.Replayed != 7 || r.Replays["agent:x"].Same != 1 {
 		t.Errorf("got %+v, %+v", r.Params[0], r.Replays["agent:x"])
 	}
 	for id, want := range map[int64]int{files: 1, h.calls[len(h.calls)-2].ID: 0} {
 		if got := v.Of(id).Params[0].Count; got != want {
 			t.Errorf("e%d: %d values tried, want %d", id, got, want)
+		}
+	}
+}
+
+// The path of a replay may have less segments than the one of its original.
+func TestShorterPath(t *testing.T) {
+	var h history
+	first := h.add("GET /7/8 200 json")
+	h.replay(first, "GET /.. 400 html")
+	v := h.View(nil)
+	expect(t, list(v), "GET /{id}/{id} 2")
+	for _, p := range v.Of(first).Params {
+		if p.Count != 1 {
+			t.Errorf("got %+v", p)
+		}
+	}
+}
+
+// The example of a route is what is best to replay: an answer of the target to the
+// browser, that succeeded, and the last one of them.
+func TestExample(t *testing.T) {
+	var h history
+	other := h.add("GET /b 200 json")
+	var best int64
+	for _, step := range []struct {
+		line           string
+		replay, better bool
+	}{
+		{"GET /a 500 json", true, true}, {"GET /a 200 json", true, true}, {"GET /a 403 json", true, false},
+		{"GET /a 302 html", false, true}, {"GET /a 200 json", true, false},
+		{"GET /a 204", false, true}, {"GET /a 200 json", false, true}, {"GET /a 500 json", false, false}, {"GET /a 300 json", false, false},
+	} {
+		add := h.add
+		if step.replay {
+			add = func(line string, _ ...func(*Call)) int64 { return h.replay(other, line) }
+		}
+		id := add(step.line)
+		if step.better {
+			best = id
+		}
+		if got := h.View(nil).Of(id).Example; got != best {
+			t.Errorf("after %+v: got e%d, want e%d", step, got, best)
 		}
 	}
 }
@@ -196,8 +261,8 @@ func TestCoverage(t *testing.T) {
 	h.replay(first, "GET /items/5?page=2&sort=a 200 json", h.fields("page", "sort"), changed(query("page")...))
 	h.replay(first, "GET /items/6?page=1&sort=a 403 json", h.fields("page", "sort"), as("bob"))
 	h.replay(first, "GET /items/5?page=1&sort=a&debug=1 0", h.fields("page", "sort", "debug"), as("bob"), changed(query("debug")...))
-	h.replay(first, "GET /items/5?page=1&sort=a 401 json", h.fields("page", "sort"), as(Anonymous), changed(Param{Part: PartHeader, Name: "X-Role"}))
-	h.add("GET /items/7 200 json", func(c *Call) { c.Written, c.Actor = true, "owner" })
+	h.replay(first, "GET /items/5?page=1&sort=a 401 json", h.fields("page", "sort"), as(Anonymous), changed(Param{Part: PartHeader, Name: "X-Role"}, Param{Part: PartCookie, Name: "lang"}))
+	h.add("GET /items/7 200 html", func(c *Call) { c.Written, c.Actor, c.Format = true, "owner", "json" })
 	r := h.View(nil).Of(first)
 	names := func(all []*Tried) string {
 		var out []string
@@ -220,6 +285,9 @@ func TestCoverage(t *testing.T) {
 	by := r.Replays["agent:x"]
 	if by.Count != 4 || by.Same != 0 || by.Changed[Param{Part: PartHeader, Name: "X-Role"}].Seen != 6 || r.Written["owner"] != 1 || !maps.Equal(r.ReplaysAs, map[string]int{"alice": 1, "bob": 2, Anonymous: 1}) {
 		t.Errorf("got %+v, %v, %v", by, r.Written, r.ReplaysAs)
+	}
+	if fmt.Sprint(r.Types, r.Formats) != "[html json] [json]" {
+		t.Errorf("got %q, %q", r.Types, r.Formats)
 	}
 	for _, p := range r.Params {
 		if p.Added != (p.Name == "debug") {
@@ -250,12 +318,14 @@ func TestFixes(t *testing.T) {
 		fixes []Fix
 		want  []string
 	}{
-		"merged":           {[]Fix{{1, site, template("users", "$slug")}}, []string{"GET /users/{slug} 3"}},
-		"one apart":        {[]Fix{{1, site, template("users", "12")}}, []string{"GET /users/12 1", "GET /users/me 1", "GET /users/{id} 1"}},
-		"merged but one":   {[]Fix{{1, site, template("users", "$slug")}, {2, site, template("users", "me")}}, []string{"GET /users/me 1", "GET /users/{slug} 2"}},
-		"another origin":   {[]Fix{{1, Origin{"http", "lab.test", 80}, template("users", "$slug")}}, []string{"GET /users/me 1", "GET /users/{id} 2"}},
-		"two places":       {[]Fix{{1, site, template("a", "$slug", "$id")}}, []string{"GET /a/two/x 1", "GET /a/{slug}/{id} 2"}},
-		"what comes later": {[]Fix{{1, site, template("a", "$slug", "$slug")}}, []string{"GET /a/{slug}/{slug} 3"}},
+		"merged":            {[]Fix{{1, site, template("users", "$slug")}}, []string{"GET /users/{slug} 3"}},
+		"one apart":         {[]Fix{{1, site, template("users", "12")}}, []string{"GET /users/12 1", "GET /users/me 1", "GET /users/{id} 1"}},
+		"merged but one":    {[]Fix{{1, site, template("users", "$slug")}, {2, site, template("users", "me")}}, []string{"GET /users/me 1", "GET /users/{slug} 2"}},
+		"precise one first": {[]Fix{{1, site, template("users", "me")}, {2, site, template("users", "$slug")}}, []string{"GET /users/me 1", "GET /users/{slug} 2"}},
+		"last one":          {[]Fix{{1, site, template("users", "$slug")}, {2, site, template("users", "$each")}}, []string{"GET /users/12 1", "GET /users/13 1", "GET /users/me 1"}},
+		"another origin":    {[]Fix{{1, Origin{"http", "lab.test", 80}, template("users", "$slug")}}, []string{"GET /users/me 1", "GET /users/{id} 2"}},
+		"two places":        {[]Fix{{1, site, template("a", "$slug", "$id")}}, []string{"GET /a/two/x 1", "GET /a/{slug}/{id} 2"}},
+		"what comes later":  {[]Fix{{1, site, template("a", "$slug", "$slug")}}, []string{"GET /a/{slug}/{slug} 3"}},
 	} {
 		h.Forget()
 		v := h.View(test.fixes)
@@ -275,7 +345,8 @@ func TestFixes(t *testing.T) {
 		t.Errorf("got\n%s", list(v))
 	}
 	wide, narrow := Fix{1, site, template("a", "$slug", "$id")}, Fix{2, site, template("a", "two", "$id")}
-	if !wide.Covers(&narrow) || narrow.Covers(&wide) {
+	other, longer := Fix{3, Origin{"http", "lab.test", 80}, narrow.Template}, Fix{4, site, template("a", "two", "$id", "x")}
+	if !wide.Covers(&narrow) || narrow.Covers(&wide) || wide.Covers(&other) || wide.Covers(&longer) {
 		t.Error("wrong covers")
 	}
 }
@@ -299,6 +370,41 @@ func TestViewsStay(t *testing.T) {
 	}
 	if v := h.View(nil); len(v.Routes) != 3 || v.Of(1).Statuses["alice"][500] != 1 {
 		t.Errorf("got\n%s", list(v))
+	}
+	// Whatever changes in a call, the next view has it.
+	for name, change := range map[string]func(*Call){
+		"origin": func(c *Call) { c.Origin.Port = 8443 }, "method": func(c *Call) { c.Method = "PUT" }, "target": func(c *Call) { c.Target = "/z" },
+		"type": func(c *Call) { c.Type = "html" }, "format": func(c *Call) { c.Format = "form" }, "actor": func(c *Call) { c.Actor = "owner" },
+		"account": func(c *Call) { c.As = []string{"bob"} }, "fields": h.fields("q"), "changed": changed(query("q")...),
+		"written": func(c *Call) { c.Written = true }, "original": func(c *Call) { c.Original = &Original{2, site, "/b"} },
+	} {
+		before, c := h.View(nil), h.calls[2]
+		change(&c)
+		h.Put(c)
+		if h.View(nil) == before {
+			t.Errorf("another %s made no other view", name)
+		}
+		h.Put(h.calls[2])
+	}
+	// One that comes late has its place.
+	h.Put(Call{ID: 7, Origin: site, Method: "GET", Target: "/late/7", As: []string{"bob"}})
+	h.Put(Call{ID: 5, Origin: site, Method: "GET", Target: "/late/5", As: []string{"bob"}})
+	if v := h.View(nil); v.Of(5) == nil || v.Of(5) != v.Of(7) || v.Of(5).Example != 7 || !slices.Equal(h.From("bob"), []int64{5, 7}) {
+		t.Errorf("got\n%s\nfrom bob %v", list(v), h.From("bob"))
+	}
+}
+
+// Requests share their fields only when they have the same.
+func TestShare(t *testing.T) {
+	var x Index
+	first := x.Share(1, query("a", "b"))
+	if got := x.Share(2, query("a", "b")); got != first || got.Seen != 1 {
+		t.Errorf("got %+v", got)
+	}
+	for _, other := range [][]Param{query("a", "c"), query("ab"), query("b", "a"), {{Part: "form", Name: "a"}, {Part: "query", Name: "b"}}, nil} {
+		if got := x.Share(3, other); got == first || !slices.Equal(got.Params, other) {
+			t.Errorf("%v: got %+v", other, got)
+		}
 	}
 }
 
@@ -329,6 +435,9 @@ func TestMergeAndSplit(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 	each := v.Split(order, true)
+	if each.String() != "/users/{each}/orders/{each}" {
+		t.Errorf("got %s", each)
+	}
 	fixes := []Fix{{1, site, merged}, {2, site, each}}
 	// A fix is read as it was written, also when a segment of the path looks like a value.
 	fixes = append(fixes, Fix{3, site, v.Of(odd).Template})
@@ -386,6 +495,7 @@ func TestProbed(t *testing.T) {
 	written := func(c *Call) { c.Written, c.Actor = true, "agent:x" }
 	base := h.add("GET /users/12 200 json")
 	h.replay(base, "DELETE /users/12 405 json")
+	h.replay(base, "DELETE /users/12 0")
 	h.replay(base, "GET /admin 404 html")
 	h.add("GET /backup 404 html", written)
 	h.add("GET /backup 0", written) // says nothing more

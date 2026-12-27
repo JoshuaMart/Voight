@@ -25,7 +25,8 @@ func TestCommonWords(t *testing.T) {
 	see("HTTP/2\n:path: /default\ncookie: theme=default\nx: default", "HTTP/2\n:path: /default\ncookie: theme=[secret:cookie.theme]\nx: default")
 	see("Set-Cookie: theme=default; Path=/default", "Set-Cookie: theme=[secret:cookie.theme]; Path=/default")
 	see("Cookie: a=1;\r\n theme=default\r\nX: default", "Cookie: a=1;\r\n theme=[secret:cookie.theme]\r\nX: default")
-	if got := x.Field("Cookie", "theme=default") + " " + x.Field("X", "default"); got != "theme=[secret:cookie.theme] default" {
+	see("  Cookie: theme=default;\r\n\tuid=100002", "  Cookie: theme=[secret:cookie.theme];\r\n\tuid=[secret:cookie.uid]")
+	if got := x.Field("Cookie", "theme=default") + " " + x.Field("set-cookie", "theme=default") + " " + x.Field("X", "default"); got != "theme=[secret:cookie.theme] theme=[secret:cookie.theme] default" {
 		t.Errorf("got %q", got)
 	}
 	if got := string(x.Blank([]byte("Cookie: theme=default\r\n\r\ndefault"), false)); got != "Cookie: theme=*******\r\n\r\ndefault" {

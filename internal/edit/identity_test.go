@@ -3,7 +3,9 @@ package edit
 import (
 	"bytes"
 	"encoding/json/v2"
+	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -58,6 +60,40 @@ func TestAuthenticate(t *testing.T) {
 	}
 }
 
+// The value of a token is written as its place asks, and the rest of the body stays.
+func TestTokenInABody(t *testing.T) {
+	const part = "--b\r\nContent-Disposition: form-data; name=\"tok\"\r\n\r\n%s\r\n--b--"
+	for _, test := range []struct{ contentType, body, want string }{
+		{"application/x-www-form-urlencoded", "a=1&tok=x&b=%zz", "a=1&tok={{u bob.token.tok}}&b=%zz"},
+		{"multipart/form-data; boundary=b", fmt.Sprintf(part, "x"), fmt.Sprintf(part, "{{bob.token.tok}}")},
+		{"application/json", `{"a.b":{"tok":"x"},"token":"y"}`, `{"a.b":{"tok":"{{j bob.token.tok}}"},"token":"y"}`},
+	} {
+		out, report, err := Authenticate([]byte(post(test.contentType, test.body)), false, nil, []Credential{{Token, "tok"}}, testMark, "bob")
+		if got := shown(out); err != nil || !strings.HasSuffix(got, "\r\n\r\n"+test.want) || len(report.Removed) != 1 || !slices.Equal(report.Removed, report.Added) {
+			t.Errorf("got %q, %+v, %v, want %q", got, report, err, test.want)
+		}
+	}
+}
+
+// What stays in the request, and may tie it to the first account, is named.
+func TestAuthenticationReport(t *testing.T) {
+	const request = "GET /?api_key=1&page=2 HTTP/1.1\r\nHost: a\r\nCookie: sid=x; PHPSESSID=y; lang=fr\r\nX-CSRF-Token: z\r\nContent-Encoding: gzip\r\nContent-Length: 3\r\n\r\nabc"
+	_, got, err := Authenticate([]byte(request), false, []Credential{{Cookie, "old"}}, []Credential{{Cookie, "sid"}, {Token, "tok"}}, testMark, "bob")
+	want := &Authentication{
+		Removed: []string{"cookie sid"}, Added: []string{"cookie sid"}, Cookies: []string{"PHPSESSID", "lang"},
+		Suspects: []string{"query api_key", "cookie PHPSESSID"}, CSRF: []string{"header X-CSRF-Token"},
+		Unread: "the body is compressed with gzip: it is only changed as a whole, with raw bytes",
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, %v\nwant %+v", got, err, want)
+	}
+	// A token against forged requests that left with the account is said too.
+	_, got, err = Authenticate([]byte("GET / HTTP/1.1\r\nCookie: csrf=x; sid=y\r\n\r\n"), false, []Credential{{Cookie, "csrf"}, {Cookie, "sid"}}, nil, testMark, "")
+	if err != nil || !slices.Equal(got.CSRF, []string{"cookie csrf"}) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
 func TestPlaceholders(t *testing.T) {
 	names := func(text string) (all []string) {
 		for _, p := range Placeholders([]byte(text)) {
@@ -91,16 +127,23 @@ func TestMarkedNames(t *testing.T) {
 		edits []Edit
 		want  string
 	}{
-		"form":  {[]Edit{set("form", "a")}, "a=%3C{{u oob.http}}%3E"},
-		"query": {[]Edit{set("query", "q")}, "/?q=%3C{{u oob.http}}%3E "},
-		"raw":   {[]Edit{raw}, "a=<{{oob.http}}>"},
-		"json":  {[]Edit{set("form", "a"), {Op: "convert", To: "json", Mark: testMark}}, `{"a":"<{{j oob.http}}>"}`},
-		"GET":   {[]Edit{set("form", "a"), {Op: "convert", To: "GET", Mark: testMark}}, "/?q=1&a=%3C{{u oob.http}}%3E "},
+		"form":           {[]Edit{set("form", "a")}, "a=%3C{{u oob.http}}%3E"},
+		"query":          {[]Edit{set("query", "q")}, "/?q=%3C{{u oob.http}}%3E "},
+		"raw":            {[]Edit{raw}, "a=<{{oob.http}}>"},
+		"json":           {[]Edit{set("form", "a"), {Op: "convert", To: "json", Mark: testMark}}, `{"a":"<{{j oob.http}}>"}`},
+		"GET":            {[]Edit{set("form", "a"), {Op: "convert", To: "GET", Mark: testMark}}, "/?q=1&a=%3C{{u oob.http}}%3E "},
+		"JSON, then GET": {[]Edit{set("form", "a"), {Op: "convert", To: "json", Mark: testMark}, {Op: "convert", To: "GET", Mark: testMark}}, "/?q=1&a=%3C{{u oob.http}}%3E "},
 	} {
 		out, _, err := Apply([]byte(form), false, test.edits, nil)
 		if got := shown(out); err != nil || !strings.Contains(got, test.want) {
 			t.Errorf("%s: got %q, %v", name, got, err)
 		}
+	}
+	// The same text in a recorded body is no name: no value takes its place.
+	recorded := post("application/x-www-form-urlencoded", "a={{bob.cookie}}")
+	out, _, err := Apply([]byte(recorded), false, []Edit{{Op: "convert", To: "json", Mark: testMark}}, nil)
+	if err != nil || !strings.HasSuffix(string(out), `{"a":"{{bob.cookie}}"}`) {
+		t.Errorf("got %q, %v", out, err)
 	}
 }
 
