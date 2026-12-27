@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 // a record of all that it tells.
 type lab struct {
 	t         *testing.T
+	network   network
 	proxy     *Proxy
 	address   string
 	authority *Authority
@@ -39,16 +41,27 @@ type lab struct {
 	reports    []string
 	routed     int
 	released   int
+	// recording is how long a record takes to be written.
+	recording atomic.Int64
 }
 
 // Each authority costs little, but each test needs only one.
 var shared = sync.OnceValues(NewAuthority)
 
 func newLab(t *testing.T) *lab {
-	l := &lab{t: t, names: map[string]string{}, outOfScope: map[string]bool{}, hidden: map[string]bool{}, authority: must[*Authority](t)(shared())}
+	return newLabOn(t, localhost{}, must[*Authority](t)(shared()))
+}
+
+// newStillLab is a lab in memory, for a test in a bubble of [synctest].
+func newStillLab(t *testing.T) *lab {
+	return newLabOn(t, new(memory), must[*Authority](t)(NewAuthority())) // the clock is another one
+}
+
+func newLabOn(t *testing.T, on network, authority *Authority) *lab {
+	l := &lab{t: t, network: on, names: map[string]string{}, outOfScope: map[string]bool{}, hidden: map[string]bool{}, authority: authority}
 	l.ctx, l.cancel = context.WithCancelCause(context.Background())
 	l.proxy = New(l, l.authority)
-	listener := listen(t)
+	listener := l.listen()
 	l.address = listener.Addr().String()
 	served := make(chan error, 1)
 	go func() { served <- l.proxy.Serve(listener) }()
@@ -77,19 +90,19 @@ func newLab(t *testing.T) *lab {
 	return l
 }
 
-func listen(t testing.TB) net.Listener {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+func (l *lab) listen() net.Listener {
+	l.t.Helper()
+	listener, err := l.network.listen()
 	if err != nil {
-		t.Fatal(err)
+		l.t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close() })
+	l.t.Cleanup(func() { listener.Close() })
 	return listener
 }
 
 // target starts a server under a name. Its connections close with the function.
 func (l *lab) target(name string, serve func(net.Conn)) {
-	listener := listen(l.t)
+	listener := l.listen()
 	l.mu.Lock()
 	l.names[name] = listener.Addr().String()
 	l.mu.Unlock()
@@ -138,7 +151,7 @@ func (l *lab) Route(host string) (*Route, error) {
 		Open: func(c Connection) Record {
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			r := &record{opened: c}
+			r := &record{opened: c, write: func() { time.Sleep(time.Duration(l.recording.Load())) }}
 			l.records = append(l.records, r)
 			return r
 		},
@@ -150,14 +163,14 @@ func (l *lab) Route(host string) (*Route, error) {
 	}, nil
 }
 
-func (l *lab) Dial(ctx context.Context, network, address string) (net.Conn, error) {
+func (l *lab) Dial(ctx context.Context, _, address string) (net.Conn, error) {
 	l.mu.Lock()
 	to, ok := l.names[address]
 	l.mu.Unlock()
 	if !ok {
 		return nil, errors.New("no such host: " + address)
 	}
-	return new(net.Dialer).DialContext(ctx, network, to)
+	return l.network.dial(ctx, to)
 }
 
 func (l *lab) Report(kind ReportKind, host, detail string) {
@@ -207,6 +220,7 @@ func (l *lab) wait(ready func() bool) {
 // A record keeps what a connection tells, as text.
 type record struct {
 	opened Connection
+	write  func() // called for all that has bytes
 
 	mu       sync.Mutex
 	log      []string
@@ -226,6 +240,7 @@ func (r *record) all() string {
 }
 
 func (r *record) Request(q *engine.Request, data, original []byte, notes []string) {
+	r.write()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.add("request %s %s", q.Method, q.Target)
@@ -248,6 +263,7 @@ func (r *record) Exchange() int64 {
 }
 
 func (r *record) Sending(data []byte) {
+	r.write()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sent = append(r.sent, data...)
@@ -265,6 +281,7 @@ func (r *record) Sent(complete bool) {
 }
 
 func (r *record) Response(p *engine.Response, data []byte, complete bool, changed []byte, notes []string) {
+	r.write()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.add("response %d", p.Status)
@@ -278,6 +295,7 @@ func (r *record) Response(p *engine.Response, data []byte, complete bool, change
 }
 
 func (r *record) Receiving(data []byte, complete bool) {
+	r.write()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.received = append(r.received, data...)
@@ -287,6 +305,7 @@ func (r *record) Receiving(data []byte, complete bool) {
 }
 
 func (r *record) Message(outgoing bool, opcode int, data []byte, size int64, problem string) {
+	r.write()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.add("message %v %d %q %s", outgoing, opcode, data, problem)
@@ -330,12 +349,14 @@ type browser struct {
 
 func (l *lab) browser() *browser {
 	l.t.Helper()
-	conn, err := net.Dial("tcp", l.address)
+	conn, err := l.network.dial(l.t.Context(), l.address)
 	if err != nil {
 		l.t.Fatal(err)
 	}
 	l.t.Cleanup(func() { conn.Close() })
-	conn.SetDeadline(time.Now().Add(60 * time.Second))
+	if l.network == (localhost{}) { // else the test may last for days
+		conn.SetDeadline(time.Now().Add(60 * time.Second))
+	}
 	return &browser{Conn: conn, t: l.t, raw: conn, r: bufio.NewReader(conn)}
 }
 
@@ -419,7 +440,8 @@ func (b *browser) expectEcho(head string) {
 
 // A recordedStream keeps what a stream tells.
 type recordedStream struct {
-	id uint32
+	id    uint32
+	write func()
 
 	mu       sync.Mutex
 	request  []byte // its listing, without the trailers
@@ -435,6 +457,7 @@ func (s *recordedStream) add(format string, args ...any) {
 func (s *recordedStream) Exchange() int64 { return 1 }
 
 func (s *recordedStream) Sending(data []byte, trailers []engine.Field) {
+	s.write()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.request = append(s.request, data...)
@@ -452,6 +475,7 @@ func (s *recordedStream) Sent(complete bool) {
 }
 
 func (s *recordedStream) Response(head engine.StreamHead, changed []byte, notes []string) {
+	s.write()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.add("response %v", head.Fields)
@@ -461,6 +485,7 @@ func (s *recordedStream) Response(head engine.StreamHead, changed []byte, notes 
 }
 
 func (s *recordedStream) Receiving(data []byte, trailers []engine.Field, end bool) {
+	s.write()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.received = append(s.received, data...)

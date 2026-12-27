@@ -129,22 +129,29 @@ func TestCompressedMessages(t *testing.T) {
 		}
 	}
 
-	// A message may refer to one that is not the last.
+	// A message may refer to one that is not the last, and as far as the window goes.
 	var far deflater
+	noise := make([]byte, 30<<10)
+	for i, random := 0, rand.New(rand.NewPCG(1, 2)); i < len(noise); i++ {
+		noise[i] = byte(random.Uint32())
+	}
 	unique := "0a1b2c3d4e5f6g7h8i9j"
 	out, _, _, log := readers(t, "permessage-deflate")
-	for _, text := range []string{unique, "between", unique} {
+	for _, text := range []string{unique, "between", string(noise), unique} {
 		out.feed(frame(0xc1, true, far.message(text)))
 	}
-	if got := (*log)[2]; got != fmt.Sprintf("true 1 %q 20/20 ", unique) {
+	if got := (*log)[3]; got != fmt.Sprintf("true 1 %q 20/20 ", unique) {
 		t.Errorf("got %s", got)
 	}
 
-	// Without memory of the messages before, each one stands alone.
-	out, _, _, log = readers(t, "permessage-deflate; client_no_context_takeover")
-	out.feed(frame(0xc1, true, first))
-	out.feed(frame(0xc1, true, first))
-	if (*log)[1] != `true 1 "the same words again and again" 30/30 ` || len(out.inflater.past) != 0 {
+	// Without memory of the messages before, each one stands alone, and one that cannot
+	// be read takes no other with it.
+	out, in, _, log = readers(t, "permessage-deflate; client_no_context_takeover; server_no_context_takeover")
+	for _, r := range []*messageReader{out, in} {
+		r.feed(frame(0xc1, false, "\xff\xff\xff"))
+		r.feed(frame(0xc1, false, first))
+	}
+	if (*log)[1] != `true 1 "the same words again and again" 30/30 ` || (*log)[3] != `false 1 "the same words again and again" 30/30 ` {
 		t.Errorf("got %q", *log)
 	}
 

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,15 @@ import (
 	"github.com/JoshuaMart/voight/internal/hookd"
 	"github.com/JoshuaMart/voight/internal/hookd/hookdtest"
 )
+
+// The proxy of the environment is read once, by the first test that asks for it.
+func TestMain(m *testing.M) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	for name, value := range map[string]string{"HTTP_PROXY": proxy.URL, "NO_PROXY": "", "no_proxy": ""} {
+		os.Setenv(name, value)
+	}
+	os.Exit(m.Run())
+}
 
 func client(t *testing.T, c hookd.Config) *hookd.Client {
 	t.Helper()
@@ -36,6 +48,13 @@ func readOne(t *testing.T, c *hookd.Client, secret, id string, after int64) (got
 		t.Fatal(err)
 	}
 	return got
+}
+
+// resolveWith replaces the resolver of the machine during a test.
+func resolveWith(t *testing.T, r *net.Resolver) {
+	usual := net.DefaultResolver
+	net.DefaultResolver = r
+	t.Cleanup(func() { net.DefaultResolver = usual })
 }
 
 // The same tests run on the server of the tests and on the real one.
@@ -157,6 +176,8 @@ func TestFailures(t *testing.T) {
 	}{
 		{"an old server, or a public address", answer(200, ""), "1.5 or later", true},
 		{"no route", answer(404, "nope"), "1.5 or later", true},
+		{"another method", answer(405, ""), "1.5 or later", true},
+		{"forbidden", answer(403, ""), "refuses the key", true},
 		{"a page", answer(200, "<html>"), "does not answer as Hookd does", true},
 		{"another JSON", answer(200, `[1]`), "does not answer as Hookd does", true},
 		{"an odd type", answer(200, `{"results":{"abc":{"interactions":[{"seq":"a"}]}},"hooks":3}`), "does not answer as Hookd does", true},
@@ -190,6 +211,7 @@ func TestFailures(t *testing.T) {
 	if _, err := c.Register(t.Context(), hookd.NewSecret(), 1, "", ""); err == nil || !strings.Contains(err.Error(), "1.5 or later") {
 		t.Errorf("got %v", err)
 	}
+	resolveWith(t, &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no network") }})
 	closed := httptest.NewServer(nil)
 	closed.Close()
 	for address, want := range map[string]string{closed.URL: "refused", "http://nothing.invalid": "does not resolve"} {
@@ -212,6 +234,88 @@ func TestFailures(t *testing.T) {
 	full := errors.New("the disk is full")
 	if err := c.Read(t.Context(), hookd.NewSecret(), map[string]int64{"a": 0}, plenty, func(string, hookd.Reading) error { return full }); !errors.Is(err, full) {
 		t.Errorf("got %v", err)
+	}
+}
+
+// An answer that is true of one hook says nothing of another.
+func TestPartialAnswers(t *testing.T) {
+	f := hookdtest.NewFake(t, true)
+	c := client(t, f.Config)
+	answer := func(body string) {
+		f.Fail(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) })
+	}
+	answer(`{"results":{"a":{"acknowledged":1},"b":{"error":"database is locked"},"c":{"error":"Hook not found"}}}`)
+	if done, err := c.Ack(t.Context(), "s", map[string]int64{"a": 1, "b": 1, "c": 1}); err != nil || strings.Join(done, " ") != "a c" {
+		t.Errorf("got %q, %v", done, err)
+	}
+
+	answer(`{"results":{"a":{"interactions":[{"seq":4,"data":{"x":"\ud800"}},{"seq":2},{"seq":3}]}}}`)
+	if got := readOne(t, c, "s", "a", 2); len(got.Interactions) != 2 || got.Last != 4 || string(got.Interactions[0].Data) != `{"x":"\ud800"}` {
+		t.Errorf("got %+v", got)
+	}
+	for body, want := range map[string]string{
+		`{"results":{"b":{"interactions":[{"seq":1}]}}}`:           "not asked for",
+		`{"results":{"a":{"error":"database is locked"}}}`:         "failed to read a hook",
+		`{"results":{"a":{"interactions":null}},"results":{}}`:     "", // null for none
+		`{"results":{"a":{"error":"Hook not found"},"b":{}}}`:      "not asked for",
+		`{"results":{"a":{"interactions":[{"seq":1}],"error":1}}}`: "does not answer as Hookd does",
+	} {
+		answer(body)
+		var got []hookd.Reading
+		err := c.Read(t.Context(), "s", map[string]int64{"a": 0}, plenty, func(_ string, r hookd.Reading) error {
+			got = append(got, r)
+			return nil
+		})
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: got %v", body, err)
+		}
+		for _, r := range got {
+			if len(r.Interactions) > 0 {
+				t.Errorf("%s: got %+v", body, r)
+			}
+		}
+	}
+
+	for body, want := range map[string]string{
+		`{"hooks":[{"id":"a","dns":"a.oob.test"}]}`:                               "1 hooks out of 2",
+		`{"hooks":[{"id":"a","dns":"a.oob.test"},{"id":"b"}]}`:                    "without its address",
+		`{"hooks":[{"id":"a","dns":"a.oob.test"},{"id":"b","dns":"a.oob.test"}]}`: "without its address",
+	} {
+		answer(body)
+		if hooks, err := c.Register(t.Context(), "s", 2, "", ""); err == nil || !strings.Contains(err.Error(), want) || hooks != nil {
+			t.Errorf("%s: got %+v, %v", body, hooks, err)
+		}
+	}
+}
+
+// The proxy of the environment may be Voight, whose history would have the key.
+func TestNoProxyOfTheEnvironment(t *testing.T) {
+	f := hookdtest.NewFake(t, true)
+	resolveWith(t, f.Resolver())
+	_, port, _ := net.SplitHostPort(f.HTTP)
+	address := "http://hookd.test:" + port // localhost never has a proxy
+	if via, _ := http.ProxyFromEnvironment(httptest.NewRequest("POST", address, nil)); via == nil {
+		t.Fatal("the environment has no proxy")
+	}
+	if err := client(t, hookd.Config{Address: address, Key: hookdtest.Key}).Check(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRequest(t *testing.T) {
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = fmt.Sprintf("%s %s %s %s %s", r.Method, r.URL, r.Header.Get("X-API-Key"), r.Header.Get("X-Hookd-Secret"), body)
+		fmt.Fprint(w, `{"hooks":[{"id":"a","dns":"a.oob.test"}]}`)
+	}))
+	defer server.Close()
+	c := client(t, hookd.Config{Address: server.URL + "/api/", Key: "k"})
+	if _, err := c.Register(t.Context(), "s", 1, "7d", "tag"); err != nil {
+		t.Fatal(err)
+	}
+	if want := `POST /api/register k s {"hooks":[{"ttl":"7d","metadata":{"voight":"tag"}}]}`; got != want {
+		t.Errorf("got %s", got)
 	}
 }
 

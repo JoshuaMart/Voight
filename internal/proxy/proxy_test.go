@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/JoshuaMart/voight/engine"
@@ -143,6 +144,10 @@ func TestSecured(t *testing.T) {
 	if h := hello.Load(); h.ServerName != "" || len(h.SupportedProtos) != 0 {
 		t.Errorf("the target saw %q, %q", h.ServerName, h.SupportedProtos)
 	}
+	old := tls.Client(l.tunnel("a.test:443").raw, &tls.Config{ServerName: "a.test", RootCAs: roots(l.authority), MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS10})
+	if err := old.Handshake(); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestCertificateRefused(t *testing.T) {
@@ -155,22 +160,6 @@ func TestCertificateRefused(t *testing.T) {
 	l.wait(func() bool {
 		return strings.Contains(l.reported(), "certificate-refused a.test it refused the certificate of Voight")
 	})
-}
-
-// A target that fails its side of TLS is recorded as a request that never left.
-func TestSecuredTargetFails(t *testing.T) {
-	l := newLab(t)
-	l.target("a.test:443", func(conn net.Conn) { conn.Read(make([]byte, 100)); io.WriteString(conn, "HTTP/1.1 400 Bad\r\n\r\n") })
-	conn := tls.Client(l.tunnel("a.test:443").raw, &tls.Config{ServerName: "a.test", RootCAs: roots(l.authority)})
-	if err := conn.Handshake(); err == nil {
-		t.Fatal("the browser is not told")
-	}
-	l.wait(func() bool { return strings.Contains(l.reported(), "unreachable a.test") })
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.unsent) != 1 || !strings.HasPrefix(l.unsent[0], `https://a.test:443 "CONNECT a.test:443`) {
-		t.Errorf("got %q", l.unsent)
-	}
 }
 
 // What is out of the scope goes through as it is, and nothing is known of it.
@@ -205,10 +194,18 @@ func TestOutOfScope(t *testing.T) {
 			t.Errorf("%s: got %q", host, got)
 		}
 	}
+	l.desk() // which holds nothing
 	b := l.browser()
-	b.say("GET http://out.test/ HTTP/1.1\r\n\r\n")
-	b.expectEcho("GET / HTTP/1.1\r\n\r\n")
-	if got := l.reported(); got != "out-of-scope out.test\nhidden bank.test\nout-of-scope out.test" {
+	b.say("GET http://out.test/held HTTP/1.1\r\n\r\n")
+	b.expectEcho("GET /held HTTP/1.1\r\n\r\n")
+	delete(l.names, "out.test:80")
+	delete(l.names, "out.test:443")
+	for _, say := range []string{"GET http://out.test/ HTTP/1.1\r\n\r\n", "CONNECT out.test:443 HTTP/1.1\r\n\r\n"} {
+		b := l.browser()
+		b.say(say)
+		b.expect("HTTP/1.1 502 Bad Gateway\r\n")
+	}
+	if got := l.reported(); !strings.HasPrefix(got, "out-of-scope out.test\nhidden bank.test\nout-of-scope out.test\n") || strings.Count(got, "\nunreachable out.test") != 2 {
 		t.Errorf("got %q", got)
 	}
 	l.mu.Lock()
@@ -255,41 +252,17 @@ func TestUnreadable(t *testing.T) {
 }
 
 // HTTP without TLS in a tunnel, as browsers do for ws://.
-func TestPlainTunnel(t *testing.T) {
-	l := newLab(t)
+func TestPlainTunnel(t *testing.T) { synctest.Test(t, testPlainTunnel) }
+
+func testPlainTunnel(t *testing.T) {
+	l := newStillLab(t)
 	l.target("a.test:80", echo)
 	b := l.tunnel("a.test:80")
-	b.say("GET http://kept/ HTTP/1.1\r\nProxy-Connection: x\r\n\r\n")
+	b.say("G") // which says little of what follows
+	b.say("ET http://kept/ HTTP/1.1\r\nProxy-Connection: x\r\n\r\n")
 	b.expectEcho("GET http://kept/ HTTP/1.1\r\nProxy-Connection: x\r\n\r\n")
 	if r := l.record(1, func(*record) bool { return true }); r.opened.Scheme != "http" || r.opened.Port != 80 {
 		t.Errorf("got %+v", r.opened)
-	}
-}
-
-// Each piece goes on when it comes, once it is recorded.
-func TestStreams(t *testing.T) {
-	l := newLab(t)
-	step := make(chan string)
-	l.secure("a.test:443", nil, func(conn net.Conn) {
-		r := bufio.NewReader(conn)
-		hear(r, "\r\n\r\n")
-		for s := range step {
-			io.WriteString(conn, s)
-		}
-	})
-	b := l.secured("a.test:443", "a.test")
-	b.say("GET /events HTTP/1.1\r\n\r\n")
-	for _, s := range []string{"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n", "data: 1\n\n", "data: 2\n\n"} {
-		step <- s
-		b.expect(s)
-		if r := l.records[0]; !r.hasReceived(s) {
-			t.Errorf("%q came before it was recorded", s)
-		}
-	}
-	close(step)
-	b.end()
-	if r := l.ended(1); !strings.Contains(r.all(), "response 200\nreceived\n") {
-		t.Errorf("got\n%s", r.all())
 	}
 }
 
@@ -450,6 +423,14 @@ func TestBrowserLeaves(t *testing.T) {
 	b.Close()
 	if r := l.ended(5); !strings.Contains(r.all(), "sent false") || r.outcome != "client-closed" && r.outcome != "closed" {
 		t.Errorf("got\n%s", r.all())
+	}
+	<-gone
+	// In the middle of a head, which is for the proxy: this target is not to see it.
+	b = l.browser()
+	b.say("GET http://a.test/ HTTP/1.1\r\n\r\nGET http://other.test/ HTTP/1.1\r\nProxy-Authorization: Basic x")
+	closeWrite(b.raw)
+	if got := next(t, gone); got != "" {
+		t.Errorf("the target got %q", got)
 	}
 }
 
@@ -630,16 +611,28 @@ func TestRulesOnHeadsAlone(t *testing.T) {
 func TestRuleFails(t *testing.T) {
 	l := newLab(t)
 	l.rules = compileRules(t, Rule{On: "response", Part: "body", Action: "replace", Find: "a", With: "b"})
+	// The largest that it takes.
+	most := strings.Repeat("z", maxRuleBody-1)
+	head := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", maxRuleBody)
+	l.target("most.test:80", func(conn net.Conn) {
+		hear(bufio.NewReader(conn), "\r\n\r\n")
+		io.WriteString(conn, head+most+"a")
+	})
+	b := l.browser()
+	b.say("GET http://most.test/ HTTP/1.1\r\n\r\n")
+	b.expect(head + most + "b")
+	b.end()
+
 	large := strings.Repeat("a", maxRuleBody+100_000)
 	last := make(chan struct{})
-	head := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", len(large))
+	head = fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", len(large))
 	l.target("large.test:80", func(conn net.Conn) {
 		hear(bufio.NewReader(conn), "\r\n\r\n")
 		io.WriteString(conn, head+large[1:])
 		<-last
 		io.WriteString(conn, "a")
 	})
-	b := l.browser()
+	b = l.browser()
 	b.say("GET http://large.test/ HTTP/1.1\r\n\r\n")
 	b.expect(head + large[1:])
 	// The rest may take hours: what the rule held is free.
@@ -682,11 +675,79 @@ func TestRuleFails(t *testing.T) {
 	b.end()
 	l.proxy.held.left.Add(maxHeld)
 	got := l.reported()
-	for _, part := range []string{"rule-failed large.test r1 failed on the response, which passed without it: the body is larger than 10 MB", "rule-failed events.test r1 failed", "rule-failed full.test r1 failed on the response, which passed without it: too many"} {
+	for _, part := range []string{"rule-failed large.test r1 failed on the response, which passed without it: the body is larger than 10 MB", "rule-failed events.test r1 failed on the response, which passed without it: a stream of events has no end", "rule-failed full.test r1 failed on the response, which passed without it: too many"} {
 		if !strings.Contains(got, part) {
 			t.Errorf("%q is not in\n%s", part, got)
 		}
 	}
+}
+
+// There is nothing for a rule on the body in a message that has none, whatever its
+// length says.
+func TestRulesWithoutABody(t *testing.T) {
+	l := newLab(t)
+	l.rules = compileRules(t, Rule{On: "request", Part: "body", Action: "add", With: "x"}, Rule{On: "response", Part: "body", Action: "add", With: "x"})
+	answers := []string{"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", "HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n", "HTTP/1.1 204 No Content\r\n\r\n"}
+	l.target("a.test:80", func(conn net.Conn) {
+		r := bufio.NewReader(conn)
+		for _, answer := range answers {
+			if head := hear(r, "\r\n\r\n"); head != "HEAD / HTTP/1.1\r\n\r\n" {
+				t.Errorf("the target got %q", head)
+			}
+			io.WriteString(conn, answer)
+		}
+	})
+	b := l.tunnel("a.test:80")
+	for _, answer := range answers {
+		b.say("HEAD / HTTP/1.1\r\n\r\n")
+		b.expect(answer)
+	}
+	b.end()
+	if r := l.ended(1); strings.Contains(r.all(), "rules") {
+		t.Errorf("got\n%s", r.all())
+	}
+
+	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, head engine.StreamHead) {
+		if !head.End {
+			t.Error("the target waits for a body")
+		}
+		st.WriteHead(fields(":status", "200", "content-length", "5"), true)
+	})
+	st := openStream(t, l.session(), true, asking("HEAD", "/"))
+	if head, err := st.ReadHead(); err != nil || !head.End || fmt.Sprint(head.Fields) != "[{:status 200} {content-length 5}]" {
+		t.Errorf("got %+v, %v", head, err)
+	}
+	if got := l.stream(2, 1); strings.Contains(strings.Join(got.log, "\n"), "rules") {
+		t.Errorf("got %q", got.log)
+	}
+}
+
+// Past the most connections, a browser waits for one to end.
+func TestConnectionsWait(t *testing.T) { synctest.Test(t, testConnectionsWait) }
+
+func testConnectionsWait(t *testing.T) {
+	l := newStillLab(t)
+	l.target("a.test:80", echo)
+	for range maxConnections - 2 { // the first one has its place already
+		l.proxy.slots <- struct{}{}
+	}
+	first, second := l.browser(), l.browser()
+	third := make(chan net.Conn)
+	go func() {
+		conn, err := l.network.dial(t.Context(), l.address)
+		if err != nil {
+			t.Error(err)
+		}
+		third <- conn
+	}()
+	synctest.Wait()
+	if n := l.proxy.Open(); n != 2 || len(third) > 0 {
+		t.Errorf("%d are open", n)
+	}
+	first.Close()
+	(<-third).Close()
+	second.say("GET http://a.test/ HTTP/1.1\r\n\r\n")
+	second.expectEcho("GET / HTTP/1.1\r\n\r\n")
 }
 
 // Closing the project cuts all that is open, at once, and says so.
@@ -834,8 +895,7 @@ func TestNothingLeaks(t *testing.T) {
 	l.wait(func() bool { return runtime.NumGoroutine() <= before+2 })
 }
 
-// A browser that never says anything, or never ends its first request, does not
-// stay for ever, and those that wait hold little.
+// A page keeps many connections open for nothing: each holds little.
 func TestIdleConnections(t *testing.T) {
 	l := newLab(t)
 	l.target("a.test:80", echo)

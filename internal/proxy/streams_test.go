@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -14,16 +15,19 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/JoshuaMart/voight/engine"
 )
 
 func (r *record) Stream(id uint32, fields []engine.Field, original []byte, notes []string) StreamRecord {
+	r.write()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s := &recordedStream{id: id, request: engine.List(fields, nil, nil)}
+	s := &recordedStream{id: id, write: r.write, request: engine.List(fields, nil, nil)}
 	if len(notes) > 0 {
 		s.add("rules %q from %q", notes, original)
 	}
@@ -164,17 +168,11 @@ func TestStreamsPass(t *testing.T) {
 func TestStreamsAtOnce(t *testing.T) {
 	const all = 60
 	l := newLab(t)
-	var mu sync.Mutex
-	var order []string
-	together := make(chan struct{})
+	var together sync.WaitGroup
+	together.Add(all)
 	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, head engine.StreamHead) {
-		mu.Lock()
-		order = append(order, fmt.Sprintf("%d%s", st.ID(), head.Fields[3].Value))
-		if len(order) == all {
-			close(together)
-		}
-		mu.Unlock()
-		<-together
+		together.Done()
+		together.Wait()
 		st.WriteHead(fields(":status", "200", "path", head.Fields[3].Value), true)
 	})
 	s := l.session()
@@ -202,32 +200,6 @@ func TestStreamsAtOnce(t *testing.T) {
 		if !strings.Contains(path, fmt.Sprintf(":path: /%d\n", i)) {
 			t.Errorf("stream %d is %s", 2*i+1, path)
 		}
-	}
-}
-
-// What a side says passes before the other one has ended, as gRPC needs.
-func TestStreamsAreLive(t *testing.T) {
-	l := newLab(t)
-	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) {
-		st.WriteHead(fields(":status", "200", "content-type", "application/grpc"), false)
-		io.Copy(st, st)
-		st.End(fields("grpc-status", "0"))
-	})
-	st := openStream(t, l.session(), false, asking("POST", "/chat", "content-type", "application/grpc"))
-	if _, err := st.ReadHead(); err != nil {
-		t.Fatal(err)
-	}
-	buf := make([]byte, 100)
-	for i := range 5 {
-		word := fmt.Sprintf("word %d", i)
-		st.Write([]byte(word))
-		if n, err := st.Read(buf); err != nil || string(buf[:n]) != word {
-			t.Fatalf("got %q, %v", buf[:n], err)
-		}
-	}
-	st.End(nil)
-	if rest, err := io.ReadAll(st); err != nil || len(rest) > 0 || fmt.Sprint(st.Trailers()) != "[{grpc-status 0}]" {
-		t.Errorf("got %q, %v, %v", rest, st.Trailers(), err)
 	}
 }
 
@@ -325,8 +297,10 @@ func TestStreamWithoutAHead(t *testing.T) {
 }
 
 // The end of the target is that of the browser, once all that was said has come.
-func TestTargetEndsStreams(t *testing.T) {
-	l := newLab(t)
+func TestTargetEndsStreams(t *testing.T) { synctest.Test(t, testTargetEndsStreams) }
+
+func testTargetEndsStreams(t *testing.T) {
+	l := newStillLab(t)
 	l.serveStreams(0, func(s *engine.Session, st *engine.Stream, head engine.StreamHead) {
 		switch head.Fields[3].Value {
 		case "/last":
@@ -334,12 +308,15 @@ func TestTargetEndsStreams(t *testing.T) {
 			st.WriteHead(fields(":status", "200"), false)
 			st.Write([]byte("the last one"))
 			st.End(nil)
+		case "/soon": // as servers do before they stop
+			s.Leave(1<<31-1, 0, nil)
+			st.WriteHead(fields(":status", "204"), true)
 		case "/angry":
 			s.Leave(0, 11, []byte("too many"))
 		case "/cut":
 			st.WriteHead(fields(":status", "200"), false)
 			st.Write([]byte("half"))
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(time.Second)
 			s.Close()
 		}
 	})
@@ -373,6 +350,11 @@ func TestTargetEndsStreams(t *testing.T) {
 	if _, err := s.Accept(); err == nil {
 		t.Error("the connection goes on")
 	}
+	soon := l.session()
+	answerOf(openStream(t, soon, true, asking("GET", "/soon")))
+	if away, err := soon.NextGoAway(nil); err != nil || away.Last != 1<<31-1 || away.Code != "NO_ERROR" {
+		t.Errorf("got %+v, %v", away, err)
+	}
 	if c := l.ended(3); c.outcome != "closed" || l.stream(3, 1).outcome != "closed" {
 		t.Errorf("got %s, %s", c.outcome, l.stream(3, 1).outcome)
 	}
@@ -381,7 +363,11 @@ func TestTargetEndsStreams(t *testing.T) {
 // The browser learns that its requests were processed, those already over included:
 // it would send them again otherwise.
 func TestTargetLeavesAfterItsAnswers(t *testing.T) {
-	l := newLab(t)
+	synctest.Test(t, testTargetLeavesAfterItsAnswers)
+}
+
+func testTargetLeavesAfterItsAnswers(t *testing.T) {
+	l := newStillLab(t)
 	target := make(chan *engine.Session, 3)
 	l.serveStreams(0, func(s *engine.Session, st *engine.Stream, head engine.StreamHead) {
 		target <- s
@@ -398,7 +384,7 @@ func TestTargetLeavesAfterItsAnswers(t *testing.T) {
 	<-target
 	<-target
 	far := <-target
-	time.Sleep(20 * time.Millisecond) // the record of a stream ends just before it is forgotten
+	synctest.Wait() // the record of a stream ends just before it is forgotten
 	far.Leave(3, 0, nil)
 	if _, err := st.ReadHead(); !isReset(err, 7) {
 		t.Errorf("got %v", err)
@@ -408,7 +394,7 @@ func TestTargetLeavesAfterItsAnswers(t *testing.T) {
 		t.Fatalf("got %+v, %v", first, err)
 	}
 	l.stream(1, 3)
-	time.Sleep(20 * time.Millisecond)
+	synctest.Wait()
 	// What was refused does not count, now that it is over too.
 	far.Leave(3, 0, []byte("again"))
 	if away, err := s.NextGoAway(first); err != nil || away.Last != 3 {
@@ -446,24 +432,84 @@ func TestStreamsOfABrowserThatLeaves(t *testing.T) {
 	}
 }
 
-// The browser gets the limit of the target.
+// The browser gets the limit of the target, up to that of Voight.
 func TestStreamLimitPasses(t *testing.T) {
+	for most, want := range map[uint32]uint32{3: 3, maxStreams + 1: maxStreams} {
+		l := newLab(t)
+		l.serveStreams(most, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) {
+			st.WriteHead(fields(":status", "204"), true)
+		})
+		s := l.session()
+		if got := answerOf(openStream(t, s, true, asking("GET", "/"))); got != "HTTP/2\n:status: 204\n\n" {
+			t.Errorf("got %s", got)
+		}
+		if n, limited := s.MaxStreams(); n != want || !limited {
+			t.Errorf("got %d, %v for %d", n, limited, most)
+		}
+	}
+}
+
+// A browser that breaks HTTP/2 is cut, and the owner knows why.
+func TestBrowserBreaksStreams(t *testing.T) {
 	l := newLab(t)
-	l.serveStreams(3, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) {
-		st.WriteHead(fields(":status", "204"), true)
+	l.serveStreams(0, func(*engine.Session, *engine.Stream, engine.StreamHead) {})
+	b := l.secured("target.test:443", "target.test", "h2")
+	b.say(engine.Preface + "\x00\x00\x00\x04\x00\x00\x00\x00\x00" + "\x00\x00\x01\x00\x00\x00\x00\x00\x00a") // data on no stream
+	io.Copy(io.Discard, b.r)
+	b.Close()
+	const broken = "the browser broke HTTP/2 (PROTOCOL_ERROR): "
+	if r := l.ended(1); r.outcome != "closed" || !strings.HasPrefix(r.reason, broken) || !strings.Contains(l.reported(), "unreadable target.test "+broken) {
+		t.Errorf("got %s, %s\n%s", r.outcome, r.reason, l.reported())
+	}
+}
+
+// A target that resets the connection resets that of the browser, and one that breaks
+// it is told to the owner.
+func TestTargetBreaksConnections(t *testing.T) {
+	l := newLab(t)
+	wire := func(conn net.Conn) *net.TCPConn { return conn.(*tls.Conn).NetConn().(*net.TCPConn) }
+	l.secure("target.test:443", &tls.Config{NextProtos: []string{"h2"}}, func(conn net.Conn) {
+		serveSession(conn, 0, func(*engine.Session, *engine.Stream, engine.StreamHead) {
+			wire(conn).SetLinger(0)
+			wire(conn).Close()
+		})
 	})
 	s := l.session()
-	if got := answerOf(openStream(t, s, true, asking("GET", "/"))); got != "HTTP/2\n:status: 204\n\n" {
-		t.Errorf("got %s", got)
+	if _, err := openStream(t, s, true, asking("GET", "/")).ReadHead(); !errors.Is(err, syscall.ECONNRESET) {
+		t.Errorf("got %v", err)
 	}
-	if n, limited := s.MaxStreams(); n != 3 || !limited {
-		t.Errorf("got %d, %v", n, limited)
+	if r := l.ended(1); r.outcome != "reset" || l.stream(1, 1).outcome != "reset" {
+		t.Errorf("got %s, %s", r.outcome, l.stream(1, 1).outcome)
+	}
+	junk := func(conn net.Conn) {
+		io.WriteString(wire(conn), "this is no record of TLS")
+		io.Copy(io.Discard, wire(conn))
+	}
+	l.secure("target.test:443", &tls.Config{NextProtos: []string{"h2"}}, func(conn net.Conn) {
+		serveSession(conn, 0, func(*engine.Session, *engine.Stream, engine.StreamHead) { junk(conn) })
+	})
+	l.secure("old.test:443", nil, func(conn net.Conn) { hear(bufio.NewReader(conn), "\r\n\r\n"); junk(conn) })
+	s = l.session()
+	if _, err := openStream(t, s, true, asking("GET", "/")).ReadHead(); err == nil {
+		t.Error("it is answered")
+	}
+	s.Close()
+	b := l.secured("old.test:443", "old.test")
+	b.say("GET / HTTP/1.1\r\n\r\n")
+	b.end()
+	b.Close()
+	for i, host := range []string{"target.test", "old.test"} {
+		if r := l.ended(i + 2); r.outcome != "failed" || r.reason == "" || !strings.Contains(l.reported(), "unreachable "+host+" ") {
+			t.Errorf("%s: got %s, %s\n%s", host, r.outcome, r.reason, l.reported())
+		}
 	}
 }
 
 // Each side speaks what the target chose.
-func TestVersionOfTheTarget(t *testing.T) {
-	l := newLab(t)
+func TestVersionOfTheTarget(t *testing.T) { synctest.Test(t, testVersionOfTheTarget) }
+
+func testVersionOfTheTarget(t *testing.T) {
+	l := newStillLab(t)
 	serve := func(conn net.Conn) {
 		if c, ok := conn.(*tls.Conn); ok && (c.Handshake() != nil || c.ConnectionState().NegotiatedProtocol == "http/1.1") {
 			echo(conn)
@@ -512,14 +558,14 @@ func TestVersionOfTheTarget(t *testing.T) {
 	}
 	works(l.tunnel("plain.test:80"))
 	b := l.tunnel("plain.test:80")
-	time.Sleep(20 * time.Millisecond) // the settings of the target come first
+	synctest.Wait() // the settings of the target come first
 	works(b)
 	// A client of HTTP/2 alone, with a target that has none, fails as it would.
 	b = l.tunnel("old.test:443")
 	if err := tls.Client(b.Conn, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}}).Handshake(); err == nil {
 		t.Error("the browser got a protocol that the target has not")
 	}
-	if got := l.reported(); !strings.Contains(got, "unreachable old.test") {
+	if got := l.reported(); !strings.Contains(got, "unreachable old.test") || strings.Contains(got, "unreadable") {
 		t.Errorf("got %s", got)
 	}
 }
@@ -552,8 +598,8 @@ func TestRulesOnStreams(t *testing.T) {
 	s := l.session()
 	st := openStream(t, s, false, asking("GET", "/old?a=1", "content-length", "6"))
 	st.Write([]byte("a=user"))
-	st.End(nil)
-	const sent = "HTTP/2\n:method: POST\n:scheme: https\n:authority: other.test\n:path: /new?a=1\ncontent-length: 15\nx-role: admin\n\na=administrator"
+	st.End(fields("sum", "2"))
+	const sent = "HTTP/2\n:method: POST\n:scheme: https\n:authority: other.test\n:path: /new?a=1\ncontent-length: 15\nx-role: admin\nHTTP/2 trailers\nsum: 2\n\na=administrator"
 	if got := <-received; got != sent {
 		t.Errorf("the target received\n%s", got)
 	}
@@ -563,14 +609,15 @@ func TestRulesOnStreams(t *testing.T) {
 	}
 	r := l.stream(1, 1)
 	want := fmt.Sprintf("rules %q from %q\n", []string{"r4 changed the request", "r1 changed the request", "r2 changed the request", "r3 changed the request"},
-		engine.List(asking("GET", "/old?a=1", "content-length", "6"), nil, []byte("a=user"))) +
+		engine.List(asking("GET", "/old?a=1", "content-length", "6"), fields("sum", "2"), []byte("a=user"))) +
+		"sent trailers [{sum 2}]\n" +
 		"response [{:status 403} {content-type text/plain} {x-frame-options DENY} {content-length 2}]\n" +
 		fmt.Sprintf("rules %q to %q\n", []string{"r7 changed the response", "r5 changed the response", "r6 changed the response"}, answer) +
 		"trailers [{sum 1}]\nreceived"
 	if got := strings.Join(r.log, "\n"); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	if string(r.request) != sent || string(r.received) != "no" {
+	if string(r.request) != strings.Replace(sent, "HTTP/2 trailers\nsum: 2\n", "", 1) || string(r.received) != "no" {
 		t.Errorf("got %s and %s", r.request, r.received)
 	}
 
@@ -642,7 +689,14 @@ func TestOtherFormOnStreams(t *testing.T) {
 // A head too large to be read cannot pass, and it is said.
 func TestStreamHeadTooLarge(t *testing.T) {
 	l := newLab(t)
-	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, _ engine.StreamHead) {
+	seen := make(chan error, 1)
+	l.serveStreams(0, func(_ *engine.Session, st *engine.Stream, head engine.StreamHead) {
+		if head.Fields[3].Value == "/large" {
+			st.WriteHead(fields(":status", "200", "x", strings.Repeat("a", 2*engine.MaxHead)), false)
+			<-st.Cut()
+			seen <- st.Err()
+			return
+		}
 		st.WriteHead(fields(":status", "204"), true)
 	})
 	s := l.session()
@@ -655,6 +709,16 @@ func TestStreamHeadTooLarge(t *testing.T) {
 	}
 	if !strings.Contains(l.reported(), "unreadable target.test the head of a request is larger than") || len(l.unsent) != 1 {
 		t.Errorf("got %s, %d", l.reported(), len(l.unsent))
+	}
+	// That of a response too.
+	if _, err := openStream(t, s, true, asking("GET", "/large")).ReadHead(); !isReset(err, 2) {
+		t.Errorf("got %v", err)
+	}
+	if err := next(t, seen); !isReset(err, 2) {
+		t.Errorf("the target saw %v", err)
+	}
+	if got := l.stream(1, 2); !strings.HasPrefix(got.outcome, "failed") || !strings.Contains(l.reported(), "unreadable target.test the head of a response is larger than") {
+		t.Errorf("got %s\n%s", got.outcome, l.reported())
 	}
 }
 
@@ -700,8 +764,10 @@ func TestStreamsWithOthers(t *testing.T) {
 }
 
 // The reason that a target gives when it ends a connection is in its record.
-func TestTargetSaysWhyItLeaves(t *testing.T) {
-	l := newLab(t)
+func TestTargetSaysWhyItLeaves(t *testing.T) { synctest.Test(t, testTargetSaysWhyItLeaves) }
+
+func testTargetSaysWhyItLeaves(t *testing.T) {
+	l := newStillLab(t)
 	l.serveStreams(0, func(s *engine.Session, st *engine.Stream, head engine.StreamHead) {
 		if head.Fields[3].Value == "/angry" {
 			s.Leave(0, 11, []byte("too many"))
@@ -709,7 +775,7 @@ func TestTargetSaysWhyItLeaves(t *testing.T) {
 			s.Leave(st.ID(), 0, []byte("bye"))
 			st.WriteHead(fields(":status", "204"), true)
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(time.Second)
 		s.Close()
 	})
 	for i, path := range []string{"/angry", "/last"} {

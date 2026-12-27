@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -42,6 +43,9 @@ func TestAuthority(t *testing.T) {
 		if _, err := leaf.Leaf.Verify(x509.VerifyOptions{DNSName: name, Roots: roots(a)}); err != nil {
 			t.Errorf("%s: %v", host, err)
 		}
+		if len(leaf.Certificate) != 2 || !bytes.Equal(leaf.Certificate[1], a.certificate.Raw) {
+			t.Errorf("%s: the authority is not with it, for a browser that trusts its key alone", host)
+		}
 		// Browsers refuse more than 398 days, and a certificate that starts later
 		// than their clock.
 		if life := leaf.Leaf.NotAfter.Sub(leaf.Leaf.NotBefore); life > 398*24*time.Hour || time.Since(leaf.Leaf.NotBefore) < time.Hour {
@@ -55,6 +59,22 @@ func TestAuthority(t *testing.T) {
 	if other.Name() == a.Name() || other.Fingerprint() == a.Fingerprint() {
 		t.Error("two authorities have the same name")
 	}
+}
+
+// A daemon may run for longer than its certificates last.
+func TestLeafIsRenewed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := must[*Authority](t)(NewAuthority())
+		first := must[*tls.Certificate](t)(a.Leaf("lab.test"))
+		time.Sleep(leafLife - clockSkew - time.Minute)
+		if must[*tls.Certificate](t)(a.Leaf("lab.test")) != first {
+			t.Error("it is made twice")
+		}
+		time.Sleep(time.Minute)
+		if again := must[*tls.Certificate](t)(a.Leaf("lab.test")); time.Until(again.Leaf.NotAfter) < leafLife {
+			t.Errorf("it ends on %v", again.Leaf.NotAfter)
+		}
+	})
 }
 
 func TestParseAuthorityRefuses(t *testing.T) {

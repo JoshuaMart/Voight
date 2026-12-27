@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -102,18 +103,17 @@ func TestRulesOnHeads(t *testing.T) {
 	}
 }
 
-// The rules apply one after the other, and one that fails leaves the others.
+// The rules apply one after the other, each to what the one before left.
 func TestRulesInOrder(t *testing.T) {
 	set := compileRules(t,
 		Rule{On: "request", Part: "line", Action: "replace", Find: "one", With: "two"},
-		Rule{On: "request", Part: "header", Name: "X", Action: "add", With: "a\r\n\r\nb"},
+		Rule{On: "request", Part: "header", Name: "X", Action: "add", With: "one"},
 		Rule{On: "request", Part: "line", Action: "replace", Find: "two", With: "three"})
 	const raw = "GET /one HTTP/1.1\r\n\r\n"
 	req, _ := engine.ParseRequest([]byte(raw))
 	head, _ := set.matching("request", asked{}, &req.Message, 0)
 	got, notes := applyHead(head, []byte(raw), false)
-	t.Logf("%q", notes)
-	if !strings.HasPrefix(string(got), "GET /three HTTP/1.1\r\n") || len(notes) != 3 {
+	if want := []string{"r1 changed the request", "r2 changed the request", "r3 changed the request"}; string(got) != "GET /three HTTP/1.1\r\nX: one\r\n\r\n" || !slices.Equal(notes, want) {
 		t.Errorf("got %q, %q", got, notes)
 	}
 }
@@ -137,6 +137,7 @@ func TestRulesOnBodies(t *testing.T) {
 		"sized":                        {"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nadmin", replace, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nroot", "r1 changed the response"},
 		"in chunks":                    {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nad\r\n3\r\nmin\r\n0\r\n\r\n", replace, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nroot\r\n0\r\n\r\n", "r1 changed the response"},
 		"compressed":                   {"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n" + gzipped("the admin"), replace, "HTTP/1.1 200 OK\r\n\r\nthe root", "r1 changed the response"},
+		"compressed twice":             {"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nX: 1\r\ncontent-encoding: gzip\r\n\r\n" + gzipped(gzipped("the admin")), replace, "HTTP/1.1 200 OK\r\nX: 1\r\n\r\nthe root", "r1 changed the response"},
 		"compressed, without the text": {"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n" + gzipped("nobody"), replace, "", ""},
 		"compressed in a way unknown":  {"HTTP/1.1 200 OK\r\nContent-Encoding: zzz\r\n\r\nadmin", replace, "", "r1 failed on the response, which passed without it: "},
 		"broken":                       {"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nadmin", replace, "", "r1 failed on the response"},
@@ -154,12 +155,25 @@ func TestRulesOnBodies(t *testing.T) {
 	}
 }
 
-// A body that grows out of measure passes unchanged.
+// A rule that would make a body too large fails, and leaves the others.
 func TestRuleThatInflates(t *testing.T) {
-	raw := []byte("HTTP/1.1 200 OK\r\n\r\n" + strings.Repeat("a", 1<<20))
-	rule := Rule{On: "response", Part: "body", Action: "replace", Find: "a", With: strings.Repeat("b", 100)}
-	got, notes := applyBody(compileRules(t, rule).rules, raw, "GET", false)
-	if !bytes.Equal(got, raw) || len(notes) != 1 || !strings.Contains(notes[0], "larger than") {
-		t.Errorf("got %d bytes, %q", len(got), notes)
+	const times, each = 992, (maxRuleContent - 32) / 992 // which fill it to the last byte
+	start, many := strings.Repeat("z", 29), strings.Repeat("a", times)
+	for _, test := range []struct {
+		each  int
+		want  string
+		notes string
+	}{
+		{each, "six" + start + strings.Repeat("b", maxRuleContent-32), "r1 changed the response|r2 changed the response|r3 changed the response"},
+		{each + 1, "six" + start + many, "r1 changed the response|r2 failed on the response, which passed without it: the body would be larger than 32 MB|r3 changed the response"},
+	} {
+		set := compileRules(t,
+			Rule{On: "response", Part: "body", Action: "replace", Find: "one", With: "two"},
+			Rule{On: "response", Part: "body", Action: "replace", Find: "a", With: strings.Repeat("b", test.each)},
+			Rule{On: "response", Part: "body", Action: "replace", Find: "two", With: "six"})
+		got, notes := applyBody(set.rules, []byte("HTTP/1.1 200 OK\r\n\r\none"+start+many), "GET", false)
+		if string(got) != "HTTP/1.1 200 OK\r\n\r\n"+test.want || strings.Join(notes, "|") != test.notes {
+			t.Errorf("%d for each: got %d bytes, %q", test.each, len(got), notes)
+		}
 	}
 }

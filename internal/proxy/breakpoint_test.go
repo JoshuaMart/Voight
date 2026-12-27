@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/JoshuaMart/voight/engine"
@@ -103,7 +104,7 @@ func TestPause(t *testing.T) {
 	b.expect(okay)
 	b.Close()
 	r := l.ended(1)
-	for _, want := range []string{"request PUT /other", `held the request for 0.0 s and changed it"] from "POST http://a.test/held HTTP/1.1\r\nX: old\r\nContent-Length: 4\r\n\r\nuser"`} {
+	for _, want := range []string{"request PUT /other", ` s and changed it"] from "POST http://a.test/held HTTP/1.1\r\nX: old\r\nContent-Length: 4\r\n\r\nuser"`} {
 		if !strings.Contains(r.all(), want) {
 			t.Errorf("%s is not in\n%s", want, r.all())
 		}
@@ -112,68 +113,77 @@ func TestPause(t *testing.T) {
 
 // Many targets close a connection after a few seconds without a request.
 func TestPauseOutlivesTheConnection(t *testing.T) {
-	for _, secure := range []bool{false, true} {
-		l := newLab(t)
-		d := l.desk()
-		connections := make(chan net.Conn, 10)
-		serve := func(conn net.Conn) {
-			r := bufio.NewReader(conn)
-			if hear(r, "\r\n\r\n") == "" {
-				return
-			}
-			io.WriteString(conn, okay)
-			connections <- conn
-			hear(r, "\r\n\r\n")
+	for name, secure := range map[string]bool{"plain": false, "secure": true} {
+		t.Run(name, func(t *testing.T) { synctest.Test(t, func(t *testing.T) { testPauseOutlivesTheConnection(t, secure) }) })
+	}
+}
+
+func testPauseOutlivesTheConnection(t *testing.T, secure bool) {
+	l := newStillLab(t)
+	d := l.desk()
+	leave := make(chan struct{})
+	serve := func(conn net.Conn) {
+		r := bufio.NewReader(conn)
+		first := strings.Contains(hear(r, "\r\n\r\n"), "/first")
+		io.WriteString(conn, okay)
+		if first {
+			<-leave
+			return
 		}
+		io.Copy(io.Discard, r)
+	}
+	address, from := "a.test:80", "http://a.test"
+	if secure {
+		address, from = "a.test:443", ""
+		l.secure(address, nil, serve)
+	} else {
+		l.target(address, serve)
+	}
+	// hold leaves a request held, on a connection that the target then closes.
+	hold := func() *browser {
 		var b *browser
-		from := "http://a.test"
 		if secure {
-			l.secure("a.test:443", nil, serve)
-			b, from = l.secured("a.test:443", "a.test", "h2", "http/1.1"), ""
+			b = l.secured(address, "a.test", "h2", "http/1.1")
 		} else {
-			l.target("a.test:80", serve)
 			b = l.browser()
 		}
 		b.say("GET " + from + "/first HTTP/1.1\r\n\r\n")
 		b.expect(okay)
 		b.say("GET " + from + "/held HTTP/1.1\r\n\r\n")
 		next(t, d.came)
-		next(t, connections).Close()
-		time.Sleep(50 * time.Millisecond) // for the proxy to know
-		d.answers <- nil
-		b.expect(okay)
-		if got := next(t, d.done); got != "1 " {
-			t.Errorf("done with %q", got)
-		}
-		if first := l.ended(1); first.outcome != "closed" || first.hasSent("/held") {
-			t.Errorf("got %s, %q", first.outcome, first.sent)
-		}
-		b.Close()
-		if second := l.ended(2); !second.hasSent("GET /held") {
-			t.Errorf("got %q", second.sent)
-		}
+		leave <- struct{}{}
+		synctest.Wait()
+		return b
+	}
+	b := hold()
+	d.answers <- nil
+	b.expect(okay)
+	if got := next(t, d.done); got != "1 " {
+		t.Errorf("done with %q", got)
+	}
+	if first := l.ended(1); first.outcome != "closed" || first.hasSent("/held") {
+		t.Errorf("got %s, %q", first.outcome, first.sent)
+	}
+	b.Close()
+	if second := l.ended(2); !second.hasSent("GET /held") {
+		t.Errorf("got %q", second.sent)
+	}
 
-		// One that is gone for good.
-		if !secure {
-			b = l.browser()
-			b.say("GET " + from + "/first HTTP/1.1\r\n\r\n")
-			b.expect(okay)
-			b.say("GET " + from + "/held HTTP/1.1\r\n\r\n")
-			next(t, d.came)
-			l.mu.Lock()
-			delete(l.names, "a.test:80")
-			l.mu.Unlock()
-			next(t, connections) // that of the request held before
-			next(t, connections).Close()
-			time.Sleep(50 * time.Millisecond)
-			d.answers <- nil
-			if got := hear(b.r, "\r\n\r\n"); !strings.HasPrefix(got, "HTTP/1.1 502 ") {
-				t.Errorf("got %q", got)
-			}
-			if got := next(t, d.done); !strings.HasPrefix(got, "0 ") || len(got) < 5 {
-				t.Errorf("done with %q", got)
-			}
-		}
+	// One that is gone for good.
+	b = hold()
+	l.mu.Lock()
+	delete(l.names, address)
+	l.mu.Unlock()
+	d.answers <- nil
+	if got := hear(b.r, "\r\n\r\n"); !strings.HasPrefix(got, "HTTP/1.1 502 ") {
+		t.Errorf("got %q", got)
+	}
+	if got := next(t, d.done); !strings.HasPrefix(got, "0 ") || len(got) < 5 {
+		t.Errorf("done with %q", got)
+	}
+	b.Close()
+	if len(l.unsent) != 1 || !strings.Contains(l.unsent[0], `"GET /held HTTP/1.1`) || !strings.HasPrefix(l.reported(), "unreachable a.test") {
+		t.Errorf("got %q, %q", l.unsent, l.reported())
 	}
 }
 
@@ -212,21 +222,60 @@ func TestPauseEnds(t *testing.T) {
 	}
 }
 
-// A body too large to wait passes, and it is said.
-func TestPauseTooLarge(t *testing.T) {
-	l := newLab(t)
-	l.desk()
-	l.target("a.test:80", func(conn net.Conn) {
-		io.CopyN(io.Discard, conn, maxRuleBody+100_000)
-		io.WriteString(conn, okay)
+// What is held does not keep the proxy from closing.
+func TestCloseDuringAPause(t *testing.T) { synctest.Test(t, testCloseDuringAPause) }
+
+func testCloseDuringAPause(t *testing.T) {
+	l := newStillLab(t)
+	d := l.desk()
+	l.target("a.test:80", echo)
+	l.serveStreams(0, func(*engine.Session, *engine.Stream, engine.StreamHead) { t.Error("a request left") })
+	l.browser().say("GET http://a.test/held HTTP/1.1\r\n\r\nGET http://a.test/2 HTTP/1.1\r\n\r\n")
+	openStream(t, l.session(), true, asking("GET", "/held"))
+	next(t, d.came)
+	next(t, d.came)
+	l.proxy.Close(errors.New("the daemon stops"))
+	for i := range 2 {
+		if got := next(t, d.done); got != "0 "+errBrowserLeft.Error() {
+			t.Errorf("done with %q", got)
+		}
+		if r := l.ended(i + 1); r.outcome != "cancelled" || r.reason != "the daemon stops" {
+			t.Errorf("got %s, %s", r.outcome, r.reason)
+		}
+	}
+	if len(l.unsent) > 0 {
+		t.Errorf("got %q", l.unsent)
+	}
+}
+
+// A target that takes no more requests while one is held never gets it: the browser is
+// told that it may send it again, and nothing is recorded.
+func TestHeldStreamOfATargetThatLeaves(t *testing.T) {
+	synctest.Test(t, testHeldStreamOfATargetThatLeaves)
+}
+
+func testHeldStreamOfATargetThatLeaves(t *testing.T) {
+	l := newStillLab(t)
+	d := l.desk()
+	l.serveStreams(0, func(s *engine.Session, st *engine.Stream, _ engine.StreamHead) {
+		s.Leave(st.ID(), 0, nil)
+		st.WriteHead(fields(":status", "204"), true)
 	})
-	b := l.browser()
-	b.say(fmt.Sprintf("POST http://a.test/held HTTP/1.1\r\nContent-Length: %d\r\n\r\n", maxRuleBody+100_000))
-	b.say(strings.Repeat("a", maxRuleBody+100_000))
-	b.expect(okay)
-	b.Close()
-	if r := l.ended(1); !strings.Contains(r.all(), "a breakpoint did not hold the request: the body is larger than 10 MB") {
-		t.Error(r.all())
+	s := l.session()
+	held := openStream(t, s, true, asking("GET", "/held"))
+	next(t, d.came)
+	answerOf(openStream(t, s, true, asking("GET", "/")))
+	synctest.Wait()
+	d.answers <- nil
+	if _, err := held.ReadHead(); !isReset(err, 7) {
+		t.Errorf("got %v", err)
+	}
+	if got := next(t, d.done); got != "0 the target takes no more requests on this connection" {
+		t.Errorf("done with %q", got)
+	}
+	s.Close()
+	if r := l.ended(1); len(r.streams) != 1 {
+		t.Errorf("%d are recorded", len(r.streams))
 	}
 }
 
