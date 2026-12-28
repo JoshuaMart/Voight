@@ -240,6 +240,9 @@ export interface Configuration {
 	allowed: string[] | null;
 	excluded: string[] | null;
 	rate: number;
+	/** Failures in a row that stop a host, absent for never. */
+	stop_after?: number;
+	stopped?: string[];
 	never_decrypt: string[] | null;
 	rules: Rule[] | null;
 	kept_connections?: number;

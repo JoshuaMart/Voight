@@ -80,7 +80,7 @@ func newView(calls []Call, fixes []Fix, threshold int) *View {
 			v.Routes = append(v.Routes, &Route{
 				Origin: c.Origin, Method: c.Method, Template: template, Fix: fix, path: path,
 				Statuses: map[string]map[int]int{}, Replays: map[string]*Replays{}, ReplaysAs: map[string]int{}, Written: map[string]int{},
-				params: map[Param]*Tried{}, fields: map[*Fields]bool{},
+				params: map[Param]*Tried{}, fields: map[*Fields]bool{}, first: map[Param]uint64{},
 			})
 		}
 		v.of[i] = at

@@ -29,6 +29,9 @@ Quand du trafic du navigateur est ignoré, les réglages de l'UI et `voight prox
 | Hôtes autorisés | Aucun, donc tous. Un nom exact, ou `*.domaine` pour ses sous-domaines |
 | Hôtes exclus | Aucun |
 | Débit par hôte | Illimité. S'applique aux envois de l'agent, de la CLI et du repeater, jamais au navigateur |
+| Arrêt après des échecs | Jamais. Avec 2, Voight n'envoie plus rien à un hôte qui a échoué deux fois de suite |
+
+Un échec est une connexion impossible, une absence de réponse ou une erreur 5xx. Toute autre réponse remet le compte à zéro. Pour reprendre, redonne le nombre : `voight configure --stop-after 2`. Le navigateur n'est ni compté, ni arrêté.
 
 ## Ce que Voight ne juge pas
 

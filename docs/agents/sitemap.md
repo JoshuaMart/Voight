@@ -48,7 +48,7 @@ Siblings counted at one place, with one method, status, and type:
 | Compared with what | The first exchange of the chain of replays: a replay of a replay keeps the change of the one before |
 | What counts | Another value at the place of the parameter, or a parameter that the original lacks |
 | What does not | A removed parameter, the same value moved by a conversion, the authentication that `as` puts, and a header or a cookie: these are listed with the replays |
-| A request without a base | No try: nothing says what it differs from. It is counted apart, as written |
+| A request without a base | A try of a named parameter when its value is not the first that the route had (`Route.compare`), counted apart as `sent`. Never one of the path: going from `/orders/1` to `/orders/2` may only be following links, and the access would look tested. The first value of a parameter is no try, since it may be the normal one |
 | A request that did not leave | Nothing, only counted, under the filters on the host and the method. It has no route: a filter on the path or the type leaves the count out. After a crash, one that may not have left is not known to have |
 
 A route that only tries made up, and that answered nothing but 404 or 405, is set apart (`Route.Probed`): a `DELETE` on an invoice, a guessed path. Else each guess would add to what is left to test. No number of the coverage has it but `probed`, no question lists it, and `--probed` does. It goes back among the others by itself once the browser asks for it or once something else answers, a 403 included. A try without an answer says nothing either way.

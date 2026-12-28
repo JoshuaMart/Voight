@@ -145,9 +145,11 @@ type Parameter struct {
 	// fields.
 	Part string `json:"part" mask:"-"`
 	Name string `json:"name,omitzero"`
-	// Tried is how many replays sent a value that the original does not have there, and
-	// As counts them by identity.
+	// Tried is how many requests sent another value there: a replay, than its original, and
+	// one that somebody wrote, than the first of the route. Sent are the latter, whoever they
+	// are from, and As counts them all by identity.
 	Tried int            `json:"tried"`
+	Sent  int            `json:"sent,omitzero"`
 	As    map[string]int `json:"as,omitempty" mask:"-"`
 	// Added is true when only replays have it.
 	Added bool `json:"added,omitzero"`

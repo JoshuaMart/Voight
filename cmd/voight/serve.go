@@ -16,7 +16,7 @@ func (c *cli) serve(ctx context.Context, flags *flag.FlagSet, args []string) err
 	project := flags.String("project", "", "`name` of the project, created if needed; the last one by default")
 	address := flags.String("listen", daemon.DefaultAddress, "`address` of the API, on this machine")
 	through := flags.String("proxy", daemon.DefaultProxy, "`address` of the live proxy, or off")
-	allowed, excluded, rate := hosts(flags)
+	sending := hosts(flags)
 	if _, err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}
@@ -25,7 +25,7 @@ func (c *cli) serve(ctx context.Context, flags *flag.FlagSet, args []string) err
 		return err
 	}
 	return daemon.Run(ctx, daemon.Options{
-		Home: home, Address: *address, Proxy: *through, Project: *project, Settings: settings(allowed, excluded, *rate), Log: c.stderr, Colors: colors(c.stderr),
+		Home: home, Address: *address, Proxy: *through, Project: *project, Settings: sending.settings(), Log: c.stderr, Colors: colors(c.stderr),
 	})
 }
 

@@ -24,6 +24,8 @@ type Settings struct {
 	Excluded []string `json:"excluded"`
 	// Rate is the number of requests per second for each host, 0 without limit.
 	Rate float64 `json:"rate"`
+	// StopAfter is how many failures in a row stop a host, 0 for never. See [failure].
+	StopAfter int `json:"stop_after,omitzero"`
 	// NeverDecrypt are the hosts whose tunnels the proxy lets through unread, even
 	// in scope.
 	NeverDecrypt []string `json:"never_decrypt"`
@@ -39,6 +41,7 @@ func (s Settings) scope() scope.Scope {
 const (
 	settingScope = "scope"
 	settingRate  = "rate"
+	settingStop  = "stop after"
 	settingNever = "never decrypt"
 	// settingRule comes before the identifier of a rule. Each has its own setting,
 	// so that the history of the changes reads well.
@@ -54,8 +57,13 @@ func (p *project) loadSettings() error {
 	if err := p.store.Setting(p.ctx, settingRate, &rate); err != nil {
 		return err
 	}
-	p.settings = Settings{Allowed: hosts.Allowed, Excluded: hosts.Excluded, Rate: rate}
+	var after int
+	if err := p.store.Setting(p.ctx, settingStop, &after); err != nil {
+		return err
+	}
+	p.settings = Settings{Allowed: hosts.Allowed, Excluded: hosts.Excluded, Rate: rate, StopAfter: after}
 	p.limiter.SetRate(rate)
+	p.stopper.SetAfter(after)
 	if err := p.store.Setting(p.ctx, settingNever, &p.settings.NeverDecrypt); err != nil {
 		return err
 	}
@@ -117,6 +125,8 @@ type ConfigureRequest struct {
 	Allowed  *[]string `json:"allowed,omitzero"`
 	Excluded *[]string `json:"excluded,omitzero"`
 	Rate     *float64  `json:"rate,omitzero"`
+	// StopAfter also lifts the stops there are, even when it is the number in force.
+	StopAfter *int `json:"stop_after,omitzero"`
 	// NeverDecrypt replaces the list too.
 	NeverDecrypt *[]string `json:"never_decrypt,omitzero"`
 	// AddRules come after those in force, and get their identifiers. RemoveRules
@@ -151,6 +161,9 @@ func (r ConfigureRequest) Asks() (about, what string) {
 	if r.Rate != nil {
 		w.add("rate %v", *r.Rate)
 	}
+	if r.StopAfter != nil {
+		w.add("stop after %d", *r.StopAfter)
+	}
 	for _, rule := range r.AddRules {
 		w.add("%s", strings.TrimSpace(fmt.Sprintf("rule: %s %s of the %s %s", brief(rule.Action), brief(rule.Part), brief(rule.On), brief(rule.Name))))
 	}
@@ -180,8 +193,10 @@ type Configuration struct {
 	Identities []Identity `json:"identities,omitempty"`
 	// KeptConnections is how many connections of the browser, opened before a
 	// change, are still treated as they were then.
-	KeptConnections int      `json:"kept_connections,omitzero"`
-	Changes         []Change `json:"changes,omitzero"`
+	KeptConnections int `json:"kept_connections,omitzero"`
+	// Stopped are the hosts that failed too many times in a row.
+	Stopped []string `json:"stopped,omitempty"`
+	Changes []Change `json:"changes,omitzero"`
 	// ChangesLeft is how many are older than the last one of Changes.
 	ChangesLeft int `json:"changes_left,omitzero"`
 }
@@ -195,8 +210,12 @@ type Change struct {
 	At    time.Time      `json:"at"`
 }
 
-// maxChanges bounds the changes shown.
-const maxChanges = 50
+const (
+	// maxChanges bounds the changes shown.
+	maxChanges = 50
+	// maxStopAfter bounds the failures that a refusal lists.
+	maxStopAfter = 20
+)
 
 // Configure changes the settings of the open project and returns them. It
 // applies to the connections that open next.
@@ -213,7 +232,7 @@ func (s *Service) Configure(ctx context.Context, actor string, r ConfigureReques
 	if err != nil {
 		return nil, err
 	}
-	c := &Configuration{Project: p.name, Settings: p.currentSettings(), KeptConnections: p.keptConnections()}
+	c := &Configuration{Project: p.name, Settings: p.currentSettings(), KeptConnections: p.keptConnections(), Stopped: p.stopper.Hosts()}
 	if c.Identities, err = p.listIdentities(ctx); err != nil {
 		return nil, wrap(err, "")
 	}
@@ -269,6 +288,11 @@ func (p *project) configure(actor string, r ConfigureRequest) error {
 	if next.Rate < 0 || math.IsNaN(next.Rate) || math.IsInf(next.Rate, 0) {
 		return invalid("the rate is a number of requests per second, or 0 for no limit")
 	}
+	if r.StopAfter != nil {
+		if next.StopAfter = *r.StopAfter; next.StopAfter < 0 || next.StopAfter > maxStopAfter {
+			return invalid("a host is stopped after 1 to %d failures in a row, or 0 for never", maxStopAfter)
+		}
+	}
 	hosts, err := scope.New(next.Allowed, next.Excluded)
 	if err != nil {
 		return invalid("%s", err)
@@ -317,6 +341,9 @@ func (p *project) configure(actor string, r ConfigureRequest) error {
 	if next.Rate != p.settings.Rate {
 		changed[settingRate] = next.Rate
 	}
+	if next.StopAfter != p.settings.StopAfter {
+		changed[settingStop] = next.StopAfter
+	}
 	if len(changed) > 0 {
 		if err := p.store.Set(actor, changed); err != nil {
 			return wrap(err, "")
@@ -324,6 +351,9 @@ func (p *project) configure(actor string, r ConfigureRequest) error {
 	}
 	if next.Rate != p.settings.Rate {
 		p.limiter.SetRate(next.Rate)
+	}
+	if r.StopAfter != nil {
+		p.stopper.SetAfter(next.StopAfter)
 	}
 	p.settings, p.compiled, p.lastRule = next, compiled, lastRule
 	return nil

@@ -57,3 +57,15 @@ not counted: 1 request that did not leave
 		t.Errorf("got\n%s", got)
 	}
 }
+
+// How a parameter was tried is said, as far as it is known for one identity.
+func TestTries(t *testing.T) {
+	for _, test := range []struct {
+		tried, sent int
+		as, want    string
+	}{{1, 0, "", "1 replay"}, {3, 3, "", "3 sends"}, {3, 1, "", "2 replays and 1 send"}, {2, 1, "bob", "2 requests"}} {
+		if got := tries(&service.Parameter{Tried: test.tried, Sent: test.sent}, test.as); got != test.want {
+			t.Errorf("%+v: got %q", test, got)
+		}
+	}
+}

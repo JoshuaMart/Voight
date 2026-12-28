@@ -31,6 +31,8 @@ type Route struct {
 	rank   int // of the example
 	params map[Param]*Tried
 	fields map[*Fields]bool // those seen, true when something else than a replay had them
+	// first is the first value of each parameter, in a call that is no replay.
+	first map[Param]uint64
 	// real is true when something says that the route is there, and absent when an answer
 	// said that it is not.
 	real, absent bool
@@ -43,11 +45,12 @@ func (r *Route) Probed() bool { return r.absent && !r.real }
 // Exchanges is how many calls the route has.
 func (r *Route) Exchanges() int { return len(r.calls) }
 
-// Tried is a parameter of a route, with how many replays sent another value than the
-// original's.
+// Tried is a parameter of a route, with how many tries sent another value: a replay, than
+// its original, and a request that somebody wrote, than the first one of the route.
 type Tried struct {
 	Param
 	Count int
+	Sent  int // those of Count that are no replay
 	As    map[string]int
 	// Added is true for one that only replays have.
 	Added bool
@@ -122,6 +125,7 @@ func (r *Route) add(at int32, c *Call, path []string, original *compared) {
 		r.Written[c.Actor]++
 	}
 	if !replay {
+		r.compare(c)
 		return
 	}
 	r.Replayed++
@@ -151,6 +155,28 @@ func (r *Route) add(at int32, c *Call, path []string, original *compared) {
 		t.Count++
 		for _, as := range c.As {
 			t.As[as]++
+		}
+	}
+}
+
+// compare counts what a request that is no replay sent with another value than the first one
+// that had it. Only what somebody wrote is a try: the browser goes from page to page. The
+// path is left out for the same reason: a reader of /orders/1 then /orders/2 may only follow
+// links, and the access to /orders/{id} would look tested.
+func (r *Route) compare(c *Call) {
+	for i, value := range c.Values {
+		p := c.Fields.Params[i]
+		switch first, known := r.first[p]; {
+		case value == 0:
+		case !known:
+			r.first[p] = value
+		case c.Written && value != first:
+			t := r.param(p, c.ID, false)
+			t.Count++
+			t.Sent++
+			for _, as := range c.As {
+				t.As[as]++
+			}
 		}
 	}
 }
@@ -187,7 +213,7 @@ func (r *Route) param(p Param, id int64, replay bool) *Tried {
 	return t
 }
 
-// Untried returns the parameters without a replay that changed them, as an account
+// Untried returns the parameters that no try gave another value, as an account
 // unless it is empty.
 func (r *Route) Untried(as string) (all []*Tried) {
 	for _, p := range r.Params {

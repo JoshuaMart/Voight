@@ -105,7 +105,7 @@
 					{#each r.replayed ?? [] as by (by.actor)}
 						<p class="flex gap-2 leading-6"><span class="flex h-6 items-center"><ActorMark actor={by.actor} /></span><span class="min-w-0">{actor(by.actor)} <span class="text-muted-foreground">{by.count}</span>{#each by.changed ?? [] as c, i (i)}<span class="ml-2.5"><span class="font-mono text-xs">{c.name || c.part}</span>{#if c.part === 'header' || c.part === 'cookie'}&nbsp;<span class="text-muted-foreground">{c.part}</span>{/if}{#if c.count > 1}&nbsp;<span class="text-muted-foreground">{c.count}</span>{/if}</span>{/each}{#if by.same}<span class="text-muted-foreground ml-2.5">{by.same} with no other value</span>{/if}</span></p>
 					{:else}<p class="text-muted-foreground">None yet.</p>{/each}
-					{#each r.written ?? [] as by (by.actor)}<p class="text-muted-foreground leading-6">{actor(by.actor)} also wrote {plural(by.count, 'request')}, which count as no try.</p>{/each}
+					{#each r.written ?? [] as by (by.actor)}<p class="text-muted-foreground leading-6">{actor(by.actor)} also wrote {plural(by.count, 'request')}.</p>{/each}
 				</div>
 				<div>
 					<h3 class={heading}>Example</h3>

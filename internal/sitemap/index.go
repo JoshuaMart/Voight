@@ -57,6 +57,9 @@ type Call struct {
 	// [Undeclared]. There is one at least.
 	As     []string
 	Fields *Fields
+	// Values has one number for the value of each parameter of Fields, to tell two values
+	// apart, and 0 for one that says nothing, such as a secret. A replay has none.
+	Values []uint64
 	// Original is what the call is a replay of, and nil for any other one. Changed are
 	// then the parameters, headers and cookies that it sent with another value. Those of
 	// the path are not there: they depend on the routes.
@@ -119,7 +122,7 @@ func find(calls []Call, id int64) (at int, known bool) {
 func (c *Call) same(other *Call) bool {
 	return c.Origin == other.Origin && c.Method == other.Method && c.Target == other.Target && c.Status == other.Status &&
 		c.Type == other.Type && c.Format == other.Format && c.Actor == other.Actor && slices.Equal(c.As, other.As) &&
-		c.Fields == other.Fields && slices.Equal(c.Changed, other.Changed) && c.Written == other.Written &&
+		c.Fields == other.Fields && slices.Equal(c.Values, other.Values) && slices.Equal(c.Changed, other.Changed) && c.Written == other.Written &&
 		(c.Original == nil) == (other.Original == nil) && (c.Original == nil || *c.Original == *other.Original)
 }
 

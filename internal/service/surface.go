@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"hash/maphash"
 	"regexp"
 	"slices"
 	"strconv"
@@ -190,6 +191,9 @@ func (s *surface) add(ctx context.Context, from *store.Store, a *store.Asked) er
 		} else {
 			c.Changed = changes(s.values(fields), o.values)
 		}
+	}
+	if first == 0 {
+		c.Values = numbers(params, s.values(fields))
 	}
 	delete(s.kept, a.ID)
 	s.index.Put(c)
@@ -377,6 +381,25 @@ func (s *surface) values(fields []edit.Field) map[sitemap.Param][]value {
 		}
 		if of, _ := s.holds(f); len(of) == 0 {
 			all[p] = append(all[p], plain(f))
+		}
+	}
+	return all
+}
+
+// seed makes the numbers of [numbers] mean nothing out of this process.
+var seed = maphash.MakeSeed()
+
+// numbers gives one to the value of each parameter, or 0 to one without a value to compare.
+func numbers(params []sitemap.Param, values map[sitemap.Param][]value) []uint64 {
+	all := make([]uint64, len(params))
+	for i, p := range params {
+		if of := values[p]; len(of) > 0 {
+			var h maphash.Hash
+			h.SetSeed(seed)
+			for _, v := range of {
+				maphash.WriteComparable(&h, v)
+			}
+			all[i] = max(h.Sum64(), 1)
 		}
 	}
 	return all

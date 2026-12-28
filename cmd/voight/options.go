@@ -73,17 +73,30 @@ func (l *list) optional() *[]string {
 	return &values
 }
 
-func hosts(flags *flag.FlagSet) (allowed, excluded *list, rate *float64) {
-	allowed, excluded = &list{commas: true}, &list{commas: true}
-	flags.Var(allowed, "allow", "allowed `hosts`, separated by commas: lab.test, or *.lab.test for its subdomains; empty for all")
-	flags.Var(excluded, "exclude", "excluded `hosts`; empty for none")
-	return allowed, excluded, flags.Float64("rate", -1, "`requests` per second for each host, 0 for no limit")
+// sending are the options on where to send and how much, of serve and configure.
+type sending struct {
+	allowed, excluded *list
+	rate              *float64
+	stopAfter         *int
 }
 
-func settings(allowed, excluded *list, rate float64) service.ConfigureRequest {
-	r := service.ConfigureRequest{Allowed: allowed.optional(), Excluded: excluded.optional()}
-	if rate != -1 {
-		r.Rate = &rate
+func hosts(flags *flag.FlagSet) sending {
+	allowed, excluded := &list{commas: true}, &list{commas: true}
+	flags.Var(allowed, "allow", "allowed `hosts`, separated by commas: lab.test, or *.lab.test for its subdomains; empty for all")
+	flags.Var(excluded, "exclude", "excluded `hosts`; empty for none")
+	return sending{
+		allowed, excluded, flags.Float64("rate", -1, "`requests` per second for each host, 0 for no limit"),
+		flags.Int("stop-after", -1, "refuse a host after this `number` of failures in a row, no answer or a 5xx, 0 for never.\nGiven again, it lets the hosts stopped go on"),
+	}
+}
+
+func (s sending) settings() service.ConfigureRequest {
+	r := service.ConfigureRequest{Allowed: s.allowed.optional(), Excluded: s.excluded.optional()}
+	if *s.rate != -1 {
+		r.Rate = s.rate
+	}
+	if *s.stopAfter != -1 {
+		r.StopAfter = s.stopAfter
 	}
 	return r
 }

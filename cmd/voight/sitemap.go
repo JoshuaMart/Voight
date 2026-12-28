@@ -15,15 +15,16 @@ voight sitemap split ID [--all]   give the path of an exchange its own route, or
                                   path of its route
 voight sitemap undo ID            forget the correction of a route
 
-"Tried" says that a replay sent another value than the original, not that the
-parameter is safe. Only what went through Voight is there.
+"Tried" says that a replay sent another value than the original, or a send another one
+than the first request of the route, not that the parameter is safe. Only what went
+through Voight is there.
 
 `
 
 func (c *cli) sitemap(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	var r service.SitemapRequest
 	flags.StringVar(&r.NotTried, "not-tried", "", "only the routes with `something` left: route when no replay tested it, parameter\n"+
-		"when no replay changed one, identity when one never called it")
+		"when nobody sent another value for one, identity when one never called it")
 	flags.BoolVar(&r.Probed, "probed", false, "only the paths and methods that tries made up, all answered 404 or 405: they are apart from the others")
 	flags.StringVar(&r.As, "as", "", "count what was tried as this `identity` only, or as anonymous")
 	flags.StringVar(&r.Host, "host", "", "`host`, or *.lab.test for its subdomains")

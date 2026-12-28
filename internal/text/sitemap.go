@@ -163,7 +163,7 @@ func (w *writer) route(r *service.Route, as string) {
 			line = parameter(p)
 		}
 		if p.Tried > 0 {
-			line = fmt.Sprintf("%s: tried by %s%s", parameter(p), plural(p.Tried, "replay"), by)
+			line = fmt.Sprintf("%s: tried by %s%s", parameter(p), tries(p, as), by)
 		}
 		if len(p.As) > 0 {
 			var each []string
@@ -187,12 +187,27 @@ func (w *writer) route(r *service.Route, as string) {
 		w.line("replayed by %s: %s%s", one.Actor, plural(one.Count, "time"), changed(&one))
 	}
 	for _, one := range r.Written {
-		w.line("%s wrote %s to it, which are no replay and count as no try", one.Actor, plural(one.Count, "request"))
+		w.line("%s wrote %s to it, which are no replay", one.Actor, plural(one.Count, "request"))
 	}
 	if r.Exchange != nil {
 		w.line("example: %s", Exchange(r.Exchange))
 	}
 	w.line("its exchanges: search --route %s", r.Example)
+}
+
+// tries says how many requests tried a parameter, and how. As one identity, only their
+// number is known.
+func tries(p *service.Parameter, as string) string {
+	switch replays := p.Tried - p.Sent; {
+	case p.Sent == 0:
+		return plural(p.Tried, "replay")
+	case as != "":
+		return plural(p.Tried, "request")
+	case replays == 0:
+		return plural(p.Sent, "send")
+	default:
+		return plural(replays, "replay") + " and " + plural(p.Sent, "send")
+	}
 }
 
 // maxChanged bounds the names of a line.

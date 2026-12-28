@@ -244,7 +244,7 @@ func (m *mapped) route(ctx context.Context, r *sitemap.Route, accounts []string,
 				return nil, err
 			}
 		}
-		line.Parameters = append(line.Parameters, Parameter{Part: p.Part, Name: name, Tried: tried(p), As: maps.Clone(p.As), Added: p.Added})
+		line.Parameters = append(line.Parameters, Parameter{Part: p.Part, Name: name, Tried: tried(p), Sent: p.Sent, As: maps.Clone(p.As), Added: p.Added})
 	}
 	return line, nil
 }

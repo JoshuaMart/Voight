@@ -143,16 +143,17 @@ func dialFor(ctx context.Context, dial DialFunc, target Target, protocol string)
 	conn, err := Dial(ctx, dial, target)
 	if err == nil && conn.info.TLS.NegotiatedProtocol != ProtocolHTTP2 {
 		conn.abort()
-		return nil, &DialError{Address: target.Address(), Handshake: true, Err: errNoHTTP2}
+		return nil, &DialError{Address: target.Address(), Handshake: true, Err: ErrNoHTTP2}
 	}
 	var failed *DialError
 	if errors.As(err, &failed) && failed.Handshake && refusesProtocol(failed.Err) {
-		failed.Err = fmt.Errorf("%w: %w", errNoHTTP2, failed.Err)
+		failed.Err = fmt.Errorf("%w: %w", ErrNoHTTP2, failed.Err)
 	}
 	return conn, err
 }
 
-var errNoHTTP2 = errors.New("the target does not speak HTTP/2")
+// ErrNoHTTP2 is in the [DialError] of a target that does not speak the protocol asked for.
+var ErrNoHTTP2 = errors.New("the target does not speak HTTP/2")
 
 // refusesProtocol reports whether a handshake failed on the protocol offered: some targets
 // end it, and others choose one that was not offered. crypto/tls has no value for either,
