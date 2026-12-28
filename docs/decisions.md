@@ -33,7 +33,7 @@ Une décision ne change pas sans ton accord. Une question encore ouverte est dan
 | Interface web en SvelteKit, compilée en fichiers statiques | Le binaire Go la sert telle quelle, sans serveur Node | [Interface web](briques/ui.md) |
 | Composants de l'interface : shadcn-svelte, copiés dans le dépôt | Menus, onglets et clavier déjà au point, et leur code reste modifiable | [Interface web](briques/ui.md) |
 | L'interface est en anglais | Ton choix. Cette documentation reste en français | |
-| Le fuzzer vient après la version 1 | L'agent peut déjà faire une boucle avec la CLI, et l'usage dira ce qui manque | [Roadmap](roadmap.md#apres-la-version-1) |
+| Essayer une série de valeurs est une option du rejeu, dès la version 1. La série s'arrête à la première absence de réponse, ou à un 429, 502, 503 ou 504, sauf demande contraire | Sur un vrai programme, la moitié des requêtes changeaient un seul paramètre, et l'agent écrivait son propre script. Un hôte en difficulté ne doit pas recevoir la suite | [Repeater](briques/repeater.md#une-serie-de-valeurs) |
 | Projet public, sous licence MIT | Ton choix | |
 | Un corps est gardé en entier jusqu'à 10 Mo, puis coupé et signalé | Assez pour une page ou un script, sans remplir le disque | [Historique](briques/historique.md) |
 | Imiter l'empreinte TLS d'un navigateur sera une option, ajoutée si un WAF bloque | Inutile tant que rien ne bloque | |

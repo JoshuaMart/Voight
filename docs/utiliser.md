@@ -93,6 +93,7 @@ La commande affiche la ligne à lancer pour Claude Code. Lance-la dans le dossie
 | `voight send https://exemple.test/` | Envoie une requête bien formée. `-X`, `-H` et `-d` comme dans curl |
 | `voight send --to https://exemple.test --raw requete.txt` | Envoie les octets d'un fichier, tels quels |
 | `voight replay e12 --set json:role=admin` | [Rejoue](briques/repeater.md) avec un changement. `--dry-run` montre la requête sans l'envoyer |
+| `voight replay e12 --try query:id=2 --try query:id={}zq` | Essaie des [valeurs une par une](briques/repeater.md#une-serie-de-valeurs) et regroupe les réponses |
 | `voight sequence course.json` | Joue une [séquence](briques/moteur.md#les-sequences) : smuggling, race condition |
 | `voight sequences` | Liste les séquences de plusieurs connexions, ou de plus de deux étapes |
 

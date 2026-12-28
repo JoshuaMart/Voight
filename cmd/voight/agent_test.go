@@ -558,6 +558,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	add("replay", `{"id":"e5","noise":true,"edits":[{"op":"set","part":"query","name":"n","value":"{{e5.cookie.session}}"}]}`)
 	add("replay", `{"id":"e7","edits":[{"op":"set","part":"cookie","name":"session","value":"{{e1.set-cookie.fresh}}"}]}`)
 	add("replay", `{"id":"e5","edits":[{"op":"set","part":"cookie","name":"nope","value":"a"}]}`)
+	add("replay", `{"id":"e5","tries":[{"part":"cookie","name":"session","values":["{}zq","a-guess-of-the-value"]},{"part":"query","name":"as","values":["json","base64","nope"]},{"part":"query","name":"type","values":["{};{{e5.cookie.session}}"]}]}`)
 	add("replay", `{"id":"e5","edits":[{"op":"set","part":"header","name":"cookie","find":"zz","value":"a"}]}`)
 	add("replay", `{"id":"e5","edits":[{"op":"set","part":"cookie","name":"session","value":"{{e5.cookie.nope}}"}]}`)
 	add("replay", `{"id":"e5","edits":[{"op":"convert","to":"json"}]}`)

@@ -8,7 +8,7 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 | --- | --- |
 | `search` | Exchanges matching a filter, one line each |
 | `read` | A part of an exchange: `head`, `body` by range, `grep`, a JSON path, the [links](links.md) of a page |
-| `replay` | A base exchange, edits or a conversion, one or several identities |
+| `replay` | A base exchange, edits or a conversion, one or several identities, a [series of values](tries.md) |
 | `send` | A raw or structured request without a base |
 | `sequence` | Connections and steps ([Sequences](sequences.md)) |
 | `compare` | Two exchanges |
@@ -17,7 +17,7 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 | `configure` | Read and change the scope, the rate, the identities, the proxy rules |
 | `note` | Tag or comment an exchange |
 
-Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. The ten tools and the instructions take about 3,700 tokens, and a test bounds them.
+Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. The ten tools and the instructions take about 3,900 tokens, and a test bounds them.
 
 The official SDK is `github.com/modelcontextprotocol/go-sdk`. `voight mcp --agent NAME` serves one agent over stdio and passes each call to the daemon with the agent's token. The daemon reads the arguments strictly, and its errors name the wrong field. `voight mcp` checks one thing itself (`checkTexts`): a `body` or a `raw` is a text, and `base64` says that it holds bytes. No schema gives it two types: Claude Code would turn a text that looks like JSON into an object, and the daemon reads `{"text":"hello"}` as the bytes `hello`. The schemas are written by hand in `internal/mcp`, since generated ones are several times longer, and a test compares them with the types of the service.
 

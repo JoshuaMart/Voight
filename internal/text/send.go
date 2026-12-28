@@ -106,6 +106,10 @@ func (w *writer) streamFindings(c *service.Connection) {
 // Replay writes the answer to a replay: what differs from the original first.
 func Replay(r *service.Replay) string {
 	w := newWriter()
+	if r.Tries != nil {
+		w.tries(r.Tries)
+		return w.String()
+	}
 	if len(r.Accounts) > 0 {
 		w.accounts(r.Accounts)
 		return w.String()

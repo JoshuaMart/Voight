@@ -15,6 +15,7 @@ How to build Voight. The owner's pages, in French, say what each brick does and 
 | | [Store](store.md) | What is recorded, what is derived |
 | | [Sitemap](sitemap.md) | Grouping paths into routes, what counts as tried, masking a template |
 | | [Conversions](conversions.md) | Structured edits and body conversions, what each loses |
+| | [Series of values](tries.md) | Trying values one at a time, grouping the answers, where a series ends |
 | | [Links of a page](links.md) | Reading a page or a script, what nobody requested yet |
 | | [Identities](identities.md) | Replaying as an account, placeholders |
 | | [Masking](masking.md) | What an agent reads in place of a secret, everywhere |

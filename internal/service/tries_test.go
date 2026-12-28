@@ -1,0 +1,408 @@
+package service
+
+import (
+	"crypto/rand"
+	"encoding/json/jsontext"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/JoshuaMart/voight/internal/hookd/hookdtest"
+)
+
+// A program is a page with parameters, as an old one checks them.
+func newProgram(t *testing.T) (url string, asked func() string) {
+	t.Helper()
+	var mu sync.Mutex
+	var all []string
+	visits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		all = append(all, r.URL.RawQuery)
+		visits++
+		visit := visits
+		mu.Unlock()
+		q := r.URL.Query()
+		filler := strings.Repeat("a line of the page\n", 40)
+		switch month := q.Get("month"); month {
+		case "12", "12zq":
+		case "99":
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		case "busy":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case "cut":
+			panic(http.ErrAbortHandler)
+		case "slow":
+			time.Sleep(1100 * time.Millisecond)
+		case "away":
+			w.Header().Set("Location", "/login")
+			w.WriteHeader(http.StatusFound)
+			return
+		case "split":
+			w.Header().Set("X-Injected", "1")
+		default:
+			fmt.Fprintf(w, "Bad month %s, not 1 to 12", html.EscapeString(month))
+			return
+		}
+		if q.Has("changing") {
+			fmt.Fprintf(w, "visit %d\n", visit)
+		}
+		if cookie, err := r.Cookie("session"); err == nil {
+			fmt.Fprintf(w, "session %s\n", cookie.Value)
+		}
+		fmt.Fprintf(w, "%s<input name=site value=%s>\n%s", filler, q.Get("site"), filler)
+	}))
+	server.Config.ErrorLog = nil
+	t.Cleanup(server.Close)
+	return server.URL, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := strings.Join(all, " ")
+		all = nil
+		return out
+	}
+}
+
+func values(part, name string, all ...string) Try {
+	t := Try{Part: part, Name: name}
+	for _, value := range all {
+		text, _ := jsontext.AppendQuote(nil, value)
+		t.Values = append(t.Values, text)
+	}
+	return t
+}
+
+// groupsOf writes the groups in short: the status, then the values, with * for one that
+// the answer shows and ! for a slow one.
+func groupsOf(t *Tries) string {
+	var all []string
+	for _, g := range t.Groups {
+		text := fmt.Sprint(g.First.Status)
+		if g.Same {
+			text = "same"
+		}
+		for _, one := range g.Tries {
+			text += " " + one.Value
+			if len(one.Shown) > 0 {
+				text += "*"
+			}
+			if one.Slow {
+				text += "!"
+			}
+		}
+		all = append(all, text)
+	}
+	return strings.Join(all, " | ")
+}
+
+// Each value leaves alone, in the order given, and the answers alike come together.
+func TestTries(t *testing.T) {
+	s := newTest(t)
+	url, asked := newProgram(t)
+	mustSend(t, s, SendRequest{URL: url + "/?month=12&site=GSFC"})
+	asked()
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{
+		values("query", "month", "{}zq", "13", "14", "99", "slow", "away", "split"), values("query", "site", "{}zq", "<b>", ".."),
+	}})
+	if got, want := asked(), "month=12&site=GSFC month=12zq&site=GSFC month=13&site=GSFC month=14&site=GSFC month=99&site=GSFC month=slow&site=GSFC month=away&site=GSFC month=split&site=GSFC month=12&site=GSFCzq month=12&site=%3Cb%3E month=12&site=.."; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	found := r.Tries
+	if got, want := groupsOf(found), "same month={}zq month=slow! site={}zq* site=<b>* site=..* | 200 month=13 month=14* | 500 month=99 | 302 month=away | 200 month=split"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if found.Total != 10 || found.Sent != 10 || found.Next != nil || found.Stopped != "" || r.Sequence != nil || found.Reference.Exchanges[0].ID != "e2" {
+		t.Errorf("got %+v", found)
+	}
+	if g := found.Groups[1]; g.Body == nil || !strings.HasPrefix(*g.Body.Content.Text, "Bad month 13") {
+		t.Errorf("the refusal is not shown: %+v", g)
+	}
+	if g := found.Groups[3]; fmt.Sprint(g.Headers) != "[{location /login}]" {
+		t.Errorf("got %+v", g)
+	}
+	if g := found.Groups[4]; fmt.Sprint(g.Headers) != "[{x-injected 1}]" || g.Body != nil {
+		t.Errorf("got %+v", g)
+	}
+	// They are replays like any other: the map counts them.
+	m, err := s.Sitemap(t.Context(), agent, SitemapRequest{ID: "e1"})
+	if err != nil || m.Route == nil || m.Route.Replays != 11 {
+		t.Fatalf("got %+v, %v", m, err)
+	}
+}
+
+// A series ends at the first sign of trouble, says where, and goes on from there.
+func TestTriesEnd(t *testing.T) {
+	s := newTest(t)
+	url, asked := newProgram(t)
+	mustSend(t, s, SendRequest{URL: url + "/?month=12&site=a"})
+	try := []Try{values("query", "month", "13", "cut", "99", "busy", "13")}
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try})
+	if got := r.Tries; got.Sent != 2 || got.Next == nil || *got.Next != 2 || got.Stopped != "try 1 (month=cut) got no answer, as e4" {
+		t.Errorf("got %+v", got)
+	}
+	r = mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try, From: 2})
+	if got := r.Tries; got.Sent != 2 || got.Next == nil || *got.Next != 4 || got.Stopped != "try 3 (month=busy) got 503, as e7" {
+		t.Errorf("got %+v", got)
+	}
+	asked()
+	r = mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try, KeepGoing: true})
+	if got := groupsOf(r.Tries); got != "same | 200 month=13 month=13 | 0 month=cut | 500 month=99 | 503 month=busy" || r.Tries.Next != nil {
+		t.Errorf("got %s", got)
+	}
+	// The host that the project stops ends it, whatever the caller said.
+	configure(t, s, ConfigureRequest{StopAfter: new(1)})
+	r = mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try, KeepGoing: true})
+	if got := r.Tries; got.Sent != 2 || !strings.Contains(got.Stopped, "configure --stop-after 1") {
+		t.Errorf("got %+v", got)
+	}
+	configure(t, s, ConfigureRequest{StopAfter: new(0)})
+
+	// Neither the time nor the number of a call is a reason to lose the rest.
+	defer func(usual time.Duration) { callTime = usual }(callTime)
+	callTime = 0
+	for i := range 2 { // each call goes on, however slow the host is
+		r = mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{values("query", "month", "13", "14", "15")}, From: i})
+		if got := r.Tries; got.Sent != 1 || got.Next == nil || *got.Next != i+1 || got.Stopped != "" {
+			t.Errorf("got %+v", got)
+		}
+	}
+	callTime = 5 * time.Minute
+	many := values("query", "month")
+	for i := range maxTries + 5 {
+		many.Values = append(many.Values, jsontext.Value(fmt.Sprintf(`"m%d"`, i)))
+	}
+	r = mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{many}})
+	if got := r.Tries; got.Sent != maxTries || *got.Next != maxTries || len(got.Groups) != 2 {
+		t.Errorf("got %d sent, %d groups", got.Sent, len(got.Groups))
+	}
+	r = mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{many}, From: maxTries})
+	if got := r.Tries; got.Sent != 5 || got.Next != nil {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// Nothing leaves when one of the values has no place.
+func TestTriesErrors(t *testing.T) {
+	s := newTest(t)
+	url, asked := newProgram(t)
+	mustSend(t, s, SendRequest{URL: url + "/?month=12"})
+	asked()
+	raw := NewBytes([]byte("GET / HTTP/1.1\r\n\r\n"))
+	good := []Try{values("query", "month", "1")}
+	for _, test := range []struct {
+		request ReplayRequest
+		want    string
+	}{
+		{ReplayRequest{Tries: []Try{values("query", "month", "1"), values("query", "day", "1")}}, "nothing was sent, try 1 (day=1)"},
+		{ReplayRequest{Tries: []Try{values("query", "month")}}, "try 1 has no values"},
+		{ReplayRequest{Tries: good, From: 1}, "from goes from 0 to 0"},
+		{ReplayRequest{Tries: good, From: -1}, "0 or after"},
+		{ReplayRequest{From: 1}, `go with "tries"`},
+		{ReplayRequest{Tries: good, As: []string{"bob", "anonymous"}}, "one identity"},
+		{ReplayRequest{Tries: good, Raw: &raw}, "raw bytes"},
+		{ReplayRequest{Tries: good, Responses: 2}, "one response"},
+	} {
+		test.request.ID = "e1"
+		if _, err := s.Replay(t.Context(), agent, test.request); kindOf(err) != KindInvalid || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("got %v, not %q", err, test.want)
+		}
+	}
+	if got := asked(); got != "" {
+		t.Errorf("%s left", got)
+	}
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"lab.test"}})
+	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", Tries: good}); kindOf(err) != KindNotSent {
+		t.Errorf("got %v", err)
+	}
+}
+
+// What changes at each send does not make a group of each try, once it is known.
+func TestTriesWithNoise(t *testing.T) {
+	s := newTest(t)
+	url, _ := newProgram(t)
+	mustSend(t, s, SendRequest{URL: url + "/?month=12&site=a&changing=1"})
+	try := []Try{values("query", "changing", "2", "3"), values("query", "month", "13")}
+	if got := groupsOf(mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try}).Tries); strings.Count(got, "|") != 3 {
+		t.Errorf("got %s", got)
+	}
+	if got := groupsOf(mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try, Noise: true}).Tries); got != "same changing=2 changing=3 | 200 month=13" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// The value of a cookie is used and not told: neither in the names of the tries, nor in the
+// pages of the groups.
+func TestTriesHideSecrets(t *testing.T) {
+	s := newTest(t)
+	url, _ := newProgram(t)
+	const secret = "k3v9x2q8w7r5t1y6"
+	mustSend(t, s, SendRequest{URL: url + "/?month=12&site=a", Headers: []Field{{"Cookie", "session=" + secret}}})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{values("cookie", "session", "{}zq", "other-value-of-it")}})
+	// The other value is a cookie of a request as well, once sent.
+	if got := groupsOf(r.Tries); got != "same cookie session={}zq* cookie session=[secret:cookie.session#3]*" {
+		t.Errorf("got %s", got)
+	}
+	if text := fmt.Sprintf("%+v", *r.Tries) + fmt.Sprintf("%+v", *r.Tries.Reference.Sequence); strings.Contains(text, secret) {
+		t.Errorf("the secret is there: %s", text)
+	}
+	if found := search(t, s, SearchRequest{Text: secret + "zq", In: "response"}); found != "e3" {
+		t.Errorf("the value sent is in %q", found)
+	}
+}
+
+// Two pages are the same but for the value, whatever the way they write it.
+func TestEchoes(t *testing.T) {
+	forms := func(all ...string) (out [][]byte) {
+		for _, one := range all {
+			out = append(out, []byte(one))
+		}
+		return out
+	}
+	for _, test := range []struct {
+		a, b   string
+		va, vb [][]byte
+		want   bool
+	}{
+		{"x aot y aot", "x aotzq y aotzq", forms("aot"), forms("aotzq"), true},
+		{"x aotzq y", "x aot y", forms("aotzq"), forms("aot"), true},
+		{"x aot y", "x aotzq z", forms("aot"), forms("aotzq"), false},
+		{"13x", "133x", forms("1"), forms("13"), true},
+		{"year 1999, 99", "year 1999, 13", forms("99"), forms("13"), true},
+		{"value=", "value=zq", forms(""), forms("zq"), true},
+		{"v=&lt;b&gt;, v=<b>", "v=1, v=1", forms("%3Cb%3E", "<b>", "&lt;b&gt;"), forms("1", "1", "1"), true},
+		{"same", "same", forms("a"), forms("b"), false},
+		{"aaaa", "aaaaa", forms("aa"), forms("aaa"), true},
+		{"one", "two", nil, nil, false},
+	} {
+		if got := echoes([]byte(test.a), []byte(test.b), test.va, test.vb); got != test.want {
+			t.Errorf("%q and %q: %v", test.a, test.b, got)
+		}
+	}
+}
+
+// What differs in a header is a difference, and a value sent is found wherever it comes
+// back.
+func TestTriesInHeaders(t *testing.T) {
+	s := newTest(t)
+	visits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visits++
+		origin, q := r.Header.Get("Origin"), r.URL.Query().Get("q")
+		if origin == "https://closed.test" {
+			origin = "null"
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Set-Cookie", fmt.Sprintf("visit=v%d; Path=/", visits))
+		w.Header().Set("X-Request-Id", fmt.Sprint(visits))
+		switch q {
+		case "a", "b":
+			fmt.Fprint(w, "the page")
+		default:
+			fmt.Fprintf(w, "another page, %s you asked for %s", strings.Repeat("long ", 200), html.EscapeString(q))
+		}
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/?q=a", Headers: []Field{{"Origin", "https://good.test"}, {"Cookie", "session=k3v9x2q8w7r5t1y6"}}})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{
+		values("header", "Origin", "https://evil.test", "https://closed.test"), values("query", "q", "b", "<script>", "{{e1.cookie.session}}"),
+	}})
+	if got, want := groupsOf(r.Tries), "same header Origin=https://evil.test* q=b | 200 header Origin=https://closed.test | 200 q=<script>* q={{e1.cookie.session}}*"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := fmt.Sprint(r.Tries.Groups[0].Tries[0].Shown, r.Tries.Groups[1].Headers, r.Tries.Groups[2].Tries[0].Shown); got != "[the header access-control-allow-origin] [{access-control-allow-origin null}] [the page]" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// The address of a hook is another one in each request: the page that shows it is the same.
+func TestTriesOfHooks(t *testing.T) {
+	server := hookdtest.NewFake(t, true)
+	s := withHookd(t, t.TempDir(), server.Config)
+	url, _ := newProgram(t)
+	mustSend(t, s, SendRequest{URL: url + "/?month=12&site=a&other=b"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{values("query", "site", "http://{{oob}}/", "{}{{oob.http}}"), values("query", "other", "{{oob}}")}})
+	if got := groupsOf(r.Tries); got != "same site=http://{{oob}}/* site={}{{oob.http}}* other={{oob}}" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// A redirection that changes at each send is known by its other parts.
+func TestTriesOfARedirection(t *testing.T) {
+	s := newTest(t)
+	visits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visits++
+		to := "/sso"
+		if r.URL.Query().Get("q") == "admin" {
+			to = "/admin"
+		}
+		w.Header().Set("Location", fmt.Sprintf("%s?state=%x&from=home", to, 1000+visits*7919))
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/?q=a"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Noise: true, Tries: []Try{values("query", "q", "b", "c", "admin", "d")}})
+	if got := groupsOf(r.Tries); got != "same q=b q=c q=d | 302 q=admin*" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// What left is never said to be left to send.
+func TestTriesThatFail(t *testing.T) {
+	s := newTest(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It answers twice, and nobody listens any more from the second time on.
+	go func() {
+		for i := range 2 {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			conn.Read(make([]byte, 1<<12))
+			if i == 1 {
+				listener.Close()
+			}
+			io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+			conn.Close()
+		}
+	}()
+	mustSend(t, s, SendRequest{URL: "http://" + listener.Addr().String() + "/?q=a"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Noise: true, Tries: []Try{values("query", "q", "b", "c")}})
+	if got := r.Tries; got.Reference.Exchanges[0].ID != "e2" || got.Sent != 0 || got.Next == nil || *got.Next != 0 || !strings.Contains(got.Stopped, "the second send of the reference: not sent: ") {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// A try whose answer cannot be written has left: a second one could act twice.
+func TestTriesOnAFullDisk(t *testing.T) {
+	s := newTest(t)
+	noise := make([]byte, 1<<20)
+	rand.Read(noise)
+	got := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("q") == "big" {
+			got++
+			w.Write(noise)
+		}
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/?q=a"})
+	s.project.store.LimitSize(60 * 4096)
+	defer s.project.store.LimitSize(0)
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{values("query", "q", "b", "big", "c")}})
+	if found := r.Tries; got != 1 || found.Sent != 2 || found.Next == nil || *found.Next != 2 || !strings.Contains(found.Stopped, "try 1 (q=big) left, and its answer cannot be told: s4 ran") {
+		t.Errorf("%d received, got %+v", got, found)
+	}
+}

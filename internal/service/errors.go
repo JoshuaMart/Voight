@@ -34,6 +34,8 @@ type Error struct {
 	Message string `json:"message"`
 	// Exchanges are those recorded for a send that did not leave.
 	Exchanges []string `json:"exchanges,omitzero" mask:"-"`
+	// left is true when the request may have left although the call failed.
+	left bool
 }
 
 // Error implements error.
@@ -41,6 +43,17 @@ func (e *Error) Error() string { return e.Message }
 
 func invalid(format string, args ...any) error {
 	return &Error{Kind: KindInvalid, Message: fmt.Sprintf(format, args...)}
+}
+
+// afterSend marks an error that came once the request had left.
+func afterSend(err error) error {
+	var known *Error
+	if !errors.As(wrap(err, ""), &known) {
+		return err
+	}
+	marked := *known
+	marked.left = true
+	return &marked
 }
 
 // wrap gives a kind to an error of the store about something named id.
