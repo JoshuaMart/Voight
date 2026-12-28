@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/JoshuaMart/voight/engine"
+	"github.com/JoshuaMart/voight/internal/edit"
 	"github.com/JoshuaMart/voight/internal/scope"
 	"github.com/JoshuaMart/voight/internal/store"
 )
@@ -379,6 +380,10 @@ type plan struct {
 	// one. mark is in the names that Voight wrote there itself, for an identity.
 	renew []store.Hook
 	mark  string
+	// placed is the value that a series tries: its names are replaced there too.
+	placed *edit.Placed
+	// until ends the wait for the rate with [errLate], unless it is zero.
+	until time.Time
 	// unsent is true when the bytes replayed have names of hooks that nothing sent, since
 	// the scope refused them.
 	unsent bool
@@ -419,6 +424,7 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 			return nil, err
 		}
 	}
+	f.place(how.placed)
 	sequence = filled
 	plan := store.Plan{
 		Base: how.base, As: how.as, Call: callOf(ctx), Templates: templates, Hooks: f.hooks,
@@ -432,7 +438,12 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 		}
 		return nil, p.notSent(id, reason)
 	}
-	waited, err := p.limiter.Reserve(ctx, plan.Host, countRequests(sequence.Connections))
+	waiting, stopWaiting := ctx, func() {}
+	if !how.until.IsZero() {
+		waiting, stopWaiting = context.WithDeadlineCause(ctx, how.until, errLate)
+	}
+	waited, err := p.limiter.Reserve(waiting, plan.Host, countRequests(sequence.Connections))
+	stopWaiting()
 	if err != nil {
 		return nil, stopped(err)
 	}
@@ -468,7 +479,7 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 		if result == nil {
 			what = "sent nothing"
 		}
-		return nil, &Error{Kind: KindInternal, Message: fmt.Sprintf(
+		return nil, &Error{Kind: KindInternal, left: result != nil, Message: fmt.Sprintf(
 			"%s %s, but its results cannot be written: %s. They are kept and written as soon as possible: read %[1]s later. Nothing else is sent meanwhile",
 			sequenceID(recording.ID()), what, err)}
 	}
@@ -490,11 +501,11 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	// A project that closes, or a caller that left, does not prevent the answer.
 	caller = context.WithoutCancel(caller)
 	if err := p.learn(caller); err != nil { // the answer may have new secrets
-		return nil, err
+		return nil, afterSend(err)
 	}
 	answer, err = p.sequence(caller, recording.ID())
 	if err != nil {
-		return nil, err
+		return nil, afterSend(err)
 	}
 	for i := range answer.Exchanges {
 		switch e := &answer.Exchanges[i]; {
@@ -577,6 +588,9 @@ func (p *project) notSent(sequence int64, reason string) error {
 	}
 	return e
 }
+
+// errLate is a wait for the rate that goes past the end of its call.
+var errLate = &Error{Kind: KindStopped, Message: "nothing was sent: the call has no time left for the rate"}
 
 func stopped(err error) error {
 	var known *Error

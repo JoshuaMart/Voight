@@ -1,0 +1,43 @@
+# Series of values
+
+`replay` with `tries` sends one request for each value, and groups the answers that are alike. Owner page: [Repeater](../briques/repeater.md#une-serie-de-valeurs). The code is `internal/service/tries.go`, and `edit.Place` for the bytes.
+
+## Order
+
+1. Every request is prepared: a value without a place refuses the call, and nothing leaves.
+2. The reference leaves: the original with the edits, as the identity asked for. An old answer would be a poor base, since the session or the page may have changed. With `noise`, it leaves twice.
+3. The values leave one at a time, in the order given, each on its own connection and with its own hooks.
+
+A try is a replay of the original, so the [sitemap](sitemap.md), the rate, the scope, and the history know nothing of a series.
+
+## Where it ends
+
+| Reason | `Stopped` | Go on with |
+| --- | --- | --- |
+| No answer, or a 429, 502, 503, or 504 (`failure`, as for the [stop](scope.md#stopping-on-a-host-that-fails) of a host) | Names the try | `from`, or `keep_going` to pass over them |
+| The project stops the host, or nothing leaves | Says why, even with `keep_going` | `from`, once that is settled |
+| 100 tries, or the time: some clients give up a call after a minute, so a try only starts, or waits for the rate, while its whole timeout still fits (`callTime`) | Empty | `from` |
+
+`Next` is the first try that did not leave. One whose answer cannot be written did (`Error.left`), and is not sent again. A call sends one try at least, however slow the host is: the next call would be no faster. The same call with `from` sends a new reference, and its groups start afresh. A 500 ends nothing: it makes a group.
+
+## The value that is there
+
+`{}` stands for the bytes of the request, not for what they decode to: `%2f` stays `%2f`, and what is around is encoded for its place, or left as it is in a JSON string, whose escapes may be the test. `edit.Place` finds them with a marker: it sets one in place of the value, with the lengths left alone, so that all the rest is the same. In a JSON body, `"{}zq"` is a text, and the value `{}` is an empty object. With `literal`, `{}` is a text too.
+
+In a body in chunks, the place is not known. `{}` is refused there, and a value leaves without its echo being looked for.
+
+## Groups
+
+Two answers are alike when they have the same status, type, headers, and body. Headers that come and go by themselves are left out (`unsteady`), and so are the values made for each answer (`ownValue`).
+
+| Case | Rule |
+| --- | --- |
+| The page shows the value | `echoes` reads both pages side by side, and accepts a difference only where each has its own value: as sent, decoded, or escaped for HTML. The try joins the group. Replacing the value everywhere first is wrong: `99` or `-1` is also elsewhere in a page |
+| Where the value is | `Shown` names the page and the headers that have it more often than in the reference, whatever the group. A value of less than four characters is only told by `echoes` |
+| A value with a name, such as `{{oob}}` | What left is looked for, not the name: `filler.place` fills it as the request was |
+| A header that changes by itself | Two sends of the same request show which parts do: the original and the reference when nothing was edited, or the second send of `noise`. For `Location`, only `noise` does: an old original may have led elsewhere |
+| A body that was cut | It is like another cut one that starts with it, or that it starts with |
+| The page changes by itself | Each try makes a group, unless `noise` says what changes. Pages up to 1 MB and 20 groups are then compared line by line |
+| Slow | A try that took three times the reference, and a second more, is marked: a blind injection often shows only there |
+
+The names of the tries are the caller's words, masked like the rest: a value put in a cookie is a secret once sent.

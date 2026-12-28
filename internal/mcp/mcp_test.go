@@ -130,7 +130,7 @@ func TestDescriptionsAreShort(t *testing.T) {
 		size += len(tool.name) + len(tool.description) + len(strings.ReplaceAll(tool.schema, "\n", ""))
 	}
 	t.Logf("%d bytes, about %d tokens", size, size*2/7)
-	if size > 13_000 {
+	if size > 13_500 {
 		t.Errorf("the tools take %d bytes", size)
 	}
 }

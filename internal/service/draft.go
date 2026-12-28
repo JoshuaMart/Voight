@@ -101,7 +101,7 @@ func (s *Service) Draft(ctx context.Context, actor string, r DraftRequest) (answ
 		target = *r.Target
 	}
 	p := &prepared{protocol: cmp.Or(r.Protocol, from), how: plan{literal: true}}
-	request, err := v.edited(stored, r.Edits, p)
+	request, err := v.edited(stored, r.Edits, nil, p)
 	if err != nil {
 		return nil, err
 	}

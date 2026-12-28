@@ -164,3 +164,19 @@ func (w *words) edits(all []edit.Edit) {
 		w.add("%s", text)
 	}
 }
+
+// tries adds the values of a series, by place.
+func (w *words) tries(all []Try) {
+	for i := range all {
+		t := &all[i]
+		var values []string
+		for _, value := range t.Values {
+			e := edit.Edit{Part: t.Part, Name: t.Name, Index: t.Index, Find: t.Find, Value: value}
+			values = append(values, labelOf(&e))
+		}
+		if t.Raw {
+			values = append(values, "raw")
+		}
+		w.list("try", values)
+	}
+}

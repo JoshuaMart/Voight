@@ -17,6 +17,24 @@ Dans les deux cas, ce qui n'est pas modifié reste identique à l'original : ord
 
 `voight replay e412 --set query:id=2 --dry-run` montre la requête modifiée et n'envoie rien.
 
+## Une série de valeurs {#une-serie-de-valeurs}
+
+```bash
+voight replay e412 --try query:month=13 --try query:month={}zq --try query:day=99
+```
+
+Voight renvoie d'abord l'original, puis une requête par valeur, l'une après l'autre. `{}` est la valeur déjà présente. Les réponses identiques tiennent sur une ligne :
+
+```text
+same as e413  1 try: month={}zq (e415)
+200  text/html  295 B  2 tries: month=13 (e414)  day=99 (e416)
+```
+
+- Une valeur qui revient dans la page ou un en-tête, et une réponse très lente, sont signalées.
+- La série s'arrête dès que l'hôte ne répond pas, ou répond 429, 502, 503 ou 504. `--keep-going` la fait continuer.
+- Un appel envoie 100 essais au plus, vise moins d'une minute, et dit comment reprendre avec `--from`.
+- Si la page change toute seule, `--noise` évite un groupe par essai.
+
 ## Dans l'interface {#dans-l-interface}
 
 - « Structured » : une valeur part comme tu l'écris. Seul ce qui la couperait est encodé, comme une espace ou `&` dans un paramètre, et les caractères non ASCII. Si elle contient un nom comme `{{bob.cookie}}`, elle est encodée en entier.

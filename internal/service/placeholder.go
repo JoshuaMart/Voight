@@ -161,6 +161,28 @@ func (f *filler) frames(step engine.Frames) (engine.Frames, error) {
 	return step, nil
 }
 
+// place puts the values in what a series tries, to look for them in the page. The hooks are
+// those of the request, which is read again whole: they are given in its order.
+func (f *filler) place(placed *edit.Placed) {
+	if placed == nil || placed.At < 0 || f.asText {
+		return
+	}
+	next := f.next
+	defer func() { f.next = next }()
+	f.next = 0
+	out, _, moved, err := f.text(placed.Request)
+	if err != nil || moved == nil {
+		return
+	}
+	start, err := moved.offset(placed.At)
+	if err != nil {
+		return
+	}
+	if end, err := moved.offset(placed.At + len(placed.After)); err == nil {
+		placed.After = out[start:end]
+	}
+}
+
 // replaced are the places of the names in a text, with the sizes of their values.
 type replaced []struct{ start, end, size int }
 

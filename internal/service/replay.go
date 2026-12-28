@@ -39,6 +39,13 @@ type ReplayRequest struct {
 	// changes by itself.
 	Noise bool `json:"noise,omitzero"`
 
+	// Tries are values to send one at a time after the edits, each in a request of its own.
+	// From is the first one of this call, from 0. KeepGoing does not end the series at an
+	// answer that shows a host in trouble.
+	Tries     []Try `json:"tries,omitempty"`
+	From      int   `json:"from,omitzero"`
+	KeepGoing bool  `json:"keep_going,omitzero"`
+
 	Responses int   `json:"responses,omitzero"`
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
 	Literal   bool  `json:"literal,omitzero"`
@@ -49,6 +56,9 @@ func (r ReplayRequest) Asks() (about, what string) {
 	var w words
 	w.list("as", r.As)
 	w.edits(r.Edits)
+	w.tries(r.Tries)
+	w.number("from", int64(r.From))
+	w.flag("keep going", r.KeepGoing)
 	if r.Raw != nil {
 		raw, err := r.Raw.plain(r.Base64)
 		if err != nil {
@@ -77,6 +87,8 @@ type Replay struct {
 	// Accounts has an answer for each identity when there are several, and the rest is
 	// then empty.
 	Accounts []Account `json:"accounts,omitempty"`
+	// Tries has the answers to a series of values, and the rest is then empty.
+	Tries *Tries `json:"tries,omitzero"`
 	// Lost is what the conversions could not keep.
 	Lost []edit.Loss `json:"lost,omitempty"`
 	// Comparison is absent when one of the two has no response.
@@ -172,6 +184,9 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 	case len(r.As) > maxAccounts:
 		return nil, invalid("a request is replayed as %d identities at most", maxAccounts)
 	}
+	if err := r.checkTries(); err != nil {
+		return nil, err
+	}
 	for i, name := range r.As {
 		if slices.Contains(r.As[:i], name) {
 			return nil, invalid("the identity %s is given twice", name)
@@ -195,10 +210,17 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 	if err != nil {
 		return nil, wrap(err, "")
 	}
+	if len(r.Tries) > 0 {
+		found, err := s.tries(ctx, caller, v, actor, r, base, target, hooks)
+		if err != nil {
+			return nil, err
+		}
+		return &Replay{Tries: found}, nil
+	}
 	// All are ready before the first one leaves.
 	var ready []*prepared
 	for _, name := range append(slices.Clone(r.As), "")[:max(len(r.As), 1)] {
-		one, err := v.prepare(ctx, r, base, target, name)
+		one, err := v.prepare(ctx, r, base, target, name, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -250,10 +272,12 @@ type prepared struct {
 	how      plan
 	applied  *Applied
 	lost     []edit.Loss
+	placed   *edit.Placed // the value of a series
 }
 
-// prepare makes the request of a replay, as an identity unless as is empty.
-func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchange, target Target, as string) (*prepared, error) {
+// prepare makes the request of a replay, as an identity unless as is empty. try is a value
+// to put there after the edits, or nil.
+func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchange, target Target, as string, try *edit.Edit) (*prepared, error) {
 	p := &prepared{protocol: r.Protocol, how: plan{base: base.ID, literal: r.Literal}}
 	if p.protocol == "" {
 		p.protocol = base.Protocol
@@ -277,7 +301,7 @@ func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchan
 			}
 			stored, p.how.as = &changed, as
 		}
-		if request, err = v.edited(stored, r.Edits, p); err != nil {
+		if request, err = v.edited(stored, r.Edits, try, p); err != nil {
 			return nil, err
 		}
 		if p.protocol != base.Protocol {
@@ -286,7 +310,11 @@ func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchan
 				return nil, invalid("not sent: %s", err)
 			}
 			p.lost = append(p.lost, lost...)
+			if p.placed != nil {
+				p.placed.Moved(request)
+			}
 		}
+		p.how.placed = p.placed
 	}
 	var err error
 	if p.step, err = rawStep(request, p.protocol); err != nil {
@@ -338,12 +366,16 @@ func (v *reader) whole(ctx context.Context, id int64) (*store.Request, error) {
 
 // edited returns a recorded request after the edits. The plan says which names of
 // secrets are theirs, and that the length of the body has still to follow the values.
-func (v *reader) edited(stored *store.Request, edits []edit.Edit, p *prepared) (request []byte, err error) {
-	p.how.given = givenIn(stored.Bytes, edits)
-	p.how.fit = !slices.ContainsFunc(edits, func(e edit.Edit) bool {
+func (v *reader) edited(stored *store.Request, edits []edit.Edit, try *edit.Edit, p *prepared) (request []byte, err error) {
+	all := edits
+	if try != nil {
+		all = append(slices.Clip(edits), *try)
+	}
+	p.how.given = givenIn(stored.Bytes, all)
+	p.how.fit = !slices.ContainsFunc(all, func(e edit.Edit) bool {
 		return e.Part == "header" && (strings.EqualFold(e.Name, "Content-Length") || strings.EqualFold(e.Name, "Transfer-Encoding"))
 	})
-	if len(edits) == 0 {
+	if len(all) == 0 {
 		return stored.Bytes, nil
 	}
 	var hide edit.Hider
@@ -351,6 +383,10 @@ func (v *reader) edited(stored *store.Request, edits []edit.Edit, p *prepared) (
 		hide = func(content []byte) func(int, int) bool { return v.masked(content, false).Hides }
 	}
 	if !p.how.literal {
+		if try != nil {
+			one := *try
+			one.Mark, try = p.how.mark, &one
+		}
 		edits = slices.Clone(edits)
 		for i := range edits {
 			edits[i].Mark = p.how.mark
@@ -358,6 +394,12 @@ func (v *reader) edited(stored *store.Request, edits []edit.Edit, p *prepared) (
 	}
 	request, p.lost, err = edit.Apply(stored.Bytes, stored.Listing, edits, hide)
 	if err != nil {
+		return nil, invalid("not sent: %s", err)
+	}
+	if try == nil {
+		return request, nil
+	}
+	if request, p.placed, err = edit.Place(request, stored.Listing, *try, !p.how.fit, p.how.literal, hide); err != nil {
 		return nil, invalid("not sent: %s", err)
 	}
 	return request, nil

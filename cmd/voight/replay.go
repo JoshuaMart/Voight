@@ -31,6 +31,11 @@ hook, see voight oob --help.
   --as bob                        put the authentication of an identity first, or none
                                   with anonymous; several with commas, side by side
   --dry-run                       show the request, and send nothing
+To try values one at a time, each in a request of its own, after the other changes:
+  --try query:month=13 --try query:month={}zq --try header:X-Role=admin
+  --try '{"part":"query","name":"id","index":1,"values":["2","3"]}'
+{} is the value that is there. The original goes first, and the answers that are alike come
+in one line. The series ends at no answer or a 429, 502, 503 or 504.
 
 `
 
@@ -80,6 +85,32 @@ func (c changes) Set(s string) error {
 	return nil
 }
 
+// tried are the values of a series, one for each option.
+type tried struct{ tries *[]service.Try }
+
+func (t tried) String() string { return "" }
+
+func (t tried) Set(s string) error {
+	if strings.HasPrefix(s, "{") {
+		var one service.Try
+		if err := json.Unmarshal([]byte(s), &one, json.RejectUnknownMembers(true)); err != nil {
+			return errors.New(strings.TrimPrefix(err.Error(), "json: "))
+		}
+		*t.tries = append(*t.tries, one)
+		return nil
+	}
+	var edits []edit.Edit
+	if err := (changes{&edits, "set"}).Set(s); err != nil {
+		return err
+	}
+	e := edits[0]
+	if e.Base64 != nil {
+		return errors.New("a value to try is text in UTF-8")
+	}
+	*t.tries = append(*t.tries, service.Try{Part: e.Part, Name: e.Name, Values: []jsontext.Value{e.Value}})
+	return nil
+}
+
 func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) error {
 	var r service.ReplayRequest
 	flags.Var(changes{&r.Edits, "set"}, "set", "`part:name=value` to set")
@@ -87,6 +118,9 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 	flags.Var(changes{&r.Edits, "remove"}, "remove", "`part:name` to remove")
 	flags.Var(changes{&r.Edits, "convert"}, "convert", "`format` of the body, or method")
 	flags.Var(changes{&r.Edits, ""}, "edit", "an `edit` in JSON")
+	flags.Var(tried{&r.Tries}, "try", "`part:name=value` to try alone, may be repeated")
+	flags.IntVar(&r.From, "from", 0, "first `try` to send, from 0, to go on with a series")
+	flags.BoolVar(&r.KeepGoing, "keep-going", false, "do not end a series at no answer or a 429, 502, 503 or 504")
 	raw := flags.String("raw", "", "`file` sent byte for byte in place of the request, - for the input")
 	to := flags.String("to", "", "another `target` to connect to, such as https://lab.test:8443")
 	flags.StringVar(&r.Protocol, "protocol", "", "`version` to send in: h2 or http/1.1; that of the original by default, and the other one converts the request")
@@ -111,7 +145,7 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 		return err
 	}
 	if *dry {
-		if r.Raw != nil || len(r.As) > 0 || r.Noise {
+		if r.Raw != nil || len(r.As) > 0 || r.Noise || len(r.Tries) > 0 {
 			return usageError("--dry-run goes with changes, --protocol and --to")
 		}
 		return c.call(ctx, "draft", service.DraftRequest{ID: r.ID, Edits: r.Edits, Protocol: r.Protocol, Target: r.Target}, *asJSON)

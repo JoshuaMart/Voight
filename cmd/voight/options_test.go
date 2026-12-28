@@ -82,6 +82,7 @@ func TestEachFieldHasAnOption(t *testing.T) {
 		"send --to https://lab.test --raw " + raw,
 		"replay e1 --set query:a=1 --add query:a=1 --remove query:a --convert json --edit {\"op\":\"convert\",\"to\":\"xml\"} --to https://lab.test --protocol h2 --as bob --noise --responses 2 --timeout 1s --literal --json",
 		"replay e1 --raw " + raw,
+		"replay e1 --try query:a={}1 --try {\"part\":\"path\",\"values\":[\"/a\"]} --from 1 --keep-going",
 		"replay e1 --dry-run --set query:a=1 --protocol h2 --to https://lab.test",
 		"compare e1 e2 --noise --noise-from e3 --from 1 --json",
 		"sequence --json " + filepath.Join(home, "sequence"),
