@@ -253,6 +253,10 @@ func TestCommands(t *testing.T) {
 	contains(t, out, "no exchange matches")
 	out, _ = d.voight(0, "", "projects")
 	contains(t, out, "acme  ", "second  open")
+	d.voight(0, "", "projects", "create", "third")
+	out, _ = d.voight(0, "", "projects", "delete", "second")
+	contains(t, out, "deleted the project second, ", "second.db")
+	d.voight(0, "", "projects", "create", "second")
 
 	for _, args := range [][]string{
 		{"nothing"}, {"send", "a", "b"}, {"read"}, {"read", "--nothing"}, {"send", url, "-H", "no colon"}, {"send", "--to", "a:80", "--raw", "-"},

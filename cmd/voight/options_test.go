@@ -96,7 +96,7 @@ func TestEachFieldHasAnOption(t *testing.T) {
 		"sitemap e1 --not-tried route --probed --as bob --host h --path p --method GET --type t --from 1 --limit 2 --json",
 		"sitemap merge e1 e2", "sitemap split e1 --all", "sitemap undo e1",
 		`configure --allow h --exclude h --rate 1 --stop-after 2 --never-decrypt h --add-rule {"on":"request","part":"body","action":"add"} --remove-rule r1 --identity {"name":"bob"} --remove-identity eve --history --before 9 --json`,
-		"projects create one", "projects export /out.db", "projects", "proxy --json", "proxy certificate", "rebuild --json",
+		"projects create one", "projects delete one", "projects export /out.db", "projects", "proxy --json", "proxy certificate", "rebuild --json",
 	} {
 		args := strings.Fields(line)
 		var out bytes.Buffer
@@ -117,7 +117,7 @@ func TestEachFieldHasAnOption(t *testing.T) {
 		"send": service.SendRequest{}, "replay": service.ReplayRequest{}, "draft": service.DraftRequest{}, "compare": service.CompareRequest{}, "sequence": service.SequenceRequest{},
 		"sequences": service.SequencesRequest{}, "search": service.SearchRequest{}, "projects/export-har": service.HARRequest{}, "read": service.ReadRequest{}, "raw": api.RawRequest{},
 		"note": service.NoteRequest{}, "oob": service.OOBRequest{}, "activity": service.ActivityRequest{}, "sitemap": service.SitemapRequest{}, "configure": service.ConfigureRequest{},
-		"projects/open": api.OpenRequest{}, "projects/export": api.ExportRequest{}, "projects": struct{}{}, "proxy": struct{}{}, "proxy/certificate": struct{}{}, "rebuild": struct{}{},
+		"projects/open": api.OpenRequest{}, "projects/delete": api.DeleteRequest{}, "projects/export": api.ExportRequest{}, "projects": struct{}{}, "proxy": struct{}{}, "proxy/certificate": struct{}{}, "rebuild": struct{}{},
 	}
 	for name, request := range requests {
 		for _, field := range reflect.VisibleFields(reflect.TypeOf(request)) {

@@ -84,5 +84,6 @@ The proxy port and the API port are distinct. A request through the proxy to eit
 | Listening | A loopback address only for the API. The proxy takes any, with a warning: a phone may be under test, and it gives nothing of what Voight knows |
 | Stopping | The service first: it cancels the sequences and the connections of the browser, and records them. Then the servers |
 | Changing project | The new file opens before the old one closes, so that a failure changes nothing. Refused while [results wait](store.md#full-disk). Once it has changed, a problem is a warning in the answer, never an error |
+| Deleting a project | The owner only, by its exact name, and never the open one. The files beside go first, so that a failure leaves a project that can be deleted again |
 
 No route creates, lists, or gives a token, nor the address and the key of Hookd: `voight agents` and `voight hookd` work on the files. The daemon reads them at each call, so a change needs no restart.

@@ -647,6 +647,7 @@ func nothingLeaks(t *testing.T, http2 bool) {
 	add("proxy/certificate", `{}`)
 	add("projects", `{}`)
 	add("projects/open", `{"name":"default"}`)
+	add("projects/delete", `{"name":"default"}`)
 	add("rebuild", `{}`)
 	add("nothing", `{}`)
 	folder := t.TempDir()

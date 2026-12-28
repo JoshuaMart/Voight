@@ -203,6 +203,10 @@ func TestCallsAroundProjectsAreFollowed(t *testing.T) {
 	if got := calls(); !slices.Equal(got, []string{"projects/open other; create"}) {
 		t.Errorf("got %q", got)
 	}
+	post(h, as, "projects/delete", `{"name":"test"}`)
+	if got := calls(); len(got) != 2 || got[0] != "projects/delete test only the owner deletes a project" {
+		t.Errorf("got %q", got)
+	}
 	post(h, nil, "projects/open", `{"name":"test"}`)
 	if got := calls(); len(got) != 4 {
 		t.Errorf("the owner's opening is there: %q", got)

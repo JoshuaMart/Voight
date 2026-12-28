@@ -118,8 +118,9 @@ La commande affiche la ligne à lancer pour Claude Code. Lance-la dans le dossie
 | Commande | Effet |
 | --- | --- |
 | `voight projects` | Liste les projets |
-| `voight projects create demo-2` | En crée un et l'ouvre. C'est la façon de repartir de zéro : le scope et les comptes sont à redonner |
+| `voight projects create demo-2` | En crée un et l'ouvre. C'est la façon de repartir de zéro : le scope, les limites et les comptes sont à redonner |
 | `voight projects open demo` | Revient à un autre projet |
+| `voight projects delete demo` | Supprime un projet fermé, [pour de bon](briques/historique.md#projets) |
 | `voight projects export demo.har --har` | Exporte en HAR. Sans `--har`, copie le projet entier |
 | `voight rebuild` | Recalcule l'historique à partir des octets. Utile après une mise à jour qui lit mieux certains échanges |
 
