@@ -65,6 +65,7 @@ An exchange belongs to the identities whose values its bytes have, past ones inc
 | Several identities have the value that tells them | All of them, unless it is a short one: nobody then |
 | Something looks like a session, and no identity declares it | `undeclared`: declare it, and the whole history follows |
 | A token against forged requests alone, or an empty session | `anonymous`: anybody gets the first, and the second is over |
+| A cookie that measures an audience, by its name and the format of its value (`edit.Analytics`) | It says nothing, declared or not. Both have to match: a session taken for one would hide that nobody tried the route without an account |
 | The identity was removed | Its requests are nobody's again |
 
 A search `as` an identity goes by the same rule, and has the requests that did not leave too (`project.madeAs`). `sequence.sent_as` keeps what a replay was asked as. Only `anonymous` is used here: a cookie that stays may look like a session.

@@ -119,6 +119,9 @@ func Reading(r *service.Reading) string {
 	if r.Value != nil {
 		w.excerpt("value", r.Value, again+" --json-path "+Argument(r.Asked.JSON))
 	}
+	if r.Links != nil {
+		w.links(r.Links, r.Asked.From, "read "+id+" --links")
+	}
 	return w.String()
 }
 

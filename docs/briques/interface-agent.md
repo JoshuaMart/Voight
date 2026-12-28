@@ -11,7 +11,7 @@ L'agent passe par le MCP (Claude Code, Pi) ou par la ligne de commande. Les outi
 | Outil | Sert à |
 | --- | --- |
 | Rechercher | Trouver des échanges dans l'historique |
-| Lire | Voir une partie d'un échange : en-têtes, extrait, champ JSON, ou les endroits où se trouve un texte ou une expression régulière |
+| Lire | Voir une partie d'un échange : en-têtes, extrait, champ JSON, liens et formulaires d'une page, ou les endroits où se trouve un texte ou une expression régulière |
 | Rejouer | Reprendre un échange en changeant quelque chose |
 | Envoyer | Partir d'une requête écrite à la main |
 | Séquence | Smuggling, race conditions |

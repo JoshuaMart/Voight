@@ -281,12 +281,16 @@ func (f *filler) renewed(text []byte) (all []replacement) {
 // than its own: a name would be a way to send a secret elsewhere.
 func (f *filler) secret(p edit.Placeholder) ([]byte, error) {
 	if id, err := parseExchangeID(p.Owner); err == nil {
-		return f.exchangeSecret(f.ctx, id, p.Kind, p.Name, func(host string) error {
+		same := func(host string) error {
 			if to := scope.Host(f.host); host != to {
 				return fmt.Errorf("it belongs to %s, and this goes to %s", host, to)
 			}
 			return nil
-		})
+		}
+		if p.Kind == kindField {
+			return f.sourceValue(f.ctx, id, p.Kind, p.Name, same)
+		}
+		return f.exchangeSecret(f.ctx, id, p.Kind, p.Name, same)
 	}
 	if !f.loaded {
 		all, err := f.store.Identities(f.ctx)

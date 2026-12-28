@@ -47,6 +47,14 @@ L'agent pose les mêmes questions avec son outil. Dans l'[interface](ui.md), l'�
 
 Une requête signée par un compte que tu n'as pas déclaré est notée `undeclared`. Déclare l'[identité](identites.md), et tout l'historique est recalculé. Une identité est reconnue à sa session ou à sa clé quand elle en a une, pas à un cookie ordinaire comme la langue.
 
+Un cookie de mesure d'audience, de Google Analytics ou de Parsely, ne compte pas comme une session.
+
+## Ce que les pages citent
+
+`voight read e12 --links` liste les liens et les formulaires d'une page HTML, avec leurs champs. `NEVER` marque ce que personne n'a encore demandé, et ces adresses viennent en premier. Une route déjà vue est signalée aussi quand le lien a un paramètre qu'elle n'a jamais reçu.
+
+Voight n'envoie rien pour ça : il lit la page déjà enregistrée. Les adresses écrites dans du JavaScript ne sont pas cherchées.
+
 ## Corriger une route
 
 `voight sitemap merge e12 e15` réunit deux routes. `voight sitemap split e12` donne sa propre route à une adresse, et `--all` en donne une à chacune. `voight sitemap undo e12` annule.
@@ -55,6 +63,6 @@ Une correction reste après un redémarrage, dans l'export de ton projet et avec
 
 ## Limites
 
-- Il ne montre que ce qui est passé par Voight. Il ne crawle pas.
+- La liste des routes ne montre que ce qui est passé par Voight. Il ne crawle pas.
 - Un en-tête ou un cookie modifié est listé avec les rejeux, pas comme un paramètre.
 - L'export d'un agent n'a pas les corrections : une adresse peut contenir un secret.

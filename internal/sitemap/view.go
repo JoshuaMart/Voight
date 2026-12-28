@@ -23,6 +23,43 @@ func (v *View) Of(id int64) *Route {
 	return v.Routes[v.of[at]]
 }
 
+// Finder returns what finds the routes of a path that may not be in the history, one for
+// each method: those of the most precise template that takes it.
+func (v *View) Finder() func(origin Origin, target string) []*Route {
+	type place struct {
+		origin Origin
+		length int
+	}
+	places := map[place][]*Route{}
+	for _, r := range v.Routes {
+		at := place{r.Origin, len(r.Template)}
+		places[at] = append(places[at], r)
+	}
+	return func(origin Origin, target string) (found []*Route) {
+		path, best := segments(target), -1
+		for _, r := range places[place{origin, len(path)}] {
+			literals := 0
+			for i, s := range r.Template {
+				if !s.takes(path[i]) {
+					literals = -1
+					break
+				}
+				if s.Kind == Literal {
+					literals++
+				}
+			}
+			switch {
+			case literals < best || literals < 0:
+			case literals > best:
+				found, best = []*Route{r}, literals
+			default:
+				found = append(found, r)
+			}
+		}
+		return found
+	}
+}
+
 // Methods returns the routes of the same path with other methods.
 func (v *View) Methods(r *Route) (all []*Route) {
 	for _, other := range v.Routes {

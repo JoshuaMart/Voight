@@ -7,7 +7,7 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 | Tool | Does |
 | --- | --- |
 | `search` | Exchanges matching a filter, one line each |
-| `read` | A part of an exchange: `head`, `body` by range, `grep`, a JSON path |
+| `read` | A part of an exchange: `head`, `body` by range, `grep`, a JSON path, the [links](links.md) of a page |
 | `replay` | A base exchange, edits or a conversion, one or several identities |
 | `send` | A raw or structured request without a base |
 | `sequence` | Connections and steps ([Sequences](sequences.md)) |

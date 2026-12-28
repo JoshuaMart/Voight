@@ -24,8 +24,9 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	messages := flags.Bool("messages", false, "the messages of a WebSocket; with a number after the ID, that one")
 	head := flags.Bool("head", false, "the head only")
 	body := flags.Bool("body", false, "the body only, without its chunks and compression; that of the response by default")
-	flags.IntVar(&r.From, "from", 0, "first `byte` to show of the head, the body, the interim responses, the leftover, or the JSON value; first place with --grep, first message with --messages")
-	flags.IntVar(&r.Length, "length", 0, "`number` of bytes to show; with --grep, how many on each side of a place, 60 by default")
+	links := flags.Bool("links", false, "the links and the forms of an HTML response, with what nobody requested yet")
+	flags.IntVar(&r.From, "from", 0, "first `byte` to show of the head, the body, the interim responses, the leftover, or the JSON value; first place with --grep, first message with --messages, first link with --links")
+	flags.IntVar(&r.Length, "length", 0, "`number` of bytes to show; with --grep, how many on each side of a place, 60 by default; with --links, about how many in all")
 	flags.StringVar(&r.Grep, "grep", "", "show the places where this `text` is, whatever its case")
 	flags.BoolVar(&r.Regexp, "regexp", false, "the text of --grep is a regular expression, in the syntax of Go")
 	out := flags.String("out", "", "with --body, write the whole decoded body to a new `file`, - for the output; with --raw, the exact bytes")
@@ -71,6 +72,10 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 		r.Side = "response"
 	}
 	switch {
+	case *links && (alone > 0 || *request || *head || *body || *browser):
+		return usageError("--links is about the page of a response: it goes without --request, --head, --body, --browser and the other parts")
+	case *links:
+		r.View = "links"
 	case *head && !*body:
 		r.View = "head"
 	case *body && !*head:
@@ -89,7 +94,7 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	if r != whole || *asJSON {
 		var parts []string
 		flags.Visit(func(f *flag.Flag) {
-			if slices.Contains([]string{"head", "body", "from", "length", "grep", "regexp", "json-path", "json"}, f.Name) {
+			if slices.Contains([]string{"head", "body", "links", "from", "length", "grep", "regexp", "json-path", "json"}, f.Name) {
 				parts = append(parts, "--"+f.Name)
 			}
 		})

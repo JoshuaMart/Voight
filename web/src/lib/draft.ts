@@ -59,7 +59,7 @@ function isValue(text: string) {
 
 // The names that the daemon knows, as "placeholder" in internal/edit/names.go. Any other
 // text between braces is a test of template injection.
-const name = /\{\{(?:oob(?:\.(?:https?|smtp))?(?:\.\d{1,4}[mhd])?|[\w-]+\.(?:(?:cookie|set-cookie|authorization|proxy-authorization)(?:\.[^{}\r\n]+)?|(?:header|token)\.[^{}\r\n]+))\}\}/;
+const name = /\{\{(?:oob(?:\.(?:https?|smtp))?(?:\.\d{1,4}[mhd])?|[\w-]+\.(?:(?:cookie|set-cookie|authorization|proxy-authorization)(?:\.[^{}\r\n]+)?|(?:header|token|field)\.[^{}\r\n]+))\}\}/;
 
 /** The value of an edit, for what is typed in the place of a field, which shows it with [lineEnds]. */
 export function valueFor(part: string, typed: string, multipart = false): Pick<Edit, 'value' | 'raw'> {

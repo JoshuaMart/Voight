@@ -33,8 +33,8 @@ type IdentityRequest struct {
 	// From is an exchange where the account was signed in, and Take what to take of it,
 	// so that nobody has to read a value: cookie.session, or cookie for all,
 	// set-cookie.session, authorization, header.X-Api-Key, response-header.X-Token, and
-	// for a token query.key, form.csrf, request-json.csrf, or json.access_token in the
-	// response.
+	// for a token query.key, form.csrf, request-json.csrf, or json.access_token and
+	// field.csrf, a field of a page, in the response.
 	From string   `json:"from,omitzero"`
 	Take []string `json:"take,omitempty"`
 	// Cookies and Tokens are written "name=value", and Headers "Name: value". A value may
@@ -78,7 +78,7 @@ func checkIdentityName(name string) error {
 }
 
 // source matches the name of a value of an exchange in the definition of an identity.
-var source = regexp.MustCompile(`\{\{(e[0-9]+)\.(set-cookie|cookie|authorization|proxy-authorization|header|response-header|request-json|json|form|query)(?:\.([^{}\r\n]+))?\}\}`)
+var source = regexp.MustCompile(`\{\{(e[0-9]+)\.(set-cookie|cookie|authorization|proxy-authorization|header|response-header|request-json|json|form|query|field)(?:\.([^{}\r\n]+))?\}\}`)
 
 // settingIdentity comes before the name of an identity in the settings, which only
 // have the names of what it declares: they are for the history of the changes.
@@ -365,14 +365,14 @@ func (v *reader) sourceValue(ctx context.Context, id int64, kind, name string, s
 			return nil, errors.New("give the name of the header, as in header.X-Api-Key")
 		}
 		return v.exchangeSecret(ctx, id, kind, name, site)
-	case "response-header", "json", "request-json", "form", "query":
+	case "response-header", "json", "request-json", "form", "query", kindField:
 	default:
-		return nil, fmt.Errorf("%q is not a part of an exchange such as cookie.session, set-cookie.session, authorization, header.X-Api-Key, response-header.X-Token, query.key, form.csrf, request-json.csrf or json.access_token", kind)
+		return nil, fmt.Errorf("%q is not a part of an exchange such as cookie.session, set-cookie.session, authorization, header.X-Api-Key, response-header.X-Token, query.key, form.csrf, request-json.csrf, json.access_token or field.csrf", kind)
 	}
 	if name == "" {
 		return nil, fmt.Errorf("say which one, as in %s.name", kind)
 	}
-	response := kind == "json" || kind == "response-header"
+	response := kind == "json" || kind == "response-header" || kind == kindField
 	m, err := v.sourceMessage(ctx, id, response, site)
 	switch {
 	case err != nil:
@@ -389,6 +389,9 @@ func (v *reader) sourceValue(ctx context.Context, id int64, kind, name string, s
 		for _, h := range m.Lookup(name) {
 			values = append(values, h.Value.Bytes)
 		}
+	case kindField:
+		content, _, _ := m.content()
+		values = readPage(content).field(name)
 	case "json", "request-json":
 		content, _, _ := m.content()
 		steps, err := jsonpath.Parse(name)

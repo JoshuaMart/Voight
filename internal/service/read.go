@@ -28,11 +28,12 @@ type ReadRequest struct {
 	Side string `json:"side,omitzero"`
 	// Message is the number of one of the messages, to read it alone.
 	Message int `json:"message,omitzero"`
-	// View is "head" or "body".
+	// View is "head", "body", or "links" for where the page of the response leads.
 	View string `json:"view,omitzero"`
 	// From and Length select bytes of the view, of a side without views, or of the
 	// value found by JSON. With Grep, From is the first place to show and Length how many
 	// bytes to show on each side of one. With messages, From is the number of the first.
+	// With links, From is the first one, and Length about how long the answer may be.
 	From   int `json:"from,omitzero"`
 	Length int `json:"length,omitzero"`
 	// Grep looks for a text, ignoring the case of ASCII letters.
@@ -120,6 +121,8 @@ type Reading struct {
 	Next    int     `json:"next,omitzero"`
 	// Value is the one found by JSON.
 	Value *Excerpt `json:"value,omitzero"`
+	// Links are those of a page.
+	Links *Links `json:"links,omitzero"`
 
 	// Asked is what this answers, for whoever writes how to read on.
 	Asked ReadRequest `json:"-" mask:"-"`
@@ -243,8 +246,10 @@ func (r *ReadRequest) check(kind byte) error {
 		return invalid("a length needs the number of a message")
 	case asBytes && (r.View != "" || r.JSON != ""):
 		return invalid("the side %q is bytes: it has no view and no JSON", r.Side)
-	case r.View != "" && r.View != viewHead && r.View != viewBody:
-		return invalid(`the view is "head" or "body"`)
+	case r.View != "" && r.View != viewHead && r.View != viewBody && r.View != viewLinks:
+		return invalid(`the view is "head", "body" or "links"`)
+	case r.View == viewLinks && r.Side == sideRequest:
+		return invalid("the links are those of a response")
 	case selects > 1:
 		return invalid("give one of a view, a text to find, and a JSON path")
 	case r.From < 0 || r.Length < 0 || r.Length > maxLength:
@@ -304,6 +309,9 @@ func (p *reader) read(ctx context.Context, id int64, r ReadRequest) (*Reading, e
 		if v.Value, err = p.jsonExcerpt(from, r.JSON, r.From, length); err != nil {
 			return nil, err
 		}
+	case r.View == viewLinks:
+		v.Links, err = p.links(ctx, s.exchange, s.response, r.From, length)
+		return v, err
 	case r.View != "":
 		for _, side := range s.main(v) {
 			if r.Side == side.name || r.Side == "" && (r.View == viewHead || side.name == sideResponse) {

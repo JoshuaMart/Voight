@@ -11,13 +11,13 @@ import (
 // placeholder matches the names that a value takes the place of. Any other text
 // between braces is what a test of template injection sends.
 var placeholder = regexp.MustCompile(`\{\{(?:~([A-Z2-7]{26})([ujx]?):)?(?:oob(?:\.(https?|smtp))?(?:\.([0-9]{1,4}[mhd]))?|` +
-	`([A-Za-z0-9_-]+)\.(?:(cookie|set-cookie|authorization|proxy-authorization)(?:\.([^{}\r\n]+))?|(header|token)\.([^{}\r\n]+)))\}\}`)
+	`([A-Za-z0-9_-]+)\.(?:(cookie|set-cookie|authorization|proxy-authorization)(?:\.([^{}\r\n]+))?|(header|token|field)\.([^{}\r\n]+)))\}\}`)
 
 // A Placeholder is a name whose value takes its place at the last moment.
 //
 // {{oob.http.7d}} is the address of a new hook, with a form and a life that may both be
 // absent. The others are secrets: {{e412.cookie.session}} of an exchange, and
-// {{bob.token.csrf}} of an identity.
+// {{bob.token.csrf}} of an identity. {{e412.field.csrf}} is what a form of a page has.
 type Placeholder struct {
 	Start, End int
 	// Text is the name as the caller would write it.

@@ -266,6 +266,8 @@ const (
 func telling(c *store.Credential) int {
 	place := edit.Credential{Kind: c.Kind, Name: c.Name}
 	switch {
+	case c.Kind == store.CredentialCookie && edit.Analytics(c.Name, c.Value):
+		return tellsLittle
 	case place.Suspect():
 		return tellsSession
 	case len(c.Value) >= longValue && !place.Forgery():
@@ -305,6 +307,9 @@ func (s *surface) accounts(fields []edit.Field, asked string) []string {
 		}
 		of, place := s.holds(f)
 		if len(of) == 0 {
+			if f.Part == sitemap.PartCookie && edit.Analytics(f.Name, f.Value) {
+				continue // it says nothing of who is there, declared or not
+			}
 			header := f.Part == sitemap.PartHeader || f.Part == sitemap.PartCookie
 			suspect = suspect || place || header && f.Suspect()
 			forgery := edit.Credential{Kind: store.CredentialCookie, Name: f.Name}.Forgery()

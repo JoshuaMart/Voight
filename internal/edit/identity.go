@@ -50,11 +50,33 @@ var (
 	sessionName = regexp.MustCompile(`(?i)sess|^s?sid$|[._-]sid$|auth|token|jwt|api[_-]?key|secret|remember|credential|^connect\.sid`)
 )
 
+// analytics are the cookies that measure an audience: their names, and what their vendor
+// writes in them. Both have to match. A session taken for one of these would make its
+// requests anonymous, and hide that nobody tried a route without an account.
+var analytics = []struct{ name, value *regexp.Regexp }{
+	{regexp.MustCompile(`^_(?:ga|gid)$`), regexp.MustCompile(`^GA1\.[0-9-]+\.[0-9]+\.[0-9]+$`)},
+	{regexp.MustCompile(`^_ga_[A-Z0-9]+$`), regexp.MustCompile(`^GS[12]\.[0-9-]+\.[0-9a-z$.]+$`)},
+	{regexp.MustCompile(`^_parsely_session$`), regexp.MustCompile(`^(?:\{|%7B)(?:"|%22)sid(?:"|%22)`)},
+	{regexp.MustCompile(`^_parsely_visitor$`), regexp.MustCompile(`^(?:\{|%7B)(?:"|%22)id(?:"|%22)`)},
+}
+
+// Analytics reports whether a cookie only measures an audience.
+func Analytics(name string, value []byte) bool {
+	for _, a := range analytics {
+		if a.name.MatchString(name) {
+			return a.value.Match(value)
+		}
+	}
+	return false
+}
+
 // Suspect reports whether the name of a field is that of a session or of a key, so that
-// it may authenticate somebody. That of a token against forged requests does not.
+// it may authenticate somebody. That of a token against forged requests does not, nor a
+// cookie that measures an audience.
 func (f *Field) Suspect() bool {
 	pseudo := f.Part == partHeader && strings.HasPrefix(f.Name, ":") // :authority is the host
-	return sessionName.MatchString(f.Name) && !csrfName.MatchString(f.Name) && !pseudo && !strings.HasPrefix(strings.ToLower(f.Name), "sec-")
+	return sessionName.MatchString(f.Name) && !csrfName.MatchString(f.Name) && !pseudo && !strings.HasPrefix(strings.ToLower(f.Name), "sec-") &&
+		!(f.Part == partCookie && Analytics(f.Name, f.Value))
 }
 
 // Suspect is [Field.Suspect] for the place of a credential.

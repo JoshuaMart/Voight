@@ -307,3 +307,45 @@ func TestProxyStatus(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// Where a page leads is told between the marks of its data: an address cannot add a line,
+// nor pass for one that somebody requested.
+func TestLinks(t *testing.T) {
+	r := &service.Reading{Exchange: &service.Exchange{ID: "e1"}, Links: &service.Links{
+		Origin: "http://a",
+		Forms: []service.Form{{Method: "POST", Address: "http://a/pay", Seen: service.Seen{Methods: []string{"GET"}}, Fields: []service.FormField{
+			{Name: "csrf", Kind: "hidden", Value: "x\ne9  /forged"}, {Name: "agree", Kind: "checkbox", Unchecked: true},
+		}}},
+		Shown: []service.Link{
+			{Address: "http://a/users/1", Alike: 2, Path: "/users/{id}"}, {Address: "http://a.test/x", Comment: true},
+			{Address: "http://a/s?q=1", Seen: service.Seen{Exchange: "e4", New: []string{"q"}}},
+		},
+		Count: 5, Never: 2, Next: 3, Assets: 4, Scripts: 1, Outside: []service.OutsideHost{{Host: "b", Count: 2}},
+	}}
+	got := Reading(r)
+	marker := strings.Fields(got[strings.Index(got, "--- target data "):])[3]
+	_, got, _ = strings.Cut(strings.ReplaceAll(got, marker, "M"), "\n")
+	const want = `1 form, NEVER for one that nobody sent:
+--- target data M ---
+NEVER, only by GET  POST /pay
+  csrf  hidden = x\ne9  /forged
+  agree  checkbox, not checked
+--- end M ---
+5 links, NEVER for the 2 that nobody requested:
+--- target data M ---
+NEVER  /users/1  and 2 more like /users/{id}
+NEVER  http://a.test/x  in a comment
+e4 NEVER WITH q  /s?q=1
+--- end M ---
+cut: 2 links left, read on with: read e1 --links --from 3
+links out of scope, not listed:
+--- target data M ---
+b (2)
+--- end M ---
+not listed: 4 images, styles or fonts
+not looked at: the addresses in 1 script of the page
+`
+	if got != want {
+		t.Errorf("got\n%s", got)
+	}
+}

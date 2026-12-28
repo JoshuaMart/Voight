@@ -748,6 +748,13 @@ func TestWhoMadeARequest(t *testing.T) {
 		{"?csrf=another-token-0123", "A: b", Anonymous},
 		{"?token=42", "A: b", Anonymous}, // it may be that of anything
 		{"", "Cookie: csrftoken=zyxwvutsrqponmlkjihgfedcba", Anonymous},
+		// Cookies that measure an audience are nobody's, unless their value is not the usual one.
+		{"", "Cookie: _ga=GA1.2.1234567890.1700000000; _ga_AB12CD34EF=GS2.1.s1700000000$o1$g0$t1700000000$j60$l0$h0", Anonymous},
+		{"", "Cookie: _parsely_session={%22sid%22:1%2C%22surl%22:%22a%22}; _parsely_visitor={%22id%22:%22pid=0123456789%22}", Anonymous},
+		{"", "Cookie: _ga=GA1.2.1234567890.1700000000; session=somebody", "undeclared"},
+		{"", "Cookie: _ga=0123456789abcdef0123", "undeclared"},
+		{"", "Cookie: _parsely_session=0123456789", "undeclared"},
+		{"", "Cookie: _ga_session=GS2.1.s1700000000$o1$g0", "undeclared"},
 	} {
 		id := mustSend(t, s, rawRequest(l.Target, "GET /"+test.query+" HTTP/1.1\r\nHost: a\r\n"+test.header+"\r\n\r\n")).Exchanges[0].ID
 		var made []string
@@ -764,6 +771,24 @@ func TestWhoMadeARequest(t *testing.T) {
 	id := mustSend(t, s, rawRequest(l.Target, "GET /seen HTTP/1.1\r\nHost: a\r\nCookie: seen=0123456789abcdef\r\n\r\n")).Exchanges[0].ID
 	mustReplay(t, s, ReplayRequest{ID: id, As: []string{Anonymous}})
 	if got := routesOf(mustMap(t, s, Owner, SitemapRequest{Path: "/seen"})); !strings.Contains(got, "| anonymous:[200] undeclared:[200] |") {
+		t.Errorf("got %s", got)
+	}
+}
+
+// Two accounts made in one browser share its cookies that measure an audience. A request
+// with these alone is from neither.
+func TestAnalyticsTellNobody(t *testing.T) {
+	s := newTest(t)
+	const ga = "_ga=GA1.2.1234567890.1700000000"
+	here := []string{"127.0.0.1"}
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
+		{Name: "alice", Hosts: here, Cookies: []string{ga, "who=alice-0123456789abcdef"}}, {Name: "bob", Hosts: here, Cookies: []string{ga, "who=bob-0123456789abcdef"}},
+	}})
+	l := newLab(t, response("", "ok"))
+	for _, cookies := range []string{ga, ga + "; who=bob-0123456789abcdef"} {
+		mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: "+cookies+"\r\n\r\n"))
+	}
+	if got := who(t, s, "alice", "bob", Anonymous, "undeclared"); got != "bob: e2, anonymous: e1" {
 		t.Errorf("got %s", got)
 	}
 }
