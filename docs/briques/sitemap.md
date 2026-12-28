@@ -26,7 +26,7 @@ En cas de doute, il sépare : une route regroupée à tort semblerait testée al
 
 ## Ce que « testé » veut dire
 
-Un paramètre est essayé quand un rejeu a envoyé une autre valeur que l'original. Voight compte ces essais par paramètre et par identité. Il ne dit pas qu'une route est sûre.
+Un paramètre est essayé quand un rejeu a envoyé une autre valeur que l'original, ou quand une requête écrite à la main en a envoyé une autre que la première connue. Cette deuxième règle ne vaut pas pour un identifiant du chemin : passer d'une page à l'autre n'est pas un test. Voight compte ces essais par paramètre et par identité. Il ne dit pas qu'une route est sûre.
 
 Une requête qui n'est pas partie ne compte pas : refusée par le scope, ou cible injoignable. Une requête écrite à la main non plus, puisqu'elle n'a pas d'original. Elle est signalée à part.
 

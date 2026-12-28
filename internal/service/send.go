@@ -436,6 +436,12 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 		return nil, stopped(err)
 	}
 
+	// The host may have failed while this one waited. Nothing is recorded, as for a caller
+	// that leaves meanwhile: what is recorded has the names of its hooks, or was sent.
+	if reason := p.stopReason(plan.Host); reason != "" {
+		return nil, &Error{Kind: KindNotSent, Message: "not sent: " + reason, Exchanges: []string{}}
+	}
+
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	recording, err := p.store.Begin(plan, func(err error) {
@@ -469,7 +475,11 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 		return nil, cut
 	}
 	if result == nil {
-		return nil, p.notSent(recording.ID(), strings.TrimPrefix(runErr.Error(), "engine: "))
+		failed := p.notSent(recording.ID(), strings.TrimPrefix(runErr.Error(), "engine: "))
+		if unreachable(runErr) && ctx.Err() == nil {
+			p.stopper.Failed(plan.Host, failedAs(failed, "no connection"))
+		}
+		return nil, failed
 	}
 	// A project that closes, or a caller that left, does not prevent the answer.
 	caller = context.WithoutCancel(caller)
@@ -480,16 +490,70 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	if err != nil {
 		return nil, err
 	}
+	for i := range answer.Exchanges {
+		switch e := &answer.Exchanges[i]; failure(&e.Exchange) {
+		case "":
+			if e.Status != 0 {
+				p.stopper.Answered(plan.Host)
+			}
+		default:
+			p.stopper.Failed(plan.Host, e.ID+": "+failure(&e.Exchange))
+		}
+	}
 	answer.WaitedMS = toMillis(waited)
 	return answer, nil
 }
 
-// refusal is why the scope refuses a host, or empty.
+// failure says how an exchange shows that its host does not work, or is empty: no answer
+// although the request left, or an error of the server.
+func failure(e *Exchange) string {
+	switch {
+	case e.Status >= 500:
+		return strconv.Itoa(e.Status)
+	case e.Status != 0 || e.NotSent != "":
+		return ""
+	}
+	switch engine.Outcome(e.Outcome) {
+	case engine.OutcomeTimeout, engine.OutcomeClosed, engine.OutcomeReset, engine.OutcomeFailed:
+		return "no answer"
+	}
+	return "" // it was stopped, or left unread
+}
+
+// unreachable reports whether a connection failed because of the target.
+func unreachable(err error) bool {
+	_, dialed := errors.AsType[*engine.DialError](err)
+	return dialed && !errors.Is(err, engine.ErrNoHTTP2) && !errors.Is(err, errOwnAddress) && !errors.Is(err, context.Canceled)
+}
+
+// failedAs names what was recorded of a failure.
+func failedAs(err error, what string) string {
+	if known, ok := errors.AsType[*Error](err); ok && len(known.Exchanges) > 0 {
+		return known.Exchanges[0] + ": " + what
+	}
+	return what
+}
+
+// stopReason is why nothing goes to a host that failed too many times in a row, or empty.
+func (p *project) stopReason(host string) string {
+	failures := p.stopper.Stopped(host)
+	if failures == nil {
+		return ""
+	}
+	times := "once"
+	if n := len(failures); n > 1 {
+		times = fmt.Sprintf("%d times in a row", n)
+	}
+	return fmt.Sprintf("%s failed %s (%s), and the project stops a host there. To go on, set the number again: configure --stop-after %d",
+		host, times, strings.Join(failures, ", "), len(failures))
+}
+
+// refusal is why nothing goes to a host, or empty: the scope, or its failures.
 func (p *project) refusal(host string) string {
 	if hosts := p.currentSettings().scope(); !hosts.Contains(host) {
 		return hosts.Refusal(host)
 	}
-	return ""
+	return p.stopReason(host)
 }
 
 // notSent is the error for a sequence that sent nothing, with the exchanges

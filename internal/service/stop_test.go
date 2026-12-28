@@ -1,0 +1,132 @@
+package service
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// A host that fails several times in a row gets nothing more until somebody says so, and
+// one answer in between starts the count again.
+func TestStopAfterFailures(t *testing.T) {
+	s := newTest(t)
+	var got atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Add(1)
+		switch r.URL.Path {
+		case "/500":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/cut":
+			panic(http.ErrAbortHandler)
+		case "/404":
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	server.Config.ErrorLog = nil
+	t.Cleanup(server.Close)
+	send := func(path string) error {
+		_, err := s.Send(t.Context(), agent, SendRequest{URL: server.URL + path})
+		return err
+	}
+	refused := func(err error) bool {
+		return kindOf(err) == KindNotSent && strings.Contains(err.Error(), "failed 2 times in a row") && strings.Contains(err.Error(), "configure --stop-after 2")
+	}
+	for _, path := range []string{"/500", "/500", "/500"} { // off by default
+		if err := send(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := configure(t, s, ConfigureRequest{StopAfter: new(2)})
+	if c.StopAfter != 2 || c.Stopped != nil {
+		t.Errorf("got %+v", c)
+	}
+	for _, path := range []string{"/500", "/404", "/500", "/cut"} {
+		if err := send(path); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	before := got.Load()
+	err := send("/")
+	if !refused(err) || !strings.Contains(err.Error(), "e6: 500, e7: no answer") {
+		t.Errorf("got %v", err)
+	}
+	// A replay, and the second send of its original, stop there too.
+	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", Noise: true}); !refused(err) {
+		t.Errorf("got %v", err)
+	}
+	if got.Load() != before {
+		t.Error("something left for a host that is stopped")
+	}
+	found, err := s.Search(t.Context(), agent, SearchRequest{NotSent: new(true)})
+	if err != nil || len(found.Exchanges) != 2 || !strings.Contains(found.Exchanges[0].NotSent, "in a row") {
+		t.Errorf("got %+v, %v", found, err)
+	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }))
+	t.Cleanup(other.Close)
+	_, port, _ := net.SplitHostPort(other.Listener.Addr().String())
+	if _, err := s.Send(t.Context(), agent, SendRequest{URL: "http://localhost:" + port}); err != nil {
+		t.Errorf("another host: %v", err)
+	}
+	if c := configure(t, s, ConfigureRequest{}); !slices.Equal(c.Stopped, []string{"127.0.0.1"}) {
+		t.Errorf("got %q", c.Stopped)
+	}
+	if c := configure(t, s, ConfigureRequest{StopAfter: new(2)}); c.Stopped != nil {
+		t.Errorf("got %q", c.Stopped)
+	}
+	if err := send("/"); err != nil {
+		t.Errorf("once lifted: %v", err)
+	}
+	for _, wrong := range []int{-1, maxStopAfter + 1} {
+		if _, err := s.Configure(t.Context(), agent, ConfigureRequest{StopAfter: &wrong}); kindOf(err) != KindInvalid {
+			t.Errorf("%d: got %v", wrong, err)
+		}
+	}
+}
+
+// A connection refused is a failure. One that Voight refuses by itself is none.
+func TestStopAfterNoConnection(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{StopAfter: new(1)})
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + closed.Addr().String()
+	closed.Close()
+	if _, err := s.Send(t.Context(), agent, SendRequest{URL: url}); kindOf(err) != KindNotSent || strings.Contains(err.Error(), "in a row") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := s.Send(t.Context(), agent, SendRequest{URL: url}); kindOf(err) != KindNotSent || !strings.Contains(err.Error(), "failed once (e1: no connection)") {
+		t.Errorf("got %v", err)
+	}
+	for _, none := range []error{fmt.Errorf("a: %w", errOwnAddress), io.EOF} {
+		if unreachable(none) {
+			t.Errorf("%v is no failure of the target", none)
+		}
+	}
+}
+
+// A value sent by a request that is no replay is a try when it is not the first one, for a
+// named parameter: another identifier in the path may only be another page.
+func TestTriedWithSend(t *testing.T) {
+	s := newTest(t)
+	url := newSmall(t)
+	for _, path := range []string{"/orders/1?sat=j01&page=1&lang=en", "/orders/2?sat=npp&page=1", "/orders/1?sat=x&page=1"} {
+		mustSend(t, s, SendRequest{URL: url + path})
+	}
+	mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"query","name":"sat","value":"y"}`)})
+	r := mustMap(t, s, agent, SitemapRequest{ID: "e1"}).Route
+	var all []string
+	for _, p := range r.Parameters {
+		all = append(all, fmt.Sprintf("%s %d %d", p.Name, p.Tried, p.Sent))
+	}
+	if got := strings.Join(all, ", "); got != "{id} 0 0, sat 3 2, page 0 0, lang 0 0" {
+		t.Errorf("got %s", got)
+	}
+}

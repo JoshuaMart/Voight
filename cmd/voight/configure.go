@@ -42,7 +42,7 @@ Give values that you type in a file, so that no shell keeps them: --identity @bo
 `
 
 func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string) error {
-	allowed, excluded, rate := hosts(flags)
+	sending := hosts(flags)
 	never := &list{commas: true}
 	flags.Var(never, "never-decrypt", "`hosts` that the proxy lets through unread; empty for none")
 	added, removed := &list{}, &list{commas: true}
@@ -61,7 +61,7 @@ func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string)
 	if _, err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}
-	r := settings(allowed, excluded, *rate)
+	r := sending.settings()
 	r.History, r.Before = *history, *before
 	r.NeverDecrypt, r.RemoveRules, r.RemoveIdentities = never.optional(), removed.values, forgotten.values
 	read := func(what, text string, into any) error {

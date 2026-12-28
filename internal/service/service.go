@@ -70,6 +70,7 @@ type project struct {
 	cancel  context.CancelCauseFunc
 	running sync.WaitGroup
 	limiter scope.Limiter
+	stopper scope.Stopper
 
 	mu       sync.RWMutex
 	settings Settings

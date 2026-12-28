@@ -40,3 +40,18 @@ Off by default. When set, one limiter per host name, shared by every sender of t
 The bucket holds one second of the rate, and at least one request. A sequence larger than the bucket is allowed once the bucket is full, and leaves it in debt.
 
 The wait comes before the record: a caller that gives up has sent nothing, and the history stays silent.
+
+## Stopping on a host that fails
+
+Off by default (`stop_after`). When set, a host that fails that many times in a row gets nothing more from Voight. An agent that sends a series does not see the first refusal before the next ones leave, and a program may ask to stop at the second error. This is a brake that the caller sets, not a judgement on a request.
+
+| Point | Detail |
+| --- | --- |
+| A failure | No connection, no answer to a request that left, or a 5xx (`failure`, `unreachable`) |
+| None | A target that does not speak HTTP/2, a connection that the caller stopped, or a refusal of Voight itself |
+| Start again from zero | Any other answer, a 404 included |
+| Lift it | Set the number again, the same one or another. It lifts every host |
+| Browser | It neither counts nor is stopped |
+| What is kept | The setting is in the project. The counts are in memory: a restart lifts the stops |
+
+A refusal is recorded like one of the scope. What is on its way when the host stops still ends, so a race may add failures. A send that waited for the rate is checked again before it leaves, without a record then.

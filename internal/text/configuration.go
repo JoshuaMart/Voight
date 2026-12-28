@@ -26,6 +26,14 @@ func Configuration(c *service.Configuration) string {
 	} else {
 		w.line("rate: %g requests per second for each host", c.Rate)
 	}
+	if c.StopAfter == 0 {
+		w.line("stop a host that fails: never")
+	} else {
+		w.line("stop a host that fails: after %s in a row", plural(c.StopAfter, "time"))
+	}
+	if len(c.Stopped) > 0 {
+		w.line("stopped now: %s. To go on: configure --stop-after %d", strings.Join(c.Stopped, ", "), c.StopAfter)
+	}
 	w.line("never decrypted by the proxy: %s", list(c.NeverDecrypt, "none"))
 	w.rules(c.Rules)
 	for i := range c.Identities {
