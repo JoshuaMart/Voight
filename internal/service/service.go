@@ -334,6 +334,38 @@ func (s *Service) Open(name string, creation Creation) (*Project, error) {
 	return &d, nil
 }
 
+// Delete deletes a project that is not open, for good. It takes the exact name, on a
+// disk that ignores case too. An agent may not: the history is the proof of what it
+// did.
+func (s *Service) Delete(actor, name string) (*Project, error) {
+	if actor != Owner {
+		return nil, invalid("only the owner deletes a project")
+	}
+	if _, err := s.projectPath(name); err != nil {
+		return nil, err
+	}
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	all, err := s.Projects()
+	if err != nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(all, func(p Project) bool { return p.Name == name })
+	switch {
+	case at < 0:
+		return nil, &Error{Kind: KindNotFound, Message: "no project is named \"" + name + "\""}
+	case all[at].Open:
+		return nil, invalid("the project %q is open: open or create another one first", name)
+	}
+	// The project goes last: after a failure it is still listed, to try again.
+	for _, end := range []string{"-wal", "-shm", "-journal", ""} {
+		if err := os.Remove(all[at].Path + end); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, wrap(err, "")
+		}
+	}
+	return &all[at], nil
+}
+
 func (s *Service) openProject(name, path string, create bool) (*project, error) {
 	file, err := store.Open(path, create)
 	if err != nil {

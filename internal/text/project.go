@@ -40,6 +40,11 @@ func Project(p *service.Project) string {
 	return line
 }
 
+// Deleted tells which project is gone.
+func Deleted(p *service.Project) string {
+	return "deleted the project " + p.Name + ", " + size(p.Size) + ": " + p.Path + "\n"
+}
+
 // Export writes where a copy of the project is.
 func Export(e *service.Export) string {
 	if e.Blank {

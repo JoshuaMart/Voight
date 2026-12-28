@@ -44,7 +44,7 @@ const usage = `Voight sends exact bytes, and remembers everything.
                                   accounts of the target
   voight proxy                    show what goes on in the live proxy
   voight proxy certificate [FILE] show the certificate that a browser has to trust, and how
-  voight projects                 list, create, open or export projects, in HAR too
+  voight projects                 list, create, open, delete or export projects, in HAR too
   voight oob [ID]                 read the callbacks that {{oob}} received, or wait for one
   voight hookd                    set the Hookd server that receives them, or check it
   voight agents                   list, create or remove the agents, and tell how to connect one

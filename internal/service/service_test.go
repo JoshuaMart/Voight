@@ -678,6 +678,47 @@ func TestProjects(t *testing.T) {
 	open("two", MayCreate, KindStopped)
 }
 
+func TestDeleteAProject(t *testing.T) {
+	s, l := newTest(t), newLab(t, response("", "ok"))
+	mustSend(t, s, SendRequest{URL: l.url("/")})
+	refused := func(actor, name string, want Kind) {
+		t.Helper()
+		if _, err := s.Delete(actor, name); kindOf(err) != want {
+			t.Errorf("%s deletes %q: got %v, want %q", actor, name, err, want)
+		}
+	}
+	refused(Owner, "test", KindInvalid) // it is open
+	if _, err := s.Open("other", MustCreate); err != nil {
+		t.Fatal(err)
+	}
+	refused(AgentPrefix+"bob", "test", KindInvalid)
+	refused(Owner, "nope", KindNotFound)
+	refused(Owner, "TEST", KindNotFound) // the same file, on a disk that ignores case
+	refused(Owner, "../projects/test", KindInvalid)
+
+	// A process killed leaves files beside, which are not for the next project.
+	for _, end := range []string{"-wal", "-shm"} {
+		if err := os.WriteFile(filepath.Join(s.projectsDir(), "test.db"+end), []byte("left"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p, err := s.Delete(Owner, "test"); err != nil || p.Name != "test" || p.Size == 0 {
+		t.Errorf("got %+v, %v", p, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.projectsDir(), "test*")); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
+	refused(Owner, "test", KindNotFound)
+
+	// The same name starts from nothing.
+	if _, err := s.Open("test", MustCreate); err != nil {
+		t.Fatal(err)
+	}
+	if got := search(t, s, SearchRequest{}); got != "" {
+		t.Errorf("found %q", got)
+	}
+}
+
 func TestNote(t *testing.T) {
 	s, l := newTest(t), newLab(t, response("", "ok"))
 	mustSend(t, s, SendRequest{URL: l.url("/")})

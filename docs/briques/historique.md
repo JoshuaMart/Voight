@@ -39,7 +39,9 @@ L'auteur est qui a envoyé la requête : toi, ton navigateur ou un agent. L'iden
 
 Un projet est un fichier unique sur ton disque. Voight en ouvre un seul à la fois.
 
-Pour copier un projet ouvert, utilise `voight projects export COPIE.db`. Ses derniers échanges sont dans un fichier voisin, `-wal` : une copie du seul fichier `.db` les perdrait, et peut même être vide. Une fois Voight arrêté, tu peux copier, archiver ou supprimer le fichier.
+Pour copier un projet ouvert, utilise `voight projects export COPIE.db`. Ses derniers échanges sont dans un fichier voisin, `-wal` : une copie du seul fichier `.db` les perdrait, et peut même être vide. Une fois Voight arrêté, tu peux copier ou archiver le fichier.
+
+`voight projects delete NOM` supprime un projet sans retour possible : ses échanges, ses réglages et ses comptes. Voight refuse de supprimer le projet ouvert : ouvres-en ou crées-en un autre d'abord. Un agent ne peut pas le faire, car l'historique est la preuve de ce qu'il a envoyé.
 
 L'export au format HAR (`voight projects export FICHIER --har`) ouvre des échanges dans un autre outil. Il accepte les mêmes filtres que la recherche. Ce format décrit des échanges bien formés : Voight dit ce qui manque au fichier, et le note sur chaque échange. Le fichier contient des secrets en clair, et n'est lisible que par toi.
 

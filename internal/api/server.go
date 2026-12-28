@@ -58,6 +58,7 @@ func New(s *service.Service, port int, actors Actors, site http.Handler) http.Ha
 	routes.Handle("POST /api/proxy/certificate", handle(s, plain(s.Certificate), text.Certificate))
 	routes.Handle("POST /api/projects", handle(s, plain(func(context.Context, string, struct{}) ([]service.Project, error) { return s.Projects() }), text.Projects))
 	routes.Handle("POST /api/projects/open", handle(s, open(s), text.Project))
+	routes.Handle("POST /api/projects/delete", handle(s, remove(s), text.Deleted))
 	routes.Handle("POST /api/projects/export", handle(s, export(s), text.Export))
 	routes.Handle("POST /api/projects/export-har", handle(s, s.ExportHAR, text.HAR))
 	routes.Handle("POST /api/rebuild", handle(s, plain(rebuild(s)), func(r rebuilt) string { return fmt.Sprintf("%d exchanges changed\n", r.Changed) }))
@@ -296,6 +297,20 @@ func open(s *service.Service) call[OpenRequest, *service.Project] {
 			return s.Open(r.Name, service.MustCreate)
 		}
 		return s.Open(r.Name, service.MustExist)
+	}
+}
+
+// A DeleteRequest deletes a project that is not open.
+type DeleteRequest struct {
+	Name string `json:"name"`
+}
+
+// Asks implements [service.Asker].
+func (r DeleteRequest) Asks() (about, what string) { return "", r.Name }
+
+func remove(s *service.Service) call[DeleteRequest, *service.Project] {
+	return func(_ context.Context, actor string, r DeleteRequest) (*service.Project, error) {
+		return s.Delete(actor, r.Name)
 	}
 }
 

@@ -28,7 +28,7 @@ var kinds = map[string][]string{
 	"read":      {"search", "sequences", "read", "raw", "compare", "draft", "oob", "activity", "sitemap", "proxy", "proxy/certificate", "projects", "projects/export", "projects/export-har"},
 	"send":      {"send", "replay", "sequence"},
 	"note":      {"note"},
-	"configure": {"configure", "projects/open", "rebuild"},
+	"configure": {"configure", "projects/open", "projects/delete", "rebuild"},
 	"failed":    nil,
 	"callback":  nil,
 }
