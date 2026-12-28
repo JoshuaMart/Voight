@@ -9,7 +9,7 @@ const { project } = await import('#lib/project.svelte.js');
 const { default: Sidebar } = await import('./Sidebar.svelte');
 
 const now = Date.parse('2026-01-01T00:01:00Z');
-const shown = (narrow = false) => render(Sidebar, { props: { narrow, fold: () => {}, search: () => {}, now } }).body.replace(/<!--.*?-->/g, '');
+const shown = (narrow = false) => render(Sidebar, { props: { narrow, fold: () => {}, search: () => {}, now } }).body;
 
 test('the foot tells what is wrong before what goes well, folded too', () => {
 	const said = () => [shown(), shown(true)].map((body) => /<div [^>]*title="([^"]*)" role="status">/.exec(body)?.[1]);

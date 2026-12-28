@@ -209,7 +209,7 @@ func readEscapes(text []byte) (s, problem string) {
 		}
 		n, err := uint64(0), errors.New("cut")
 		if i+digits < len(text) {
-			n, err = strconv.ParseUint(string(text[i+1:i+1+digits]), 16, 32)
+			n, err = strconv.ParseUint(string(text[i+1:i+1+digits]), 16, 4*digits)
 		}
 		if err != nil {
 			out = append(out, '\\', next)
