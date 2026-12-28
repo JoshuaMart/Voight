@@ -49,7 +49,7 @@ var tools = []tool{
 	{"read", "Read an exchange (e412) or a sequence (s7). Without a view, the heads and the start of the bodies, decoded.", `{"type":"object","additionalProperties":false,"required":["id"],"properties":{
 "id":{"type":"string"},
 "side":{"enum":["request","response","interim","leftover","browser-request","browser-response","messages"],"description":"browser-*: before a proxy rule changed it; messages: of a WebSocket"},
-"view":{"enum":["head","body","links"],"description":"links: those of a page, its forms, what nobody requested yet"},
+"view":{"enum":["head","body","links"],"description":"links: of a page or script, with forms, what nobody requested yet"},
 "from":{"type":"integer","description":"first byte, match, message or link"},
 "length":{"type":"integer","description":"with grep, around it"},
 "grep":{"type":"string","description":"places with this text"},

@@ -32,27 +32,34 @@ type Links struct {
 	MoreLoose int         `json:"more_loose,omitzero"`
 	// Shown are the links to the host of the page and to the others in scope, one for the
 	// addresses that look alike: those never requested first. Count is how many there are,
-	// Never how many of them nobody requested, and Next what to give as from to read on.
+	// Never how many of them nobody requested.
 	Shown []Link `json:"shown"`
 	Count int    `json:"count"`
 	Never int    `json:"never"`
-	Next  int    `json:"next,omitzero"`
+	// Code are the likely addresses that the scripts have as texts. They come after the
+	// links: Next, what to give as from to read on, counts both.
+	Code      []Link `json:"code,omitempty"`
+	CodeCount int    `json:"code_count,omitzero"`
+	CodeNever int    `json:"code_never,omitzero"`
+	Next      int    `json:"next,omitzero"`
 	// Assets counts the images, the styles and the fonts, which are not listed.
 	Assets int `json:"assets,omitzero"`
 	// Outside are the hosts out of scope, which are only counted.
 	Outside     []OutsideHost `json:"outside,omitempty"`
 	MoreOutside int           `json:"more_outside,omitzero"`
 	// Unread counts the addresses that cannot be read, and Left those that are too many.
-	Unread int `json:"unread,omitzero"`
-	Left   int `json:"left,omitzero"`
-	// Scripts is how many scripts the page holds, whose addresses are not looked for.
-	Scripts int `json:"scripts,omitzero"`
+	// CodeLeft is true when a script has too many texts.
+	Unread   int  `json:"unread,omitzero"`
+	Left     int  `json:"left,omitzero"`
+	CodeLeft bool `json:"code_left,omitzero"`
 	// Problem says why the page may not be whole.
 	Problem string `json:"problem,omitzero"`
 }
 
-// A Link is an address of a page.
+// A Link is an address of a page. In one of a script, "..." stands for what the script puts
+// before or after it, and Method is that of the call that has it, if one does.
 type Link struct {
+	Method  string `json:"method,omitzero"`
 	Address string `json:"address"`
 	// Alike is how many other addresses of the page have the same Path, such as /users/{id}.
 	Alike int    `json:"alike,omitzero"`
@@ -122,7 +129,7 @@ var assets = []string{
 	".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot",
 }
 
-// links reads the addresses and the forms of a response. What the reader may not see is
+// links reads the addresses and the forms of a page, or the addresses of a script. What the reader may not see is
 // masked before anything is taken from the page.
 func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, length int) (*Links, error) {
 	if m == nil {
@@ -130,18 +137,25 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 	}
 	content, _, problem := p.body(m)
 	kind := strings.ToLower(contentType(m))
-	if !strings.Contains(kind, "html") && (kind != "x-unknown" || !strings.HasPrefix(strings.TrimSpace(string(content[:min(len(content), 512)])), "<")) {
-		return nil, invalid("%s is no page: only HTML has links to list, and this is %s. Look for its addresses with a text to find", exchangeID(e.ID), kind)
+	script := strings.Contains(kind, "javascript") || strings.Contains(kind, "ecmascript")
+	if !script && !strings.Contains(kind, "html") && (kind != "x-unknown" || !strings.HasPrefix(strings.TrimSpace(string(content[:min(len(content), 512)])), "<")) {
+		return nil, invalid("%s is no page: only HTML and JavaScript have links to list, and this is %s. Look for its addresses with a text to find", exchangeID(e.ID), kind)
 	}
 	view, _, err := p.routes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !m.Complete && problem == "" {
-		problem = "the page is not complete"
+		problem = "the response is not complete"
 	}
-	r := &linkReader{reader: p, find: view.Finder(), known: map[string]int{}}
-	doc := readPage(r.hide(content))
+	r := &linkReader{reader: p, find: view.Finder(valueWord), known: map[string]int{}}
+	content = r.hide(content)
+	doc := &document{}
+	if script {
+		doc.scripts = []string{string(content)}
+	} else {
+		doc = readPage(content)
+	}
 	r.page = &url.URL{Scheme: e.Scheme, Host: hostPort(e.Scheme, e.Host, e.Port), Path: "/"}
 	if own, err := url.Parse(string(r.hide(p.text([]byte(e.Path), false)))); err == nil {
 		r.page = r.page.ResolveReference(own)
@@ -153,12 +167,14 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 			r.base = base
 		}
 	}
-	v := &Links{Origin: r.page.Scheme + "://" + r.page.Host, Shown: []Link{}, Scripts: doc.scripts, Problem: problem}
+	v := &Links{Origin: r.page.Scheme + "://" + r.page.Host, Shown: []Link{}, Problem: problem}
 	left := length
 	if from == 0 {
 		left -= r.forms(v, doc, length/2)
 	}
-	r.addresses(v, doc, from, left)
+	r.addresses(v, doc)
+	r.code(v, doc.scripts)
+	r.show(v, from, left)
 	return v, nil
 }
 
@@ -188,10 +204,25 @@ func clean(address string) string {
 // A linkReader finds what the addresses of a page are.
 type linkReader struct {
 	*reader
-	find       func(sitemap.Origin, string) []*sitemap.Route
+	find       func(origin sitemap.Origin, target string, loose bool) []*sitemap.Route
 	page, base *url.URL
 	labels     []string // the ones that hide a secret in the page
 	known      map[string]int
+
+	all, inCode []*group
+	outside     map[string]int
+}
+
+// A group is the addresses of one template, shown as one.
+type group struct {
+	Link
+	own bool // on the host of the page
+}
+
+type groupKey struct {
+	method   string
+	origin   sitemap.Origin
+	template string
 }
 
 // A label has characters that end an address or a part of it: a word takes its place while
@@ -199,6 +230,8 @@ type linkReader struct {
 const (
 	labelStart = "voight0hidden"
 	labelEnd   = "z"
+	// valueWord takes the place of what a script puts in an address.
+	valueWord = "voight0value"
 )
 
 var labelWord = regexp.MustCompile(labelStart + `([0-9]{1,9})` + labelEnd)
@@ -217,8 +250,8 @@ func (r *linkReader) hide(text []byte) []byte {
 	})
 }
 
-// show puts the labels back, and cuts what is too long.
-func (r *linkReader) show(text string, most int) string {
+// written puts the labels back, and cuts what is too long.
+func (r *linkReader) written(text string, most int) string {
 	if len(r.labels) > 0 && strings.Contains(text, labelStart) {
 		text = labelWord.ReplaceAllStringFunc(text, func(word string) string {
 			if at, err := strconv.Atoi(word[len(labelStart) : len(word)-len(labelEnd)]); err == nil && at < len(r.labels) {
@@ -239,7 +272,7 @@ func (r *linkReader) show(text string, most int) string {
 func (r *linkReader) address(u *url.URL) string {
 	shown := *u
 	shown.Fragment, shown.RawFragment = "", ""
-	return r.show(shown.String(), maxAddress)
+	return r.written(shown.String(), maxAddress)
 }
 
 func originOf(u *url.URL) sitemap.Origin {
@@ -252,28 +285,31 @@ func originOf(u *url.URL) sitemap.Origin {
 
 func pathOf(u *url.URL) string { return cmp.Or(u.EscapedPath(), "/") }
 
-// seen says what the history has of a request. names are its parameters in a part.
-func (r *linkReader) seen(u *url.URL, method, part string, names []string) (s Seen, template string) {
-	target := pathOf(u)
+// seen says what the history has of a request, whatever its method when it is not known.
+// names are the parameters of its query, and loose is true when what comes before the path
+// is not known.
+func (r *linkReader) seen(origin sitemap.Origin, target, method string, names []string, loose bool) (s Seen, template string) {
 	template = sitemap.Shape(target).String()
 	if len(r.labels) > 0 && strings.Contains(target, labelStart) {
 		return Seen{Hidden: true}, template
 	}
 	var route *sitemap.Route
-	for _, one := range r.find(originOf(u), target) {
-		if one.Method == method {
+	for _, one := range r.find(origin, target, loose) {
+		if one.Method == method || method == "" && (route == nil || one.Method == "GET") {
 			route = one
 		} else if !slices.Contains(s.Methods, one.Method) {
 			s.Methods = append(s.Methods, one.Method)
 		}
-		template = one.Template.String()
+		if !loose {
+			template = one.Template.String()
+		}
 	}
 	if route == nil {
 		return s, template
 	}
 	s.Exchange, s.Methods = exchangeID(route.Example), nil
 	for _, name := range names {
-		known := slices.ContainsFunc(route.Params, func(p *sitemap.Tried) bool { return p.Part == part && unescape(p.Name) == name })
+		known := slices.ContainsFunc(route.Params, func(p *sitemap.Tried) bool { return p.Part == "query" && unescape(p.Name) == name })
 		if !known && !slices.Contains(s.New, name) {
 			s.New = append(s.New, name)
 		}
@@ -282,8 +318,8 @@ func (r *linkReader) seen(u *url.URL, method, part string, names []string) (s Se
 }
 
 // queryNames returns the first names of a query, in their order.
-func queryNames(u *url.URL) (names []string) {
-	for pair := range strings.SplitSeq(u.RawQuery, "&") {
+func queryNames(query string) (names []string) {
+	for pair := range strings.SplitSeq(query, "&") {
 		name, _, _ := strings.Cut(pair, "=")
 		if len(names) == maxNames {
 			break
@@ -295,18 +331,32 @@ func queryNames(u *url.URL) (names []string) {
 	return names
 }
 
-func (r *linkReader) addresses(v *Links, doc *document, from, budget int) {
-	type group struct {
-		Link
-		own  bool // on the host of the page
-		page map[string]bool
+// grouped gives an address to the group of its template, which it makes at the first one.
+func (r *linkReader) grouped(known map[groupKey]*group, into *[]*group, at groupKey, l Link, own bool) *group {
+	for i, name := range l.New {
+		l.New[i] = r.written(name, maxFieldValue)
 	}
-	type key struct {
-		origin   sitemap.Origin
-		template string
+	g := known[at]
+	if g == nil {
+		g = &group{Link: l, own: own}
+		known[at] = g
+		*into = append(*into, g)
+		return g
 	}
-	groups, known := []*group{}, map[key]*group{}
-	outside, seen, static := map[string]int{}, map[string]*group{}, map[string]bool{}
+	g.Alike++
+	g.Comment = g.Comment && l.Comment
+	for _, name := range l.New {
+		if len(g.New) < maxNames && !slices.Contains(g.New, name) {
+			g.New = append(g.New, name)
+		}
+	}
+	return g
+}
+
+func (r *linkReader) addresses(v *Links, doc *document) {
+	known := map[groupKey]*group{}
+	seen, static := map[string]*group{}, map[string]bool{}
+	r.outside = map[string]int{}
 	for i, l := range doc.links {
 		if len(seen)+len(static) >= maxAddresses {
 			v.Left = len(doc.links) - i
@@ -326,7 +376,7 @@ func (r *linkReader) addresses(v *Links, doc *document, from, budget int) {
 		}
 		host := scope.Host(u.Hostname())
 		if r.refusal(host) != "" {
-			outside[r.show(host, maxAddress)]++
+			r.outside[r.written(host, maxAddress)]++
 			continue
 		}
 		full := u.Scheme + "://" + u.Host + pathOf(u) + "?" + u.RawQuery
@@ -334,33 +384,87 @@ func (r *linkReader) addresses(v *Links, doc *document, from, budget int) {
 			g.Comment = g.Comment && l.comment
 			continue
 		}
-		if slices.Contains(assets, strings.ToLower(path.Ext(u.Path))) {
+		if isAsset(u.Path) {
 			static[full] = true
 			continue
 		}
-		names := queryNames(u)
-		found, template := r.seen(u, "GET", "query", names)
-		at := key{originOf(u), template}
-		g := known[at]
-		if g == nil {
-			g = &group{Link: Link{Address: r.address(u), Path: r.show(template, maxAddress), Seen: found, Comment: l.comment}, own: host == scope.Host(r.page.Hostname())}
-			for i, name := range g.New {
-				g.New[i] = r.show(name, maxFieldValue)
-			}
-			known[at] = g
-			groups = append(groups, g)
-		} else {
-			g.Alike++
-			g.Comment = g.Comment && l.comment
-			for _, name := range found.New {
-				if name = r.show(name, maxFieldValue); len(g.New) < maxNames && !slices.Contains(g.New, name) {
-					g.New = append(g.New, name)
-				}
-			}
-		}
-		seen[full] = g
+		origin := originOf(u)
+		found, template := r.seen(origin, pathOf(u), "GET", queryNames(u.RawQuery), false)
+		seen[full] = r.grouped(known, &r.all, groupKey{"", origin, template},
+			Link{Address: r.address(u), Path: r.written(template, maxAddress), Seen: found, Comment: l.comment}, host == scope.Host(r.page.Hostname()))
 	}
-	v.Assets, v.Count = len(static), len(groups)
+	v.Assets = len(static)
+}
+
+func isAsset(name string) bool { return slices.Contains(assets, strings.ToLower(path.Ext(name))) }
+
+// code finds the addresses that scripts have as texts. One that is relative, or that comes
+// after a value, is compared with the end of the routes: its start is not known.
+func (r *linkReader) code(v *Links, scripts []string) {
+	known, seen := map[groupKey]*group{}, map[string]bool{}
+	for _, script := range scripts {
+		found, left := readScript(script)
+		v.CodeLeft = v.CodeLeft || left
+		for _, m := range found {
+			text := clean(m.text)
+			shown, host := text, scope.Host(r.page.Hostname())
+			target, query, _ := strings.Cut(inserted.ReplaceAllString(text, valueWord), "?")
+			target, _, _ = strings.Cut(target, "#")
+			query, _, _ = strings.Cut(query, "#")
+			origin, loose := originOf(r.page), m.before
+			switch {
+			case strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//"):
+			case strings.Contains(target, "//"):
+				u, err := r.page.Parse(target)
+				if err != nil {
+					v.Unread++
+					continue
+				}
+				if host = scope.Host(u.Hostname()); r.refusal(host) != "" {
+					r.outside[r.written(host, maxAddress)]++
+					continue
+				}
+				origin, target = originOf(u), pathOf(u)
+			default:
+				for strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
+					_, target, _ = strings.Cut(target, "/")
+				}
+				target, loose = "/"+target, true
+			}
+			if isAsset(target) || target == "/" && query == "" {
+				continue
+			}
+			if m.after && query == "" && strings.ContainsRune("/-_.", rune(target[len(target)-1])) {
+				target += valueWord // the end of the path
+			}
+			if m.before && !strings.HasPrefix(shown, "...") {
+				shown = "..." + shown
+			}
+			if m.after {
+				shown += "..."
+			}
+			if seen[m.method+" "+shown] {
+				continue
+			}
+			if len(seen) == maxAddresses {
+				v.CodeLeft = true
+				break
+			}
+			seen[m.method+" "+shown] = true
+			state, template := r.seen(origin, target, m.method, queryNames(query), loose)
+			at := groupKey{m.method, origin, template}
+			if loose {
+				at.template = "..." + template
+			}
+			r.grouped(known, &r.inCode, at, Link{
+				Method: m.method, Address: r.written(shown, maxAddress), Path: r.written(strings.ReplaceAll(template, valueWord, "..."), maxAddress), Seen: state,
+			}, host == scope.Host(r.page.Hostname()))
+		}
+	}
+}
+
+// show puts in an answer the groups that it has room for, the links first.
+func (r *linkReader) show(v *Links, from, budget int) {
 	rank := func(g *group) int {
 		at := 0
 		switch {
@@ -372,35 +476,47 @@ func (r *linkReader) addresses(v *Links, doc *document, from, budget int) {
 		if !g.own {
 			at += 3
 		}
+		if at *= 2; g.Method == "" {
+			at++ // no call has it: it may be anything
+		}
 		return at
 	}
-	slices.SortStableFunc(groups, func(a, b *group) int { return rank(a) - rank(b) })
-	for i, g := range groups {
-		if g.Exchange == "" && !g.Hidden {
-			v.Never++
+	shown := 0
+	list := func(groups []*group, start int) (some []Link, never int) {
+		slices.SortStableFunc(groups, func(a, b *group) int { return rank(a) - rank(b) })
+		for i, g := range groups {
+			if g.Exchange == "" && !g.Hidden {
+				never++
+			}
+			if start+i < from || v.Next > 0 {
+				continue
+			}
+			size := len(g.Method) + len(g.Address) + 30
+			if g.Alike == 0 {
+				g.Path = ""
+			} else {
+				size += len(g.Path) + 20
+			}
+			for _, name := range g.New {
+				size += len(name) + 2
+			}
+			if budget -= size; budget < 0 && shown > 0 {
+				v.Next = start + i
+				continue
+			}
+			shown++
+			some = append(some, g.Link)
 		}
-		if i < from || v.Next > 0 {
-			continue
-		}
-		size := len(g.Address) + 30
-		if g.Alike == 0 {
-			g.Path = ""
-		} else {
-			size += len(g.Path) + 20
-		}
-		for _, name := range g.New {
-			size += len(name) + 2
-		}
-		if budget -= size; budget < 0 && len(v.Shown) > 0 {
-			v.Next = i
-			continue
-		}
-		v.Shown = append(v.Shown, g.Link)
+		return some, never
 	}
+	v.Count, v.CodeCount = len(r.all), len(r.inCode)
+	links, never := list(r.all, 0)
+	v.Shown, v.Never = append(v.Shown, links...), never
+	v.Code, v.CodeNever = list(r.inCode, len(r.all))
 	if from > 0 {
 		return
 	}
-	for host, count := range outside {
+	for host, count := range r.outside {
 		v.Outside = append(v.Outside, OutsideHost{host, count})
 	}
 	slices.SortFunc(v.Outside, func(a, b OutsideHost) int { return cmp.Or(b.Count-a.Count, strings.Compare(a.Host, b.Host)) })
@@ -427,7 +543,7 @@ func (r *linkReader) forms(v *Links, doc *document, budget int) (used int) {
 			if i == maxFields || i > 0 && used > budget {
 				return shown, len(all) - i
 			}
-			f := FormField{Name: r.show(c.name, maxFieldValue), Kind: r.show(c.kind, maxFieldValue), Value: r.show(c.value, maxFieldValue), Unchecked: c.unchecked, Comment: c.comment && c.form < 0}
+			f := FormField{Name: r.written(c.name, maxFieldValue), Kind: r.written(c.kind, maxFieldValue), Value: r.written(c.value, maxFieldValue), Unchecked: c.unchecked, Comment: c.comment && c.form < 0}
 			used += len(f.Name) + len(f.Kind) + len(f.Value) + 6
 			shown = append(shown, f)
 		}
@@ -446,9 +562,9 @@ func (r *linkReader) forms(v *Links, doc *document, budget int) (used int) {
 			v.Unread++
 			continue
 		}
-		one := Form{Method: r.show(cmp.Or(f.method, "GET"), maxFieldValue), Address: r.address(to), Encoding: r.show(f.encoding, maxFieldValue), Comment: f.comment}
+		one := Form{Method: r.written(cmp.Or(f.method, "GET"), maxFieldValue), Address: r.address(to), Encoding: r.written(f.encoding, maxFieldValue), Comment: f.comment}
 		if to.Scheme == "http" || to.Scheme == "https" {
-			one.Seen, _ = r.seen(to, one.Method, "", nil)
+			one.Seen, _ = r.seen(originOf(to), pathOf(to), one.Method, nil, false)
 			one.OutOfScope = r.refusal(scope.Host(to.Hostname())) != ""
 		}
 		used += len(one.Address) + 60

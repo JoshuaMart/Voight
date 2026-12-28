@@ -53,7 +53,9 @@ Un cookie de mesure d'audience, de Google Analytics ou de Parsely, ne compte pas
 
 `voight read e12 --links` liste les liens et les formulaires d'une page HTML, avec leurs champs. `NEVER` marque ce que personne n'a encore demandé, et ces adresses viennent en premier. Une route déjà vue est signalée aussi quand le lien a un paramètre qu'elle n'a jamais reçu.
 
-Voight n'envoie rien pour ça : il lit la page déjà enregistrée. Les adresses écrites dans du JavaScript ne sont pas cherchées.
+Voight cherche aussi dans le JavaScript, celui de la page ou un fichier à part. Ces adresses sont listées séparément, car elles sont seulement probables. La méthode est donnée quand elle est écrite, comme `POST /login`. `...` remplace ce que le script ajoute.
+
+Voight n'envoie rien pour ça : il lit la réponse déjà enregistrée.
 
 ## Corriger une route
 

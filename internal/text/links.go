@@ -82,12 +82,18 @@ func (w *writer) links(l *service.Links, from int, more string) {
 		w.line("fields outside a form:")
 		w.data([]byte(b.String()))
 	}
-	w.line("%s, NEVER for the %d that nobody requested:", plural(l.Count, "link"), l.Never)
-	if len(l.Shown) > 0 {
+	links := func(all []service.Link) {
+		if len(all) == 0 {
+			return
+		}
 		var b strings.Builder
-		for i := range l.Shown {
-			a := &l.Shown[i]
-			fmt.Fprintf(&b, "%s  %s", seen(&a.Seen), here(a.Address))
+		for i := range all {
+			a := &all[i]
+			fmt.Fprintf(&b, "%s  ", seen(&a.Seen))
+			if a.Method != "" {
+				b.WriteString(one(a.Method) + " ")
+			}
+			b.WriteString(here(a.Address))
 			if a.Alike > 0 {
 				fmt.Fprintf(&b, "  and %d more like %s", a.Alike, one(a.Path))
 			}
@@ -98,8 +104,16 @@ func (w *writer) links(l *service.Links, from int, more string) {
 		}
 		w.data([]byte(b.String()))
 	}
+	if l.Count > 0 || l.CodeCount == 0 {
+		w.line("%s, NEVER for the %d that nobody requested:", plural(l.Count, "link"), l.Never)
+		links(l.Shown)
+	}
+	if l.CodeCount > 0 {
+		w.line("%s in scripts, only likely, NEVER for the %d that nobody requested, ... for what the script adds:", plural(l.CodeCount, "text"), l.CodeNever)
+		links(l.Code)
+	}
 	if l.Next > 0 {
-		w.line("cut: %d links left, read on with: %s --from %d", l.Count-l.Next, more, l.Next)
+		w.line("cut: %d left, read on with: %s --from %d", l.Count+l.CodeCount-l.Next, more, l.Next)
 	}
 	if from > 0 {
 		return
@@ -124,7 +138,7 @@ func (w *writer) links(l *service.Links, from int, more string) {
 	if l.Left > 0 {
 		w.line("not looked at: %d more addresses, the page has too many", l.Left)
 	}
-	if l.Scripts > 0 {
-		w.line("not looked at: the addresses in %s of the page", plural(l.Scripts, "script"))
+	if l.CodeLeft {
+		w.line("not looked at: the end of a script, which has too many texts")
 	}
 }

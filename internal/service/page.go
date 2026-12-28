@@ -17,7 +17,7 @@ type document struct {
 	links    []docLink
 	forms    []docForm
 	controls []control
-	scripts  int // those that the page holds itself
+	scripts  []string // what the page holds itself, the handlers of its tags included
 }
 
 type docLink struct {
@@ -54,6 +54,9 @@ const maxOption = 1000
 // linking are the attributes that hold an address, on any tag.
 var linking = []string{"href", "src", "formaction", "data-url", "data-href"}
 
+// handlers are the attributes that hold a script, and that send somebody somewhere.
+var handlers = []string{"onclick", "onsubmit", "onchange", "onload"}
+
 func readPage(content []byte) *document {
 	d := &document{}
 	d.read(content, false)
@@ -86,6 +89,7 @@ func (d *document) read(content []byte, comment bool) {
 	// The text area or the select whose content comes, or -1. A select has the value of its
 	// first option, unless another one is selected.
 	filled, options, selected, reading := -1, 0, false, false
+	script := false
 	link := func(address string) {
 		if address = strings.TrimSpace(address); address != "" {
 			d.links = append(d.links, docLink{address, comment})
@@ -101,6 +105,10 @@ func (d *document) read(content []byte, comment bool) {
 				d.read(bytes.Clone(inside), true)
 			}
 		case html.TextToken:
+			if script {
+				d.scripts = append(d.scripts, string(z.Text()))
+				script = false
+			}
 			if filled < 0 {
 				continue
 			}
@@ -121,6 +129,12 @@ func (d *document) read(content []byte, comment bool) {
 			}
 		case html.StartTagToken, html.SelfClosingTagToken:
 			tag, attributes := readTag(z)
+			script = false
+			for _, name := range handlers {
+				if code := attributes[name]; code != "" && !comment {
+					d.scripts = append(d.scripts, code)
+				}
+			}
 			has := func(name string) bool { _, has := attributes[name]; return has }
 			if tag != "base" {
 				for _, name := range linking {
@@ -150,9 +164,7 @@ func (d *document) read(content []byte, comment bool) {
 			case "object":
 				link(attributes["data"])
 			case "script":
-				if attributes["src"] == "" && !comment {
-					d.scripts++
-				}
+				script = attributes["src"] == "" && attributes["type"] != "application/ld+json" && !comment
 			case "meta":
 				if to := attributes["content"]; strings.EqualFold(attributes["http-equiv"], "refresh") {
 					if at := strings.Index(strings.ToLower(to), "url="); at >= 0 {

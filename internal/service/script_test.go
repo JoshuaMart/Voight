@@ -1,0 +1,131 @@
+package service
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func mentionsOf(script string) string {
+	var all []string
+	found, _ := readScript(script)
+	for _, m := range found {
+		text := m.text
+		if m.before {
+			text = "+" + text
+		}
+		if m.after {
+			text += "+"
+		}
+		all = append(all, strings.TrimSpace(m.method+" "+text))
+	}
+	return strings.Join(all, " | ")
+}
+
+// The addresses are those that a person would copy from the script, with the method of the
+// call when it is written there.
+func TestReadScript(t *testing.T) {
+	for script, want := range map[string]string{
+		`const cgi = "/cgi-bin/live/Data.py"`:                                                       "/cgi-bin/live/Data.py",
+		`document.forms[0].action = "ChangeLocale.do";`:                                             "ChangeLocale.do",
+		`h='<a href="EditMenu.do?action=del&name=' + id + '">Delete</a>'`:                           "EditMenu.do?action=del&name=+",
+		`u=cut(a,0,b.length-2)+'/svc/directoryService'`:                                             "+/svc/directoryService",
+		`A.post("/user/login",e),A.get("/user/logout"),A.delete("/event",{data:{id:e}})`:            "POST /user/login | GET /user/logout | DELETE /event",
+		`A.get("/date/".concat(e)),A.post("/page?n=".concat(e,"&size=").concat(a))`:                 "GET /date/+ | POST /page?n=+",
+		`x.open("PUT", "/files/1"); fetch("/a/b"); fetch("/a/c", {headers:{a:"b"},method:"POST"})`:  "PUT /files/1 | GET /a/b | POST /a/c",
+		`$.ajax({type:"POST",url:"save.php"}); $.ajax({url:"/list", method: 'PATCH'})`:              "POST save.php | PATCH /list",
+		"fetch(`${API}/users/${id}/orders?all=${x}`)":                                               "GET +/users/${id}/orders?all=${x}",
+		"load(`config/${n}.json`); m=`report-${n}`; g.get(\"\".concat(b,\"/x/y\"))":                 "config/${n}.json | GET +/x/y",
+		`{"url":"https:\/\/lab.test\/api\u0026x","next":"\/v2\/items"}`:                             "https://lab.test/api&x | /v2/items",
+		`"<a href=\"/quoted/one\">"`:                                                                "/quoted/one",
+		`var r=/["']/g; go("/after/regexp")`:                                                        "/after/regexp",
+		`a("/same"); b.get("/same"); c("/same")`:                                                    "GET /same",
+		`fetch("../up/users"); require("../up/users"); require("./locale/fr.js")`:                   "GET ../up/users",
+		`t.match("/usr/share/gdal/x.csv","/dev/null","/tmp","/g","/","//","/*")`:                    "",
+		`["application/json","text/csv;charset=utf-8","image/svg+xml","DD/MM/YYYY","LAYERS/ADD"]`:   "",
+		`x="http://www.w3.org/2000/svg"; y="and/or"; z="menu.action"; w="a.b.c"; v="mailto:a@b.do"`: "",
+		`"unfinished /a/b`:   "",
+		"`${a}${b}`+`${c}/`": "",
+	} {
+		if got := mentionsOf(script); got != want {
+			t.Errorf("%s\ngot %s\nnot %s", script, got, want)
+		}
+	}
+}
+
+const appScript = `const API="/api/v1";export const get=(u)=>u;
+A.get("/api/v1/users/".concat(id));A.post("/api/v1/users",e);A.delete("/api/v1/users/".concat(id));
+fetch(API+"/orders");fetch(API+"/refunds");load("config/app.json");
+icon="/img/logo.png";doc="https://docs.outside.test/help";old="/api/v1/users?sort=up";`
+
+// The addresses of a script are compared with the history too. The start of some is not
+// known: the end of a route is then enough.
+func TestLinksOfAScript(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}})
+	l := newLab(t, response("Content-Type: application/javascript\r\n", appScript))
+	for _, path := range []string{"/app.js", "/api/v1/users/12", "/api/v1/users", "/api/v1/orders", "/static/config/app.json"} {
+		mustSend(t, s, rawRequest(l.Target, "GET "+path+" HTTP/1.1\r\nHost: a\r\n\r\n"))
+	}
+	v := mustLinks(t, s, agent, ReadRequest{ID: "e1"})
+	var got []string
+	for _, a := range v.Code {
+		got = append(got, strings.TrimSpace(fmt.Sprintf("%s %s %q %v %v", a.Method, a.Address, a.Exchange, a.Methods, a.New)))
+	}
+	compareText(t, "the addresses", strings.Join(got, "\n"), `POST /api/v1/users "" [GET] []
+DELETE /api/v1/users/... "" [GET] []
+GET .../refunds "" [] []
+/api/v1 "" [] []
+/api/v1/users?sort=up "e3" [] [sort]
+GET /api/v1/users/... "e2" [] []
+GET .../orders "e4" [] []
+config/app.json "e5" [] []`)
+	if v.CodeCount != 8 || v.CodeNever != 4 || v.Count != 0 || len(v.Outside) != 1 || v.Outside[0].Host != "docs.outside.test" {
+		t.Errorf("got %+v", v)
+	}
+}
+
+// The scripts of a page are read too, its handlers included, and the pages of an answer go
+// from its links to them.
+func TestLinksAndScriptsOfAPage(t *testing.T) {
+	s := newTest(t)
+	server := newPages(t, `<a href="/one">1</a><a href="/two">2</a><script type="application/ld+json">{"a":"/not/this"}</script>
+<script>go("/three")</script><script src="/four.js">"/not/that"</script><button onclick="location='/five?x='+y">5</button><!-- <script>"/not/there"</script> -->`)
+	mustSend(t, s, SendRequest{URL: server.URL + "/docs/index"})
+	var all []string
+	for from := 0; ; {
+		l := mustLinks(t, s, agent, ReadRequest{ID: "e1", From: from, Length: 1})
+		for _, a := range slices.Concat(l.Shown, l.Code) {
+			all = append(all, strings.TrimPrefix(a.Address, l.Origin))
+		}
+		if from = l.Next; from == 0 {
+			break
+		}
+	}
+	if got := strings.Join(all, " "); got != "/one /two /four.js /three /five?x=..." {
+		t.Errorf("got %s", got)
+	}
+}
+
+// A script may be made to cost a lot too.
+func TestReadHostileScript(t *testing.T) {
+	var many strings.Builder
+	for i := range 300_000 {
+		fmt.Fprintf(&many, `a.get("/p%d");`, i)
+	}
+	for name, script := range map[string]string{
+		"many": many.String(), "quotes": strings.Repeat(`"`, 5_000_000), "open": strings.Repeat(`"/aaa${`, 700_000),
+		"slashes": strings.Repeat(`"\/`, 1_500_000), "concat": strings.Repeat(".concat(", 600_000) + `"/a/b"`, "inserted": "`/a" + strings.Repeat("${a}", 1_000_000) + "`",
+	} {
+		start := time.Now()
+		_, left := readScript(script)
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("%s: %s", name, took)
+		}
+		if name == "many" && !left {
+			t.Error("nothing is left")
+		}
+	}
+}

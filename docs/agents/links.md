@@ -1,13 +1,16 @@
 # Links of a page
 
-Where an HTML response leads, and what of it nobody requested. Owner page: [Sitemap](../briques/sitemap.md#ce-que-les-pages-citent).
+Where an HTML page or a script leads, and what of it nobody requested. Owner page: [Sitemap](../briques/sitemap.md#ce-que-les-pages-citent).
 
-`read e412 --links`, or `"view":"links"`. `internal/service/page.go` reads the page, and `links.go` beside it says what each address is. Nothing is sent and nothing is stored: a page is read again at each call, in about 10 ms.
+`read e412 --links`, or `"view":"links"`. `internal/service/page.go` reads the page, `script.go` the scripts, and `links.go` beside them says what each address is. Nothing is sent and nothing is stored: the body is read again at each call, in about 10 ms for a page and 70 ms for a script of 4.5 MB.
 
 ```mermaid
 flowchart LR
   B[Decoded body] -->|masked| P[Tags, read one by one]
   P --> R[Addresses, resolved]
+  B -->|masked| J[Texts of scripts]
+  P -->|its own scripts| J
+  J --> G
   R --> G[One line per path template]
   S[Sitemap] -->|route, methods, parameters| G
   G --> A[Never requested first]
@@ -34,7 +37,21 @@ The links to the host of the page come first, then those to other hosts in scope
 | `<base>` moves every link, but not a form without an action | That form goes to the page itself |
 | A page may be broken, or huge | Tags are read without making a tree. The number of addresses is bounded, and what is left out is counted |
 | Links in comments and in `<noscript>` | Both are read, and the first ones are marked |
-| A relative text in a script goes by the page that runs it, which the script does not name | Scripts are not read. The answer says how many the page holds |
+
+## Scripts
+
+A script is searched, not understood: `readScript` keeps the texts that look like an address, by their form and by the call around them. They are a list apart, only likely.
+
+| Case | What is done |
+| --- | --- |
+| `A.post("/login")`, `x.open("PUT", ...)`, `fetch(url, {method})`, `{type:"POST",url:...}` | The method is given. Without a call, there is none, and any method counts as requested |
+| `base + "/users/" + id` | `.../users/...`: the dots are what the script adds |
+| The start is not known, or the address is relative | A route that ends the same is enough |
+| A value stands for a segment | Only a parameter of a route takes it, so a route seen once may still read `NEVER` |
+| `'<a href="/x?id=' + id` | A text ends at any quote. The parts between two strings are tried too, since a quote in a regular expression would shift all that follows |
+| `./module`, `/usr/share/...`, `text/css`, `LAYERS/ADD`, XML namespaces | Left out: in a large bundle, most texts with a slash are one of these |
+
+What the call sends is not read. A syntax tree gives it, at the cost of seconds and gigabytes on a large bundle: for that, save the body with `--body --out` and give it to a tool made for it.
 
 ## Fields
 

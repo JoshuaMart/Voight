@@ -320,7 +320,8 @@ func TestLinks(t *testing.T) {
 			{Address: "http://a/users/1", Alike: 2, Path: "/users/{id}"}, {Address: "http://a.test/x", Comment: true},
 			{Address: "http://a/s?q=1", Seen: service.Seen{Exchange: "e4", New: []string{"q"}}},
 		},
-		Count: 5, Never: 2, Next: 3, Assets: 4, Scripts: 1, Outside: []service.OutsideHost{{Host: "b", Count: 2}},
+		Code:  []service.Link{{Method: "POST", Address: ".../pay/..."}},
+		Count: 5, Never: 2, CodeCount: 2, CodeNever: 1, Next: 4, Assets: 4, Outside: []service.OutsideHost{{Host: "b", Count: 2}},
 	}}
 	got := Reading(r)
 	marker := strings.Fields(got[strings.Index(got, "--- target data "):])[3]
@@ -337,13 +338,16 @@ NEVER  /users/1  and 2 more like /users/{id}
 NEVER  http://a.test/x  in a comment
 e4 NEVER WITH q  /s?q=1
 --- end M ---
-cut: 2 links left, read on with: read e1 --links --from 3
+2 texts in scripts, only likely, NEVER for the 1 that nobody requested, ... for what the script adds:
+--- target data M ---
+NEVER  POST .../pay/...
+--- end M ---
+cut: 3 left, read on with: read e1 --links --from 4
 links out of scope, not listed:
 --- target data M ---
 b (2)
 --- end M ---
 not listed: 4 images, styles or fonts
-not looked at: the addresses in 1 script of the page
 `
 	if got != want {
 		t.Errorf("got\n%s", got)

@@ -24,23 +24,33 @@ func (v *View) Of(id int64) *Route {
 }
 
 // Finder returns what finds the routes of a path that may not be in the history, one for
-// each method: those of the most precise template that takes it.
-func (v *View) Finder() func(origin Origin, target string) []*Route {
+// each method: those of the most precise template that takes it. A segment that has value
+// is of any value, and only a parameter takes it. With loose, what comes before the path is
+// not known either: any route that ends with it will do.
+func (v *View) Finder(value string) func(origin Origin, target string, loose bool) []*Route {
 	type place struct {
 		origin Origin
 		length int
 	}
-	places := map[place][]*Route{}
+	places, origins := map[place][]*Route{}, map[Origin][]*Route{}
 	for _, r := range v.Routes {
 		at := place{r.Origin, len(r.Template)}
 		places[at] = append(places[at], r)
+		origins[r.Origin] = append(origins[r.Origin], r)
 	}
-	return func(origin Origin, target string) (found []*Route) {
+	return func(origin Origin, target string, loose bool) (found []*Route) {
 		path, best := segments(target), -1
-		for _, r := range places[place{origin, len(path)}] {
+		among := places[place{origin, len(path)}]
+		if loose {
+			path, among = path[1:], origins[origin] // without what is before the first slash
+		}
+		for _, r := range among {
+			if len(r.Template) < len(path) {
+				continue
+			}
 			literals := 0
-			for i, s := range r.Template {
-				if !s.takes(path[i]) {
+			for i, s := range r.Template[len(r.Template)-len(path):] {
+				if any := value != "" && strings.Contains(path[i], value); any && s.Kind == Literal || !any && !s.takes(path[i]) {
 					literals = -1
 					break
 				}
@@ -49,7 +59,7 @@ func (v *View) Finder() func(origin Origin, target string) []*Route {
 				}
 			}
 			switch {
-			case literals < best || literals < 0:
+			case literals < best || literals < 0 || loose && literals == 0:
 			case literals > best:
 				found, best = []*Route{r}, literals
 			default:

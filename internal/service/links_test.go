@@ -105,7 +105,7 @@ loose alone/text="y" false
 /users/12 "e2" [] new[tab] +2 /users/{id} false
 /docs/search?q=a&sort=up "e3" [] new[sort] +0  false
 `)
-	if l.Count != 6 || l.Never != 4 || l.Assets != 1 || l.Unread != 1 || l.Scripts != 1 || l.Next != 0 || len(l.Outside) != 1 || l.Outside[0] != (OutsideHost{"outside.test", 2}) {
+	if l.Count != 6 || l.Never != 4 || l.Assets != 1 || l.Unread != 1 || len(l.Code) != 1 || l.Code[0].Address != "/api/hidden" || l.Next != 0 || len(l.Outside) != 1 || l.Outside[0] != (OutsideHost{"outside.test", 2}) {
 		t.Errorf("got %+v", l)
 	}
 	if got := search(t, s, SearchRequest{}); got != "e4 e3 e2 e1" {
