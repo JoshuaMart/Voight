@@ -28,6 +28,9 @@ type Answer struct {
 	// the names of the cookies that the response sets.
 	Location   string   `json:"location,omitzero"`
 	SetCookies []string `json:"set_cookies,omitempty"`
+	// Headers are those of the response that tell what serves it, as "Name: value". A
+	// replay has none: its comparison gives those that changed.
+	Headers []string `json:"headers,omitempty"`
 	// Secrets are the names replaced by their values in what was sent, such as
 	// {{e412.cookie}}. RequestBodySize is then the real one, to check a length.
 	Secrets         []string `json:"secrets,omitempty"`
@@ -80,7 +83,7 @@ func (v *reader) leftoverExcerpt(l *store.Leftover, from, length int) *Excerpt {
 // detail adds the notices and a part of the body: all of it when it is short, else
 // from an offset.
 func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from int) error {
-	a.Reflections, a.ReflectionsCut = nil, ""
+	a.Reflections, a.ReflectionsCut, a.Headers = nil, "", nil
 	responses, err := p.store.Responses(ctx, id)
 	if err != nil {
 		return err
@@ -118,6 +121,13 @@ func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from i
 			a.SetCookies = append(a.SetCookies, string(p.text([]byte(name), false)))
 		}
 	}
+	if a.Base == "" {
+		for _, name := range tellingHeaders {
+			if found := resp.Lookup(name); len(found) > 0 {
+				a.Headers = append(a.Headers, name+": "+within(string(p.text(found[0].Value.Bytes, false)), maxHeaderShown))
+			}
+		}
+	}
 	content, encoding, problem := p.body(resp)
 	if len(content) == 0 {
 		return nil
@@ -137,9 +147,17 @@ func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from i
 }
 
 const (
-	maxLocation   = 400
-	maxSetCookies = 20
+	maxLocation    = 400
+	maxSetCookies  = 20
+	maxHeaderShown = 120
 )
+
+// tellingHeaders are those that say what a target is, and whom it lets in. The type, the
+// redirection and the cookies are given apart.
+var tellingHeaders = []string{
+	"Server", "Via", "X-Powered-By", "X-AspNet-Version", "X-AspNetMvc-Version", "X-Generator", "WWW-Authenticate", "Allow",
+	"Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Content-Security-Policy",
+}
 
 // reflections finds the values that the part shown does not have, once each. cut
 // says what is left out.

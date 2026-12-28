@@ -1,11 +1,13 @@
 package engine_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"io"
 	"net"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -301,6 +303,66 @@ func TestTLSOffer(t *testing.T) {
 	}
 }
 
+// renamed changes the protocol that a target chose, in the clear in TLS 1.2, as a server
+// does that chooses one whatever the client offered.
+type renamed struct{ net.Conn }
+
+func (c renamed) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	copy(p, bytes.Replace(p[:n], []byte("\x00\x03\x02h2"), []byte("\x00\x03\x02h1"), 1))
+	return n, err
+}
+
+// A target without HTTP/2 says so in three ways, and none is a fault of its TLS.
+func TestTargetWithoutHTTP2(t *testing.T) {
+	borrowed := httptest.NewUnstartedServer(nil)
+	borrowed.StartTLS()
+	defer borrowed.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for name, test := range map[string]struct {
+		protocols []string
+		rename    bool
+		cause     string
+	}{
+		"chooses nothing": {nil, false, "the target does not speak HTTP/2"},
+		"ends":            {[]string{"http/1.1"}, false, "the target does not speak HTTP/2: remote error: tls: no application protocol"},
+		"chooses its own": {[]string{"h2"}, true, "the target does not speak HTTP/2: tls: server selected unadvertised ALPN protocol"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dial := func(context.Context, string, string) (net.Conn, error) {
+				client, err := net.Dial("tcp", listener.Addr().String())
+				if err != nil {
+					return nil, err
+				}
+				go func() {
+					server, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					defer server.Close()
+					tls.Server(server, &tls.Config{Certificates: borrowed.TLS.Certificates, NextProtos: test.protocols, MaxVersion: tls.VersionTLS12}).Handshake()
+				}()
+				if test.rename {
+					return renamed{client}, nil
+				}
+				return client, nil
+			}
+			_, err := engine.Run(t.Context(), dial, engine.Sequence{
+				Target: engine.Target{Scheme: "https", Host: "lab.test"}, Timeout: 5 * time.Second,
+				Connections: []engine.Connection{{Protocol: engine.ProtocolHTTP2, Steps: []engine.Step{engine.Close{}}}},
+			})
+			var failed *engine.DialError
+			if !errors.As(err, &failed) || !failed.Handshake || failed.Err.Error() != test.cause {
+				t.Errorf("got %v", err)
+			}
+		})
+	}
+}
+
 // A client that has said everything still reads its answer.
 func TestCloseWrite(t *testing.T) {
 	for _, scheme := range []string{engine.SchemeHTTP, engine.SchemeHTTPS} {
@@ -331,4 +393,27 @@ func TestCloseWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The bound of the opening ends a dialer that waits, and nothing that comes after.
+func TestOpenTimeout(t *testing.T) {
+	sequence := engine.Sequence{
+		Target: engine.Target{Scheme: "http", Host: "lab.test"}, Timeout: 20 * time.Second, OpenTimeout: 300 * time.Millisecond,
+		Connections: []engine.Connection{{Steps: []engine.Step{engine.Send{Data: []byte("GET / HTTP/1.1\r\n\r\n")}, engine.Read{Responses: 1}}}},
+	}
+	start := time.Now()
+	_, err := engine.Run(t.Context(), func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}, sequence)
+	if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > 10*time.Second {
+		t.Errorf("got %v after %s", err, took)
+	}
+	p := startPeer(t, engine.SchemeHTTP, func(c *peerConn) {
+		c.expect(18)
+		time.Sleep(600 * time.Millisecond)
+		c.say("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	})
+	sequence.Target = p.target
+	equal(t, "the end of a slow answer", run(t, sequence).Connections[0].Steps[1].Outcome, engine.OutcomeComplete)
 }

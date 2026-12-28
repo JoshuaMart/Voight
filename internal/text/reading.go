@@ -96,13 +96,24 @@ func Reading(r *service.Reading) string {
 			if m.Message > 0 {
 				where = fmt.Sprintf("message %d", m.Message)
 			}
-			w.line("%s at offset %d:", where, m.Offset)
+			same := ""
+			if m.Same > 0 {
+				same = fmt.Sprintf(", and %d more with the same text around", m.Same)
+			}
+			w.line("%s at offset %d%s:", where, m.Offset, same)
 			if around, err := m.Around.Data(); err == nil {
 				w.data(around)
 			}
 		}
-		if next := r.Asked.From + len(r.Matches); next < *r.Found {
-			w.line("cut: %d places left, read on with: %s --grep %s --from %d", *r.Found-next, again, Argument(r.Asked.Grep), next)
+		if r.Next > 0 {
+			how := ""
+			if r.Asked.Regexp {
+				how = " --regexp"
+			}
+			if r.Asked.Length > 0 {
+				how += fmt.Sprintf(" --length %d", r.Asked.Length)
+			}
+			w.line("cut: %d places left, read on with: %s --grep %s%s --from %d", *r.Found-r.Next, again, Argument(r.Asked.Grep), how, r.Next)
 		}
 	}
 	if r.Value != nil {

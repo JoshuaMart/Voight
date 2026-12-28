@@ -225,6 +225,18 @@ func TestSitemapCountsWhatLeft(t *testing.T) {
 	if m.NotSent != 2 {
 		t.Errorf("%d did not leave", m.NotSent)
 	}
+	// The filters hold for them too. They have no route, so no path nor type to compare.
+	for _, test := range []struct {
+		r    SitemapRequest
+		want int
+	}{
+		{SitemapRequest{Host: "127.0.0.1"}, 2}, {SitemapRequest{Host: "other.test"}, 0}, {SitemapRequest{Method: "post"}, 2}, {SitemapRequest{Method: "GET"}, 0},
+		{SitemapRequest{Path: "echo"}, 0}, {SitemapRequest{Type: "html"}, 0}, {SitemapRequest{ID: "e1"}, 0},
+	} {
+		if got := mustMap(t, s, Owner, test.r).NotSent; got != test.want {
+			t.Errorf("%+v: %d did not leave, not %d", test.r, got, test.want)
+		}
+	}
 	// An identity has all read again, and changes nothing to it.
 	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", From: "e1", Take: []string{"form.name"}}}})
 	if again := mustMap(t, s, Owner, SitemapRequest{}); again.NotSent != 2 || again.Routes[0].Replays != 1 {
@@ -629,7 +641,7 @@ func TestSurfaceKeepsWhatItCouldNotRead(t *testing.T) {
 	mustMap(t, s, Owner, SitemapRequest{})
 	x := &s.project.surface
 	// As if the replay had been seen on its way.
-	x.open[2], x.kept[2] = true, []string{Anonymous}
+	x.open[2], x.kept[2] = true, kept{as: []string{Anonymous}, open: true}
 	clear(x.recent)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -643,7 +655,7 @@ func TestSurfaceKeepsWhatItCouldNotRead(t *testing.T) {
 	if err := read(canceled); err == nil {
 		t.Fatal("the original was read for a caller that left")
 	}
-	if !x.open[2] || x.kept[2] == nil {
+	if _, held := x.kept[2]; !x.open[2] || !held {
 		t.Errorf("the exchange is lost: %v, %v", x.open, x.kept)
 	}
 	if err := read(t.Context()); err != nil || len(x.open)+len(x.kept) != 0 {

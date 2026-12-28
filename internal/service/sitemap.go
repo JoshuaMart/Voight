@@ -66,7 +66,9 @@ type Sitemap struct {
 	Coverage Coverage `json:"coverage"`
 	// As is the identity that the coverage is about, or empty for all together.
 	As string `json:"as,omitzero" mask:"-"`
-	// NotSent is how many requests did not leave, for sure or not: they count nowhere.
+	// NotSent is how many requests did not leave, for sure or not: they count nowhere. It
+	// follows the filters on the host and the method. The others are about routes, which
+	// these requests do not have: with one of them, or for one route, it is 0.
 	NotSent int `json:"not_sent,omitzero"`
 	// Unwritten and Recording are as in a [SearchResult]: what may be missing here.
 	Unwritten []string  `json:"unwritten,omitempty" mask:"-"`
@@ -313,7 +315,7 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 			return nil, err
 		}
 	}
-	answer = &Sitemap{Routes: []Route{}, As: r.As, NotSent: unsent, From: r.From}
+	answer = &Sitemap{Routes: []Route{}, As: r.As, From: r.From}
 	for _, id := range unwritten {
 		answer.Unwritten = append(answer.Unwritten, sequenceID(id))
 	}
@@ -329,6 +331,13 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 			return nil, v.failure(ctx, err)
 		}
 		return answer, nil
+	}
+	if r.Path+r.Type == "" {
+		for _, k := range unsent {
+			if m.asked(k.host, k.method, host, r.Method) {
+				answer.NotSent++
+			}
+		}
 	}
 	return answer, v.failure(ctx, m.list(ctx, answer, r, host))
 }

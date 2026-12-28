@@ -24,8 +24,7 @@ type surface struct {
 	index  sitemap.Index
 	last   int64               // the last exchange seen
 	open   map[int64]bool      // those seen before their end
-	unsent int                 // how many did not leave, as far as is known
-	kept   map[int64][]string  // who those that did not leave, or not yet, are from
+	kept   map[int64]kept      // those that did not leave, or not yet
 	first  map[int64]int64     // of each replay, the start of its chain
 	recent map[int64]*original // the originals of the last replays
 	// known are the credentials of the identities, and tells how well those of each one say
@@ -37,6 +36,13 @@ type surface struct {
 
 	fixes   []sitemap.Fix
 	lastFix int // the number of the last one made
+}
+
+// A kept is a request that did not leave, as far as is known, or not yet.
+type kept struct {
+	as           []string // who it is from
+	host, method string
+	open         bool
 }
 
 // An original is the request that a replay is compared with.
@@ -59,15 +65,22 @@ const (
 	settingFix = "route "
 )
 
-// routes returns the routes with all that was recorded so far.
-func (p *project) routes(ctx context.Context) (*sitemap.View, int, error) {
+// routes returns the routes with all that was recorded so far, and the requests that did
+// not leave.
+func (p *project) routes(ctx context.Context) (*sitemap.View, []kept, error) {
 	s := &p.surface
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.refresh(ctx, p.store); err != nil {
-		return nil, 0, p.failure(ctx, fmt.Errorf("the requests of the project cannot be read: %w", err))
+		return nil, nil, p.failure(ctx, fmt.Errorf("the requests of the project cannot be read: %w", err))
 	}
-	return s.index.View(s.fixes), s.unsent, nil
+	var unsent []kept
+	for _, k := range s.kept {
+		if !k.open {
+			unsent = append(unsent, k)
+		}
+	}
+	return s.index.View(s.fixes), unsent, nil
 }
 
 // madeAs returns the exchanges whose request is from an account, in order, those that did
@@ -80,8 +93,8 @@ func (p *project) madeAs(ctx context.Context, account string) ([]int64, error) {
 		return nil, p.failure(ctx, fmt.Errorf("the requests of the project cannot be read: %w", err))
 	}
 	all := s.index.From(account)
-	for id, as := range s.kept {
-		if slices.Contains(as, account) {
+	for id, k := range s.kept {
+		if slices.Contains(k.as, account) {
 			all = append(all, id)
 		}
 	}
@@ -102,8 +115,8 @@ func (s *surface) refresh(ctx context.Context, from *store.Store) error {
 			c := &credentials[i]
 			s.tells[c.Identity] = max(s.tells[c.Identity], telling(c))
 		}
-		s.index, s.last, s.unsent, s.stale = sitemap.Index{}, 0, 0, false
-		s.open, s.first, s.recent, s.kept = map[int64]bool{}, map[int64]int64{}, map[int64]*original{}, map[int64][]string{}
+		s.index, s.last, s.stale = sitemap.Index{}, 0, false
+		s.open, s.first, s.recent, s.kept = map[int64]bool{}, map[int64]int64{}, map[int64]*original{}, map[int64]kept{}
 	}
 	put := func(a *store.Asked) error { return s.put(ctx, from, a) }
 	if len(s.open) > 0 {
@@ -155,9 +168,7 @@ func (s *surface) add(ctx context.Context, from *store.Store, a *store.Asked) er
 	fields := edit.Fields(a.Request, a.Listing)
 	as := s.accounts(fields, a.As)
 	if !a.Left {
-		if s.kept[a.ID] = as; !a.Open {
-			s.unsent++
-		}
+		s.kept[a.ID] = kept{as: as, host: a.Host, method: a.Method, open: a.Open}
 		return nil
 	}
 	c := sitemap.Call{

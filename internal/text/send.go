@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/JoshuaMart/voight/internal/edit"
@@ -20,6 +21,9 @@ func (w *writer) answer(a *service.Answer) {
 	}
 	if len(a.SetCookies) > 0 {
 		w.line("sets the cookies: %s", inline(strings.Join(a.SetCookies, ", ")))
+	}
+	if len(a.Headers) > 0 {
+		w.line("some headers: %s", inline(strings.Join(a.Headers, " | ")))
 	}
 	if a.Body != nil {
 		w.excerpt("body", a.Body, "read "+a.ID+" --body")
@@ -41,8 +45,15 @@ func (w *writer) answer(a *service.Answer) {
 
 // answers writes the exchanges of a sequence.
 func (w *writer) answers(s *service.Sequence) {
+	var headers []string
 	for i := range s.Exchanges {
-		w.answer(&s.Exchanges[i])
+		a := s.Exchanges[i]
+		if slices.Equal(a.Headers, headers) {
+			a.Headers = nil // the same target says the same
+		} else {
+			headers = a.Headers
+		}
+		w.answer(&a)
 	}
 	if n := s.NotDetailed; n > 0 {
 		first := s.Exchanges[len(s.Exchanges)-n].ID

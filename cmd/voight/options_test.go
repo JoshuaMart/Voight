@@ -28,6 +28,8 @@ var unoffered = map[string]string{
 	"draft.raw":                 "for the editor of the interface",
 	"draft.from":                "for the editor of the interface",
 	"projects/export-har.limit": "a file has all that the filters select",
+	"send.base64":               "a file, or the input, has any bytes",
+	"replay.base64":             "a file, or the input, has any bytes",
 }
 
 // Each field of a call is given by an option, and each option gives something. The
@@ -86,7 +88,7 @@ func TestEachFieldHasAnOption(t *testing.T) {
 		"sequences --actor owner --before s9 --limit 2 --json",
 		"search text --before e9 --limit 2 --json " + filters,
 		"projects export --har /out.har text --before e9 --json " + filters,
-		"read e1 --body --from 1 --length 2 --grep x --json-path a --json", "read e1 --head", "read e1 --request", "read e1 --response",
+		"read e1 --body --from 1 --length 2 --grep x --regexp --json-path a --json", "read e1 --body --out " + filepath.Join(home, "body"), "read e1 --raw --out -", "read e1 --head", "read e1 --request", "read e1 --response",
 		"read e1 --interim", "read e1 --leftover", "read e1 --browser --request", "read e1 --messages 3", "read e1 --raw --messages 3",
 		"note e1 text --tag a --untag b --json",
 		"oob e1 --wait --timeout 1s --after i1 --before i9 --create 1 --ttl 7d --from 1 --length 2 --json",

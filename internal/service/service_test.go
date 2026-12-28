@@ -537,8 +537,9 @@ func TestRead(t *testing.T) {
 	if v = read(ReadRequest{Grep: "ADMIN"}); *v.Found != 1 || v.Matches[0].Side != "response" || v.Matches[0].Offset != strings.Index(body, "admin") {
 		t.Errorf("got %+v", v.Matches)
 	}
-	if v = read(ReadRequest{Grep: "é"}); *v.Found != 5000 || len(v.Matches) != maxMatches {
-		t.Errorf("found %d", *v.Found)
+	// All the places that look alike are one, but at the start and at the end.
+	if v = read(ReadRequest{Grep: "é"}); *v.Found != 5000 || len(v.Matches) != maxMatches && v.Next != 0 {
+		t.Errorf("found %d, %d shown, next %d", *v.Found, len(v.Matches), v.Next)
 	}
 	for path, want := range map[string]string{
 		"user.roles[1]": `"dev"`, "$.user.id": "9007199254740993", `user["a.b"]`: "null", "user.roles": `["admin", "dev"]`,
@@ -551,6 +552,7 @@ func TestRead(t *testing.T) {
 	for _, r := range []ReadRequest{
 		{ID: "e1", JSON: "user.none"}, {ID: "e1", JSON: "user..id"}, {ID: "e1", JSON: "[", Side: "request"},
 		{ID: "x"}, {ID: "e0"}, {ID: "e-1"}, {ID: "e1", View: "tail"}, {ID: "e1", Side: "left"}, {ID: "e1", From: 3}, {ID: "e1", View: "body", From: -1}, {ID: "e1", View: "body", Grep: "a"}, {ID: "s1", View: "body"},
+		{ID: "e1", Regexp: true}, {ID: "e1", Grep: "(", Regexp: true}, {ID: "e1", Grep: "a", Length: maxGrepAround + 1},
 	} {
 		if _, err := s.Read(t.Context(), Owner, r); kindOf(err) != KindInvalid {
 			t.Errorf("%+v: got %v", r, err)

@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -35,8 +37,12 @@ func Run(ctx context.Context, dial DialFunc, sequence Sequence) (*Result, error)
 	running, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	opening, opened := running, context.CancelFunc(func() {})
+	if sequence.OpenTimeout > 0 {
+		opening, opened = context.WithTimeout(running, sequence.OpenTimeout)
+	}
 	gates := newGates(sequence.Connections)
-	players, err := openAll(running, dial, &sequence, func(i int, conn *Conn) (runner, error) {
+	players, err := openAll(opening, dial, &sequence, func(i int, conn *Conn) (runner, error) {
 		own := pace{ctx: running, caller: ctx, gates: gates}
 		if sequence.Connections[i].Protocol == ProtocolHTTP2 {
 			return newStreamPlayer(own, conn, &sequence, i, limit)
@@ -49,6 +55,7 @@ func Run(ctx context.Context, dial DialFunc, sequence Sequence) (*Result, error)
 		conn.in.received, conn.in.eager = p.received, true
 		return p, nil
 	})
+	opened()
 	if err != nil {
 		return nil, err
 	}
@@ -136,12 +143,24 @@ func dialFor(ctx context.Context, dial DialFunc, target Target, protocol string)
 	conn, err := Dial(ctx, dial, target)
 	if err == nil && conn.info.TLS.NegotiatedProtocol != ProtocolHTTP2 {
 		conn.abort()
-		err = &DialError{Address: target.Address(), Handshake: true, Err: errNoHTTP2}
+		return nil, &DialError{Address: target.Address(), Handshake: true, Err: errNoHTTP2}
+	}
+	var failed *DialError
+	if errors.As(err, &failed) && failed.Handshake && refusesProtocol(failed.Err) {
+		failed.Err = fmt.Errorf("%w: %w", errNoHTTP2, failed.Err)
 	}
 	return conn, err
 }
 
 var errNoHTTP2 = errors.New("the target does not speak HTTP/2")
+
+// refusesProtocol reports whether a handshake failed on the protocol offered: some targets
+// end it, and others choose one that was not offered. crypto/tls has no value for either,
+// only a text.
+func refusesProtocol(err error) bool {
+	return strings.HasSuffix(err.Error(), "tls: no application protocol") ||
+		strings.HasSuffix(err.Error(), "tls: server selected unadvertised ALPN protocol")
+}
 
 // A gate opens once, after a number of arrivals.
 type gate struct {

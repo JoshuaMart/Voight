@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/compare"
@@ -24,6 +23,8 @@ type ReplayRequest struct {
 	// Raw is sent in place of the request, as it is: no length is adjusted. In
 	// HTTP/2, it is a listing.
 	Raw *Bytes `json:"raw,omitzero"`
+	// Base64 says that the text of Raw is in base64.
+	Base64 bool `json:"base64,omitzero"`
 	// Protocol is "http/1.1" or "h2", that of the original by default. The other one
 	// writes the request again, after the edits, and Lost says what changed.
 	Protocol string `json:"protocol,omitzero"`
@@ -48,8 +49,13 @@ func (r ReplayRequest) Asks() (about, what string) {
 	w.list("as", r.As)
 	w.edits(r.Edits)
 	if r.Raw != nil {
-		w.add("raw %s", requestLine(r.Raw, r.Protocol))
+		raw, err := r.Raw.plain(r.Base64)
+		if err != nil {
+			raw = r.Raw
+		}
+		w.add("raw %s", requestLine(raw, r.Protocol))
 	}
+	w.flag("base64", r.Base64)
 	if r.Protocol != "" {
 		w.add("over %s", spoken(r.Protocol))
 	}
@@ -158,6 +164,8 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		return nil, errPositive
 	case !knownProtocol(r.Protocol):
 		return nil, errProtocol
+	case r.Base64 && r.Raw == nil:
+		return nil, invalid(`"base64" says how "raw" is written: give it, or the base64 of an edit`)
 	case r.Raw != nil && len(r.As) > 0:
 		return nil, invalid("raw bytes are sent as they are: name the secrets of an identity in them, such as {{bob.cookie}}, in place of \"as\"")
 	case len(r.As) > maxAccounts:
@@ -205,12 +213,9 @@ func (s *Service) Replay(ctx context.Context, actor string, r ReplayRequest) (an
 		}
 	}
 	send := func(one *prepared) (*Replay, error) {
-		timeout, steps := readOnce(one.step, r.Responses, r.TimeoutMS)
 		answer := &Replay{As: one.applied, Lost: one.lost}
 		var err error
-		answer.Sequence, err = s.play(ctx, caller, v, actor, one.how, engine.Sequence{
-			Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Protocol: one.protocol, Steps: steps}},
-		})
+		answer.Sequence, err = s.play(ctx, caller, v, actor, one.how, readOnce(target.engine(), one.protocol, one.step, r.Responses, r.TimeoutMS))
 		var known *Error
 		if noise != "" && errors.As(err, &known) {
 			return nil, &Error{Kind: known.Kind, Message: known.Message + ". The original was sent again before that, as " + noise, Exchanges: known.Exchanges}
@@ -255,7 +260,7 @@ func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchan
 	var request []byte
 	if r.Raw != nil {
 		var err error
-		if request, err = r.Raw.Data(); err != nil {
+		if request, err = r.Raw.decoded(r.Base64); err != nil {
 			return nil, invalid("raw: %s", err)
 		}
 	} else {
@@ -302,13 +307,18 @@ func refused(e *store.Exchange) bool { return e.Unsent != "" && e.Sequence != 0 
 
 var errPositive = invalid("the number of responses and the timeout are positive")
 
-// readOnce is a send and the read of its answer, with a bound for both.
-func readOnce(send engine.Step, responses int, timeoutMS int64) (time.Duration, []engine.Step) {
+// readOnce is a send and the read of its answer. The timeout bounds the opening of the
+// connection, then the read.
+func readOnce(target engine.Target, protocol string, send engine.Step, responses int, timeoutMS int64) engine.Sequence {
 	timeout := defaultReadTimeout
 	if timeoutMS > 0 {
 		timeout = millis(timeoutMS)
 	}
-	return timeout + sendMargin, []engine.Step{send, engine.Read{Responses: max(responses, 1), Timeout: timeout}}
+	opening := max(timeout, minOpening)
+	return engine.Sequence{
+		Target: target, OpenTimeout: opening, Timeout: opening + sendMargin + timeout,
+		Connections: []engine.Connection{{Protocol: protocol, Steps: []engine.Step{send, engine.Read{Responses: max(responses, 1), Timeout: timeout}}}},
+	}
 }
 
 // whole returns the request of an exchange, if it was all kept.
@@ -363,11 +373,8 @@ func (s *Service) again(ctx, caller context.Context, v *reader, actor string, ba
 	if err != nil {
 		return "", err
 	}
-	timeout, steps := readOnce(step, 1, 0)
-	sent, err := s.play(ctx, caller, v, actor, plan{base: base.ID, literal: true, fit: true, renew: hooks, unsent: refused(&base)}, engine.Sequence{
-		Target:  Target{Scheme: base.Scheme, Host: base.Host, Port: base.Port}.engine(),
-		Timeout: timeout, Connections: []engine.Connection{{Protocol: base.Protocol, Steps: steps}},
-	})
+	target := Target{Scheme: base.Scheme, Host: base.Host, Port: base.Port}
+	sent, err := s.play(ctx, caller, v, actor, plan{base: base.ID, literal: true, fit: true, renew: hooks, unsent: refused(&base)}, readOnce(target.engine(), base.Protocol, step, 1, 0))
 	if err != nil {
 		var known *Error
 		if errors.As(err, &known) {

@@ -19,7 +19,7 @@ The MCP tools and the CLI. Owner page: [Interface agent](../briques/interface-ag
 
 Ten is a budget: every description is in the model's context at each turn. A new need becomes a parameter first. The ten tools and the instructions take about 3,700 tokens, and a test bounds them.
 
-The official SDK is `github.com/modelcontextprotocol/go-sdk`. `voight mcp --agent NAME` serves one agent over stdio and passes each call to the daemon with the agent's token. It checks nothing itself: the daemon reads the arguments strictly, and its errors name the wrong field. The schemas are written by hand in `internal/mcp`, since generated ones are several times longer, and a test compares them with the types of the service.
+The official SDK is `github.com/modelcontextprotocol/go-sdk`. `voight mcp --agent NAME` serves one agent over stdio and passes each call to the daemon with the agent's token. The daemon reads the arguments strictly, and its errors name the wrong field. `voight mcp` checks one thing itself (`checkTexts`): a `body` or a `raw` is a text, and `base64` says that it holds bytes. No schema gives it two types: Claude Code would turn a text that looks like JSON into an object, and the daemon reads `{"text":"hello"}` as the bytes `hello`. The schemas are written by hand in `internal/mcp`, since generated ones are several times longer, and a test compares them with the types of the service.
 
 An answer tells how to read on as a command, `read e412 --body --from 6000`. The instructions of the server say how it maps to the arguments of the tool, so that both transports share one text.
 
@@ -34,7 +34,7 @@ These have no tool, and an agent with a shell may call them:
 | `proxy`, `activity` | For the owner: the browser, and what the agents [asked](store.md#calls) |
 | `sequences` | An agent finds a sequence through its exchanges in `search` |
 | `projects`, `rebuild`, exports | The owner chooses the project and what leaves it |
-| `replay --dry-run`, `read --raw` | For a person who checks, or a script |
+| `replay --dry-run`, `read --raw`, `read --body --out FILE` | For a person who checks, or a script. The last one writes the whole decoded body, masked for an agent, to a new file |
 
 ## Answers
 
@@ -49,6 +49,10 @@ These have no tool, and an agent with a shell may call them:
 | Binary is described, never dumped | |
 
 The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. When a text body is cut, a value sent that comes back past the cut is listed with its first place there, unless the excerpt has it already: values of at least four characters from the query, the cookies, a form, or the strings at the top of a JSON object. The rest, such as another header, is found with `grep`. What a limit leaves out is counted.
+
+A send also gives the headers that say what serves the target (`tellingHeaders`), so that a first look at a host takes one call. A replay has none, since its comparison gives those that changed, and a sequence repeats none that stay the same.
+
+`grep` ignores the case, with `regexp` too, and looks in what the reader sees: a pattern cannot guess a masked secret. With it, `length` is what to show on each side of a place. Places with the same bytes around are one, with a count, so `next` says where to read on, and not the number shown.
 
 A message of HTTP/2 is shown as its [listing](http2.md#a-message), and the line of an exchange says `HTTP/2`. `protocol` chooses the version of a `send`, a `replay`, or a connection of a `sequence`. In a sequence, `times` repeats a request and the answer groups the steps alike, so that a race of 30 requests stays short.
 

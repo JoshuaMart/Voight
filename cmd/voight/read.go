@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
+	"os"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/JoshuaMart/voight/internal/api"
 	"github.com/JoshuaMart/voight/internal/service"
@@ -20,8 +25,10 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	head := flags.Bool("head", false, "the head only")
 	body := flags.Bool("body", false, "the body only, without its chunks and compression; that of the response by default")
 	flags.IntVar(&r.From, "from", 0, "first `byte` to show of the head, the body, the interim responses, the leftover, or the JSON value; first place with --grep, first message with --messages")
-	flags.IntVar(&r.Length, "length", 0, "`number` of bytes to show")
+	flags.IntVar(&r.Length, "length", 0, "`number` of bytes to show; with --grep, how many on each side of a place, 60 by default")
 	flags.StringVar(&r.Grep, "grep", "", "show the places where this `text` is, whatever its case")
+	flags.BoolVar(&r.Regexp, "regexp", false, "the text of --grep is a regular expression, in the syntax of Go")
+	out := flags.String("out", "", "with --body, write the whole decoded body to a new `file`, - for the output; with --raw, the exact bytes")
 	flags.StringVar(&r.JSON, "json-path", "", "show the value at this `path` of a JSON body, such as user.roles[0]")
 	raw := flags.Bool("raw", false, "write the exact bytes of the response (in HTTP/2, which has none, its fields one a line then its body), or of the request, the interim responses, the leftover, or one message with their option")
 	asJSON := jsonFlag(flags)
@@ -69,16 +76,59 @@ func (c *cli) read(ctx context.Context, flags *flag.FlagSet, args []string) erro
 	case *body && !*head:
 		r.View = "body"
 	}
+	whole := service.ReadRequest{ID: r.ID, Side: r.Side, Message: r.Message}
+	if *out != "" && !*raw {
+		if whole.View = "body"; r != whole || *asJSON {
+			return usageError("--out writes a whole part: give it --body for the decoded body, or --raw for the exact bytes, and no option that shows a piece")
+		}
+		return c.save(ctx, api.RawRequest{ID: r.ID, Side: r.Side, View: r.View}, *out)
+	}
 	if !*raw {
 		return c.call(ctx, "read", r, *asJSON)
 	}
-	if r != (service.ReadRequest{ID: r.ID, Side: r.Side, Message: r.Message}) || *asJSON {
-		return usageError("--raw gives all the bytes: it only goes with the options that name a side")
+	if r != whole || *asJSON {
+		var parts []string
+		flags.Visit(func(f *flag.Flag) {
+			if slices.Contains([]string{"head", "body", "from", "length", "grep", "regexp", "json-path", "json"}, f.Name) {
+				parts = append(parts, "--"+f.Name)
+			}
+		})
+		return usageError("--raw writes a whole message, its head and its body as they came: leave out %s", strings.Join(parts, " and "))
 	}
 	if *messages && r.Message == 0 {
 		return usageError("--raw gives one message: add its number after the ID")
 	}
-	return c.call(ctx, "raw", api.RawRequest{ID: r.ID, Side: r.Side, Message: r.Message}, false)
+	exact := api.RawRequest{ID: r.ID, Side: r.Side, Message: r.Message}
+	if *out != "" {
+		return c.save(ctx, exact, *out)
+	}
+	return c.call(ctx, "raw", exact, false)
+}
+
+// save writes bytes of an exchange to a new file, for its owner only: they may have
+// secrets. One whose end was not kept is written, and is a failure too.
+func (c *cli) save(ctx context.Context, r api.RawRequest, path string) error {
+	if path == "-" {
+		return c.call(ctx, "raw", r, false)
+	}
+	client, err := c.client()
+	if err != nil {
+		return err
+	}
+	content, cut := client.Call(ctx, "raw", r)
+	if cut != nil && !errors.Is(cut, api.ErrCut) {
+		return cut
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "%d bytes written to %s\n", len(content), path)
+	return cut
 }
 
 func (c *cli) note(ctx context.Context, flags *flag.FlagSet, args []string) error {

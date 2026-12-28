@@ -402,7 +402,12 @@ var errOwnAddress = errors.New("this is Voight itself, which sends nothing to it
 // variables of the environment, which may name Voight.
 func (s *Service) Dial(ctx context.Context, network, address string) (net.Conn, error) {
 	var own atomic.Bool // one of the addresses of the name is ours
+	var mu sync.Mutex   // two addresses may be tried at once
+	var tried []string
 	dialer := net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
+		mu.Lock()
+		tried = append(tried, address)
+		mu.Unlock()
 		// The address is the one resolved, whatever name was asked for.
 		to, err := netip.ParseAddrPort(address)
 		if err != nil {
@@ -420,7 +425,33 @@ func (s *Service) Dial(ctx context.Context, network, address string) (net.Conn, 
 	if err != nil && own.Load() {
 		return nil, errOwnAddress // it matters more than the failure of the others
 	}
-	return conn, err
+	if err != nil {
+		mu.Lock()
+		defer mu.Unlock()
+		return nil, alsoTried(err, tried)
+	}
+	return conn, nil
+}
+
+// alsoTried adds to the failure of a connection the addresses that it does not name: the
+// dialer gives the error of one, and an agent takes the others for not tried.
+func alsoTried(err error, tried []string) error {
+	const most = 4
+	var others []string
+	failed, _ := errors.AsType[*net.OpError](err)
+	for _, address := range tried {
+		if (failed == nil || failed.Addr == nil || failed.Addr.String() != address) && !slices.Contains(others, address) {
+			others = append(others, address)
+		}
+	}
+	if len(others) == 0 {
+		return err
+	}
+	more := ""
+	if n := len(others) - most; n > 0 {
+		others, more = others[:most], fmt.Sprintf(", %d more", n)
+	}
+	return fmt.Errorf("%w (also tried %s%s)", err, strings.Join(others, ", "), more)
 }
 
 // isSame reports whether a connection to an address reaches a listener on own.

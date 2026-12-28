@@ -127,3 +127,39 @@ func (s *Service) Raw(ctx context.Context, actor, id, side string, number int) (
 	}
 	return Raw{}, errSide
 }
+
+// Body returns the whole decoded body of a request or of a response, the response without a
+// side.
+func (s *Service) Body(ctx context.Context, actor, id, side string) (raw Raw, err error) {
+	if side != "" && side != sideRequest && side != sideResponse {
+		return raw, invalid("the side %q is bytes: it has no body of its own", side)
+	}
+	exchange, err := parseExchangeID(id)
+	if err != nil {
+		return raw, err
+	}
+	ctx, v, done, err := enter(ctx, s, actor, &raw, &err)
+	if err != nil {
+		return raw, err
+	}
+	defer done()
+	all, err := v.sides(ctx, exchange)
+	if err != nil {
+		return raw, wrap(err, id)
+	}
+	m := all.response
+	if side == sideRequest {
+		m = all.request
+	} else {
+		side = sideResponse
+	}
+	if m == nil {
+		return raw, &Error{Kind: KindNotFound, Message: fmt.Sprintf("%s has no %s in this project", id, side)}
+	}
+	content, _, problem := m.content()
+	raw.Data, raw.Note, raw.Cut = v.text(content, problem != "" || !m.Complete), problem, m.size > m.kept
+	if !bytes.Equal(raw.Data, content) {
+		raw.Note = strings.TrimSuffix(noteMasked+"; "+raw.Note, "; ")
+	}
+	return raw, nil
+}

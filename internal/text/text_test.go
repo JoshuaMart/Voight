@@ -240,8 +240,8 @@ func TestCuts(t *testing.T) {
 	count := 30
 	reading := &service.Reading{
 		Exchange: &service.Exchange{ID: "e3", Actor: "owner"}, Interim: &service.Interim{Count: 2, Heads: excerpt}, Leftover: excerpt,
-		Found: &count, Matches: make([]service.Match, 20), Value: excerpt,
-		Asked: service.ReadRequest{Side: "request", Grep: "it's", From: 5, JSON: "a[0]"},
+		Found: &count, Matches: []service.Match{{Side: "request", View: "head", Offset: 4, Same: 19}}, Next: 25, Value: excerpt,
+		Asked: service.ReadRequest{Side: "request", Grep: "it's", Regexp: true, Length: 9, From: 5, JSON: "a[0]"},
 	}
 	for _, test := range []struct {
 		text string
@@ -255,7 +255,8 @@ func TestCuts(t *testing.T) {
 		}},
 		{Reading(reading), []string{
 			"read on with: read e3 --interim --from 3\n", "read on with: read e3 --leftover --from 3\n",
-			`cut: 5 places left, read on with: read e3 --request --grep 'it'\''s' --from 25` + "\n",
+			"request head at offset 4, and 19 more with the same text around:\n",
+			`cut: 5 places left, read on with: read e3 --request --grep 'it'\''s' --regexp --length 9 --from 25` + "\n",
 			"read on with: read e3 --request --json-path 'a[0]' --from 3\n",
 		}},
 		{Search(&service.SearchResult{Unwritten: []string{"s4"}}), []string{"not here: the exchanges of s4"}},

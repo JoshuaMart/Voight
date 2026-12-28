@@ -2,7 +2,10 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"iter"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,12 +31,14 @@ type ReadRequest struct {
 	// View is "head" or "body".
 	View string `json:"view,omitzero"`
 	// From and Length select bytes of the view, of a side without views, or of the
-	// value found by JSON. With Grep, From is the first place to show, and with
-	// messages the number of the first one.
+	// value found by JSON. With Grep, From is the first place to show and Length how many
+	// bytes to show on each side of one. With messages, From is the number of the first.
 	From   int `json:"from,omitzero"`
 	Length int `json:"length,omitzero"`
 	// Grep looks for a text, ignoring the case of ASCII letters.
 	Grep string `json:"grep,omitzero"`
+	// Regexp says that Grep is a regular expression.
+	Regexp bool `json:"regexp,omitzero"`
 	// JSON is the path of a value in a JSON body, such as user.roles[0].
 	JSON string `json:"json,omitzero"`
 }
@@ -46,6 +51,7 @@ func (r ReadRequest) Asks() (about, what string) {
 	}
 	w.number("message", int64(r.Message))
 	w.value("grep", r.Grep)
+	w.flag("regexp", r.Regexp)
 	w.value("json", r.JSON)
 	w.number("from", int64(r.From))
 	w.number("length", int64(r.Length))
@@ -71,8 +77,12 @@ const (
 	headBudget = 2000
 	// maxLength is what a caller may ask for at once.
 	maxLength = 1 << 20
-	// maxMatches bounds those shown.
-	maxMatches = 20
+	// maxMatches bounds those shown, defaultAround is what is shown on each side of one, and
+	// maxGrepAround what a caller may ask for. A long match is cut to maxMatched.
+	maxMatches    = 20
+	defaultAround = 60
+	maxGrepAround = 2000
+	maxMatched    = 400
 	// maxChain bounds the exchanges that lead to a replay. The last one says what it
 	// replays itself.
 	maxChain = 10
@@ -103,9 +113,11 @@ type Reading struct {
 	BrowserRequest  *BrowserForm `json:"browser_request,omitzero"`
 	BrowserResponse *BrowserForm `json:"browser_response,omitzero"`
 	Messages        *Messages    `json:"messages,omitzero"`
-	// Matches are places found by Grep, and Found the number of all.
+	// Matches are places found by Grep, Found the number of all, and Next the first one
+	// left when some are.
 	Matches []Match `json:"matches,omitzero"`
 	Found   *int    `json:"found,omitzero"`
+	Next    int     `json:"next,omitzero"`
 	// Value is the one found by JSON.
 	Value *Excerpt `json:"value,omitzero"`
 
@@ -174,6 +186,9 @@ type Match struct {
 	// Message is the number of the message where the text is, for that side.
 	Message int   `json:"message,omitzero"`
 	Around  Bytes `json:"around"`
+	// Same is how many of the next places have the same bytes around: they are not
+	// repeated.
+	Same int `json:"same,omitzero"`
 }
 
 // Read returns a part of an exchange, or a sequence.
@@ -220,7 +235,11 @@ func (r *ReadRequest) check(kind byte) error {
 		return errSide
 	case r.Message != 0 && (r.Side != sideMessages || r.Message < 0 || r.Grep != ""):
 		return invalid("the number of a message, from 1, goes with the side \"messages\" and no text to find")
-	case r.Side == sideMessages && r.Message == 0 && r.Length != 0:
+	case r.Regexp && r.Grep == "":
+		return invalid("a regular expression goes in the text to find")
+	case r.Grep != "" && r.Length > maxGrepAround:
+		return invalid("%d bytes at most are shown on each side of a place", maxGrepAround)
+	case r.Side == sideMessages && r.Message == 0 && r.Length != 0 && r.Grep == "":
 		return invalid("a length needs the number of a message")
 	case asBytes && (r.View != "" || r.JSON != ""):
 		return invalid("the side %q is bytes: it has no view and no JSON", r.Side)
@@ -230,8 +249,6 @@ func (r *ReadRequest) check(kind byte) error {
 		return invalid("give one of a view, a text to find, and a JSON path")
 	case r.From < 0 || r.Length < 0 || r.Length > maxLength:
 		return invalid("the range starts at 0 or after, and has at most %d bytes", maxLength)
-	case r.Length > 0 && r.Grep != "":
-		return invalid("a text to find goes with a first place to show, and no length")
 	case (r.From > 0 || r.Length > 0) && selects == 0 && !asBytes:
 		return invalid(`a range needs a view: "head" or "body"`)
 	}
@@ -407,21 +424,75 @@ func (r *reader) view(m *message, name string, from, length int) *Message {
 	return v
 }
 
-// grep adds the places where the text is. It counts them all, and keeps some from
-// the first one asked for.
-func (v *Reading) grep(side, view string, data []byte, r ReadRequest) {
-	const around = 60
-	needle, haystack := lower([]byte(r.Grep)), lower(data)
-	for at := 0; ; at += len(needle) {
-		i := bytes.Index(haystack[at:], needle)
-		if i < 0 {
+// A finder looks for a text in the parts of an exchange, one after the other. It counts
+// all the places, and keeps some from the first one asked for.
+type finder struct {
+	to      *Reading
+	from    int
+	around  int
+	needle  []byte
+	pattern *regexp.Regexp // in place of needle
+	known   map[string]int // the place of a match in Matches, by where it is and what is around
+	budget  int
+	full    bool
+}
+
+func newFinder(to *Reading, r ReadRequest) (*finder, error) {
+	to.Matches, to.Found = []Match{}, new(int)
+	f := &finder{to: to, from: r.From, around: cmp.Or(r.Length, defaultAround), needle: lower([]byte(r.Grep)), known: map[string]int{}, budget: readBudget}
+	if r.Regexp {
+		var err error
+		if f.pattern, err = regexp.Compile("(?i)" + r.Grep); err != nil {
+			return nil, invalid("the regular expression is not valid: %s", strings.TrimPrefix(err.Error(), "error parsing regexp: "))
+		}
+	}
+	return f, nil
+}
+
+// places gives the start and the end of each match. One that is empty finds nothing.
+func (f *finder) places(data []byte) iter.Seq2[int, int] {
+	return func(yield func(int, int) bool) {
+		if f.pattern != nil {
+			for _, place := range f.pattern.FindAllIndex(data, -1) {
+				if place[0] < place[1] && !yield(place[0], place[1]) {
+					return
+				}
+			}
 			return
 		}
-		at += i
-		if *v.Found++; *v.Found > r.From && len(v.Matches) < maxMatches {
-			part := data[max(at-around, 0):min(at+len(needle)+around, len(data))]
-			v.Matches = append(v.Matches, Match{Side: side, View: view, Offset: at, Around: NewBytes(part)})
+		haystack := lower(data)
+		for at := 0; ; at += len(f.needle) {
+			i := bytes.Index(haystack[at:], f.needle)
+			if i < 0 {
+				return
+			}
+			if at += i; !yield(at, at+len(f.needle)) {
+				return
+			}
 		}
+	}
+}
+
+// look finds the text in one part.
+func (f *finder) look(side, view string, data []byte) {
+	for at, end := range f.places(data) {
+		number := *f.to.Found
+		if *f.to.Found++; number < f.from || f.full {
+			continue
+		}
+		part := data[max(at-f.around, 0):min(min(end, at+maxMatched)+f.around, len(data))]
+		key := side + " " + view + " " + string(part)
+		if same, seen := f.known[key]; seen {
+			f.to.Matches[same].Same++
+			continue
+		}
+		if len(f.to.Matches) == maxMatches || len(f.to.Matches) > 0 && f.budget < len(part) {
+			f.full, f.to.Next = true, number
+			continue
+		}
+		f.budget -= len(part)
+		f.known[key] = len(f.to.Matches)
+		f.to.Matches = append(f.to.Matches, Match{Side: side, View: view, Offset: at, Around: NewBytes(part)})
 	}
 }
 

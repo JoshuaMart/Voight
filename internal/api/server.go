@@ -192,17 +192,19 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	write(w, r, statuses[known.Kind], answer, func() string { return text.Error(known) })
 }
 
-// A RawRequest asks for a side of an exchange as it was on the wire.
+// A RawRequest asks for a side of an exchange as it was on the wire, or for its decoded
+// body with the view "body".
 type RawRequest struct {
 	ID   string `json:"id"`
 	Side string `json:"side,omitzero"` // as in a read, the response by default
+	View string `json:"view,omitzero"`
 	// Message is the number of a WebSocket message, with that side.
 	Message int `json:"message,omitzero"`
 }
 
 // Asks implements [service.Asker].
 func (r RawRequest) Asks() (about, what string) {
-	return service.ReadRequest{ID: r.ID, Side: r.Side, Message: r.Message}.Asks()
+	return service.ReadRequest{ID: r.ID, Side: r.Side, View: r.View, Message: r.Message}.Asks()
 }
 
 func raw(s *service.Service) http.Handler {
@@ -215,6 +217,12 @@ func raw(s *service.Service) http.Handler {
 			return
 		}
 		raw, err := service.Follow(r.Context(), s, actor, "raw", request, func(ctx context.Context) (service.Raw, error) {
+			switch {
+			case request.View == "body" && request.Message == 0:
+				return s.Body(ctx, actor, request.ID, request.Side)
+			case request.View != "":
+				return service.Raw{}, &service.Error{Kind: service.KindInvalid, Message: `the view is "body", without a message, or nothing for the exact bytes`}
+			}
 			return s.Raw(ctx, actor, request.ID, request.Side, request.Message)
 		})
 		if err != nil {

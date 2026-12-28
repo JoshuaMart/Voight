@@ -200,3 +200,47 @@ func TestInstructionsInClear(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// A client may turn a text that looks like JSON into JSON. Voight would take some of it for
+// its own way to write bytes, and send something else.
+func TestBodyIsText(t *testing.T) {
+	for _, tool := range tools {
+		if strings.Contains(tool.schema, `["string","object"]`) {
+			t.Errorf("%s: a client may give the text of a body as an object", tool.name)
+		}
+	}
+	called := 0
+	session := connect(t, false, func(context.Context, string, jsontext.Value) (string, error) {
+		called++
+		return "the answer", nil
+	})
+	step := func(request string) string {
+		return `{"target":"http://a","connections":[{"id":"a","protocol":"h2","steps":[{"request":` + request + `}]}]}`
+	}
+	for _, test := range []struct {
+		tool, arguments string
+		sent            bool
+	}{
+		{"send", `{"url":"http://a/","body":"{\"text\":\"hello\"}"}`, true},
+		{"send", `{"url":"http://a/","body":"aGk=","base64":true}`, true},
+		{"send", `{"url":"http://a/","body":{"text":"hello"}}`, false},
+		{"send", `{"url":"http://a/","body":{"base64":"aGk="}}`, false},
+		{"send", `{"url":"http://a/","body":{"a":1}}`, false},
+		{"send", `{"url":"http://a/","body":[1]}`, false},
+		{"send", `{"target":"http://a","raw":{"text":"hello"}}`, false},
+		{"replay", `{"id":"e1","raw":{"text":"hello"}}`, false},
+		{"replay", `{"id":"e1","edits":[{"op":"set","part":"json","name":"a","value":{"body":{"text":"hello"}}}]}`, true},
+		{"sequence", step(`{"method":"POST","path":"/","body":"a=1"}`), true},
+		{"sequence", step(`{"method":"POST","path":"/","body":{"base64":"aGk="}}`), true},
+		{"sequence", step(`{"method":"POST","path":"/","body":{"text":"hello"}}`), false},
+	} {
+		called = 0
+		r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: test.tool, Arguments: jsontext.Value(test.arguments)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := r.Content[0].(*mcp.TextContent).Text; r.IsError == test.sent || (called == 1) != test.sent || !test.sent && !strings.Contains(text, "is a text") {
+			t.Errorf("%s %s: got %q, %d calls", test.tool, test.arguments, text, called)
+		}
+	}
+}
