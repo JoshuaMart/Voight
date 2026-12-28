@@ -91,7 +91,7 @@ func escape(to, text []byte) (value []byte, size int) {
 	switch {
 	case len(text) < 2:
 	case text[0] == '%':
-		if n, ok := number(text[1:], 2, 16); ok {
+		if n, ok := number(text[1:], 2, 16, 8); ok {
 			return append(to, byte(n)), 3
 		}
 	case text[0] == '&':
@@ -108,21 +108,21 @@ func escape(to, text []byte) (value []byte, size int) {
 			digits, base = 2, 16
 		}
 		if len(name) > digits && name[0] == '#' {
-			if n, ok := number(text[1+digits:], len(name)-digits, base); ok && n <= utf8.MaxRune {
+			if n, ok := number(text[1+digits:], len(name)-digits, base, 32); ok && n <= utf8.MaxRune {
 				return utf8.AppendRune(to, rune(n)), end + 1
 			}
 		}
 	case text[1] == 'x':
-		if n, ok := number(text[2:], 2, 16); ok {
+		if n, ok := number(text[2:], 2, 16, 8); ok {
 			return append(to, byte(n)), 4
 		}
 	case text[1] == 'u':
-		n, ok := number(text[2:], 4, 16)
+		n, ok := number(text[2:], 4, 16, 16)
 		if !ok {
 			return nil, 0
 		}
 		if utf16.IsSurrogate(rune(n)) && len(text) >= 12 && text[6] == '\\' && text[7] == 'u' {
-			if low, ok := number(text[8:], 4, 16); ok {
+			if low, ok := number(text[8:], 4, 16, 16); ok {
 				return utf8.AppendRune(to, utf16.DecodeRune(rune(n), rune(low))), 12
 			}
 		}
@@ -137,10 +137,12 @@ func escape(to, text []byte) (value []byte, size int) {
 
 var entities = map[string]byte{"amp": '&', "lt": '<', "gt": '>', "quot": '"', "apos": '\''}
 
-func number(text []byte, digits, base int) (uint64, bool) {
+// number reads the digits at the start of a text, as a number of at most this many
+// bits.
+func number(text []byte, digits, base, bits int) (uint64, bool) {
 	if len(text) < digits {
 		return 0, false
 	}
-	n, err := strconv.ParseUint(string(text[:digits]), base, 32)
+	n, err := strconv.ParseUint(string(text[:digits]), base, bits)
 	return n, err == nil
 }
