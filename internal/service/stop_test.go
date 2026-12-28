@@ -22,6 +22,10 @@ func TestStopAfterFailures(t *testing.T) {
 		switch r.URL.Path {
 		case "/500":
 			w.WriteHeader(http.StatusInternalServerError)
+		case "/503":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/429":
+			w.WriteHeader(http.StatusTooManyRequests)
 		case "/cut":
 			panic(http.ErrAbortHandler)
 		case "/404":
@@ -30,14 +34,18 @@ func TestStopAfterFailures(t *testing.T) {
 	}))
 	server.Config.ErrorLog = nil
 	t.Cleanup(server.Close)
+	last := ""
 	send := func(path string) error {
-		_, err := s.Send(t.Context(), agent, SendRequest{URL: server.URL + path})
+		answer, err := s.Send(t.Context(), agent, SendRequest{URL: server.URL + path})
+		if err == nil {
+			last = answer.Stopped
+		}
 		return err
 	}
 	refused := func(err error) bool {
 		return kindOf(err) == KindNotSent && strings.Contains(err.Error(), "failed 2 times in a row") && strings.Contains(err.Error(), "configure --stop-after 2")
 	}
-	for _, path := range []string{"/500", "/500", "/500"} { // off by default
+	for _, path := range []string{"/503", "/503", "/503"} { // off by default
 		if err := send(path); err != nil {
 			t.Fatal(err)
 		}
@@ -46,14 +54,22 @@ func TestStopAfterFailures(t *testing.T) {
 	if c.StopAfter != 2 || c.Stopped != nil {
 		t.Errorf("got %+v", c)
 	}
-	for _, path := range []string{"/500", "/404", "/500", "/cut"} {
+	// A 500 is what a test gets from a program that works: it neither counts, nor starts
+	// again from zero.
+	for _, path := range []string{"/503", "/404", "/500", "/500", "/500", "/429", "/500", "/cut"} {
+		if last != "" {
+			t.Errorf("stopped before %s: %s", path, last)
+		}
 		if err := send(path); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
 	}
+	if !strings.Contains(last, "failed 2 times in a row (e9: 429, e11: no answer)") {
+		t.Errorf("the answer that stops the host says %q", last)
+	}
 	before := got.Load()
 	err := send("/")
-	if !refused(err) || !strings.Contains(err.Error(), "e6: 500, e7: no answer") {
+	if !refused(err) || !strings.Contains(err.Error(), "e9: 429, e11: no answer") {
 		t.Errorf("got %v", err)
 	}
 	// A replay, and the second send of its original, stop there too.
@@ -99,7 +115,7 @@ func TestStopAfterNoConnection(t *testing.T) {
 	}
 	url := "http://" + closed.Addr().String()
 	closed.Close()
-	if _, err := s.Send(t.Context(), agent, SendRequest{URL: url}); kindOf(err) != KindNotSent || strings.Contains(err.Error(), "in a row") {
+	if _, err := s.Send(t.Context(), agent, SendRequest{URL: url}); kindOf(err) != KindNotSent || !strings.Contains(err.Error(), "Now stopped: 127.0.0.1 failed once") {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := s.Send(t.Context(), agent, SendRequest{URL: url}); kindOf(err) != KindNotSent || !strings.Contains(err.Error(), "failed once (e1: no connection)") {

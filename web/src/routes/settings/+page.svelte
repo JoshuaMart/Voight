@@ -125,7 +125,7 @@
 				<SettingField label="Allowed" value={hosts(c.allowed)} placeholder="Every host" save={set('allowed', c.project)} />
 				<SettingField label="Excluded" value={hosts(c.excluded)} placeholder="None" save={set('excluded', c.project)} />
 				<SettingField label="Rate for each host" value={c.rate ? String(c.rate) : ''} placeholder="No limit" save={setRate(c.project)} class="w-28" after="requests per second, except those of the browser" />
-				<SettingField label="Stop a host after" value={c.stop_after ? String(c.stop_after) : ''} placeholder="Never" save={setStop(c.project)} class="w-28" after="failures in a row: no answer, or a 5xx" />
+				<SettingField label="Stop a host after" value={c.stop_after ? String(c.stop_after) : ''} placeholder="Never" save={setStop(c.project)} class="w-28" after="failures in a row: no answer, or a 429, 502, 503 or 504" />
 				{#if c.stopped}<p class="text-wait border-b border-border/60 py-2 pl-[190px]">Stopped now: {c.stopped.join(', ')}. <button class="hover:underline" onclick={() => change('stop', { stop_after: c.stop_after })}>Go on</button></p>{/if}
 				{#if c.kept_connections}<p class="text-wait border-b border-border/60 py-2 pl-[190px]">{plural(c.kept_connections, 'connection')} of the browser opened before a change and still follow{c.kept_connections === 1 ? 's' : ''} the old settings. Restart the browser to apply it to all.</p>{/if}
 			</section>

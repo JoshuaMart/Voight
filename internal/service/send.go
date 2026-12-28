@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -478,6 +479,11 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 		failed := p.notSent(recording.ID(), strings.TrimPrefix(runErr.Error(), "engine: "))
 		if unreachable(runErr) && ctx.Err() == nil {
 			p.stopper.Failed(plan.Host, failedAs(failed, "no connection"))
+			if known, ok := errors.AsType[*Error](failed); ok {
+				if reason := p.stopReason(plan.Host); reason != "" {
+					known.Message += ". Now stopped: " + reason
+				}
+			}
 		}
 		return nil, failed
 	}
@@ -491,24 +497,24 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 		return nil, err
 	}
 	for i := range answer.Exchanges {
-		switch e := &answer.Exchanges[i]; failure(&e.Exchange) {
-		case "":
-			if e.Status != 0 {
-				p.stopper.Answered(plan.Host)
-			}
-		default:
+		switch e := &answer.Exchanges[i]; {
+		case failure(&e.Exchange) != "":
 			p.stopper.Failed(plan.Host, e.ID+": "+failure(&e.Exchange))
+		case e.Status != 0 && e.Status < 500:
+			p.stopper.Answered(plan.Host)
 		}
 	}
+	answer.Stopped = p.stopReason(plan.Host)
 	answer.WaitedMS = toMillis(waited)
 	return answer, nil
 }
 
-// failure says how an exchange shows that its host does not work, or is empty: no answer
-// although the request left, or an error of the server.
+// failure says how an exchange shows that its host is in trouble, or is empty: no answer
+// although the request left, a server that cannot answer, or one that asks to slow down.
+// A 500 is no sign of it: a test gets one from a program that works.
 func failure(e *Exchange) string {
 	switch {
-	case e.Status >= 500:
+	case slices.Contains(troubles, e.Status):
 		return strconv.Itoa(e.Status)
 	case e.Status != 0 || e.NotSent != "":
 		return ""
@@ -519,6 +525,8 @@ func failure(e *Exchange) string {
 	}
 	return "" // it was stopped, or left unread
 }
+
+var troubles = []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout}
 
 // unreachable reports whether a connection failed because of the target.
 func unreachable(err error) bool {
