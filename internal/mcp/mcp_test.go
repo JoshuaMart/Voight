@@ -244,3 +244,20 @@ func TestBodyIsText(t *testing.T) {
 		}
 	}
 }
+
+// Only the tools that change and send nothing, whatever they are given, say so.
+func TestReadOnlyTools(t *testing.T) {
+	list, err := connect(t, false, nil).ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []string
+	for _, tool := range list.Tools {
+		if tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+			all = append(all, tool.Name)
+		}
+	}
+	if got := strings.Join(all, " "); got != "read search" && got != "search read" {
+		t.Errorf("got %s", got)
+	}
+}

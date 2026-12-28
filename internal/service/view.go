@@ -127,6 +127,8 @@ type Excerpt struct {
 	// or not decoded.
 	Encoding string `json:"encoding,omitzero"`
 	Problem  string `json:"problem,omitzero"`
+	// Wire is what a body took on the network, when that is not its size.
+	Wire int64 `json:"wire,omitzero"`
 }
 
 // Length is the number of bytes shown.
@@ -139,6 +141,15 @@ func (e *Excerpt) Length() int {
 
 // excerpt takes at most length bytes from an offset. It cuts between two
 // characters when it can.
+// onWire says how much of the network a body took, when it is not its size: it had chunks,
+// or it was compressed.
+func (m *message) onWire(encoding string) int64 {
+	if encoding == "" && len(m.Content()) == len(m.Body.Bytes) {
+		return 0
+	}
+	return m.size - int64(len(m.head()))
+}
+
 func excerpt(content []byte, from, length int) *Excerpt {
 	e := &Excerpt{From: min(from, len(content)), Size: len(content)}
 	part := content[e.From:]

@@ -52,7 +52,7 @@
 				{#if sitemap.error}<p class="text-muted-foreground px-4 py-3">{sitemap.error}</p>
 				{:else if sitemap.loaded && sitemap.routes.length === 0}
 					<p class="text-muted-foreground px-4 py-3">
-						{#if sitemap.asked.left === 'probed'}Every path tried so far has something.{:else if sitemap.asked.left && c?.routes}Nothing left here.{:else if Object.values(sitemap.asked).some(Boolean)}No route matches.{:else}No route yet. They come from what goes through Voight: it does not crawl.{/if}
+						{#if sitemap.asked.left === 'probed'}Every path tried so far has something.{:else if sitemap.asked.left && c?.routes}Nothing left here.{:else if Object.values(sitemap.asked).some(Boolean)}No route matches.{:else if c?.static}Only styles, scripts, images and fonts so far.{:else}No route yet. They come from what goes through Voight: it does not crawl.{/if}
 					</p>
 				{/if}
 				{#each sitemap.routes as r, i (r.scheme + r.host + r.port + r.method + r.path + r.example)}
@@ -70,6 +70,7 @@
 						{@render line(r)}
 					</button>
 				{/each}
+				{#if sitemap.loaded && c?.static && !sitemap.asked.left}<p class="text-muted-foreground px-4 py-2">{c.static} {c.static === 1 ? 'style, script, image or font is' : 'styles, scripts, images and fonts are'} not listed. Type a part of the path to see them.</p>{/if}
 				{#if sitemap.loaded && sitemap.notSent && !sitemap.asked.left}<p class="text-muted-foreground px-4 py-2">{sitemap.notSent} {sitemap.notSent === 1 ? 'request' : 'requests'} did not leave, and {sitemap.notSent === 1 ? 'counts' : 'count'} nowhere here.</p>{/if}
 			</div>
 		</ContextMenu.Trigger>

@@ -415,7 +415,7 @@ export interface Sitemap {
 	count: number;
 	/** Where to read on, absent at the end. */
 	next?: number;
-	coverage: { routes: number; probed?: number; not_replayed: number; not_called: number; parameters: number; not_tried: number };
+	coverage: { routes: number; probed?: number; static?: number; not_replayed: number; not_called: number; parameters: number; not_tried: number };
 	not_sent?: number;
 }
 

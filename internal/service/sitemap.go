@@ -80,6 +80,9 @@ type Coverage struct {
 	Routes int `json:"routes"`
 	// Probed are the routes set apart, which no other number counts.
 	Probed int `json:"probed,omitzero"`
+	// Static are the styles, scripts, images and fonts, set apart too unless a filter on
+	// the path or the type asks for them.
+	Static int `json:"static,omitzero"`
 	// NotReplayed are the routes without a replay, and NotCalled those that an identity
 	// of their host, or nobody signed in, never called.
 	NotReplayed int `json:"not_replayed"`

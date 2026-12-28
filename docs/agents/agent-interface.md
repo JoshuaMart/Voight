@@ -50,6 +50,12 @@ These have no tool, and an agent with a shell may call them:
 
 The excerpt of a response is chosen: the whole body when it is short, else the part that changed since the base, else its start. When a text body is cut, a value sent that comes back past the cut is listed with its first place there, unless the excerpt has it already: values of at least four characters from the query, the cookies, a form, or the strings at the top of a JSON object. The rest, such as another header, is found with `grep`. What a limit leaves out is counted.
 
+An answer says when a page is the same, byte for byte, as an earlier one of the same server for another path (`Store.SamePage`): many sites give one page with a 200 for any path, and `/.git/HEAD` then looks like a leak. Only successes of 100 bytes or more are compared, with the last 5,000 exchanges. A page with a value that changes is not found.
+
+A comparison leaves out the `Date` of two answers, which is the clock of the server. The body of a replay is not written when the differences have it whole.
+
+`search` and `read` are the only tools marked read-only, so a client may call them together. The others may send or change something, `compare` included.
+
 A send also gives the headers that say what serves the target (`tellingHeaders`), so that a first look at a host takes one call. A replay has none, since its comparison gives those that changed, and a sequence repeats none that stay the same.
 
 `grep` ignores the case, with `regexp` too, and looks in what the reader sees: a pattern cannot guess a masked secret. With it, `length` is what to show on each side of a place. Places with the same bytes around are one, with a count, so `next` says where to read on, and not the number shown.

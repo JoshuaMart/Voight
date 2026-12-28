@@ -41,7 +41,7 @@ func newServer(inClear bool, call Caller) *mcp.Server {
 		Instructions: text, Capabilities: &mcp.ServerCapabilities{},
 	})
 	for _, tool := range tools {
-		server.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: jsontext.Value(tool.schema)},
+		server.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: jsontext.Value(tool.schema), Annotations: hints(tool.name)},
 			func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				request := jsontext.Value(r.Params.Arguments)
 				if len(request) == 0 {
@@ -58,6 +58,16 @@ func newServer(inClear bool, call Caller) *mcp.Server {
 			})
 	}
 	return server
+}
+
+// hints tells a client which tools change nothing, so that it may call them together. The
+// others may all send or change something: compare sends for its noise, sitemap corrects
+// routes, and oob makes hooks.
+func hints(tool string) *mcp.ToolAnnotations {
+	if tool == "search" || tool == "read" {
+		return &mcp.ToolAnnotations{ReadOnlyHint: true}
+	}
+	return nil
 }
 
 // contents are the bytes that a call gives to send.

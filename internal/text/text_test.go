@@ -353,3 +353,23 @@ not listed: 4 images, styles or fonts
 		t.Errorf("got\n%s", got)
 	}
 }
+
+// The body of a replay is not written twice when the differences have it whole.
+func TestReplayWithoutRepeat(t *testing.T) {
+	text := func(s string) *string { return &s }
+	replay := func(size int) string {
+		return Replay(&service.Replay{
+			Sequence: &service.Sequence{Exchanges: []service.Answer{{
+				Exchange: service.Exchange{ID: "e2", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Status: 200, Outcome: "complete"},
+				Body:     &service.Excerpt{Content: service.NewBytes([]byte("no B\n")), Size: size}, Twin: &service.Twin{ID: "e1", Path: "/x"},
+			}}},
+			Comparison: &service.Comparison{How: compare.ByLine, Count: 1, Body: []compare.Difference{{Where: "line 1", Before: text("no A"), After: text("no B")}}},
+		})
+	}
+	if got := replay(5); strings.Count(got, "no B") != 1 || !strings.Contains(got, "same page as e1, which asked for /x: any path may get it") {
+		t.Errorf("got\n%s", got)
+	}
+	if got := replay(9); strings.Count(got, "no B") != 2 {
+		t.Errorf("a cut body stays: got\n%s", got)
+	}
+}

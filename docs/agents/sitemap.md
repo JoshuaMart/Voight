@@ -53,6 +53,8 @@ Siblings counted at one place, with one method, status, and type:
 
 A route that only tries made up, and that answered nothing but 404 or 405, is set apart (`Route.Probed`): a `DELETE` on an invoice, a guessed path. Else each guess would add to what is left to test. No number of the coverage has it but `probed`, no question lists it, and `--probed` does. It goes back among the others by itself once the browser asks for it or once something else answers, a 403 included. A try without an answer says nothing either way.
 
+Styles, scripts, images and fonts are set apart too (`Route.Static`), by their extension and the type of every answer. A filter on the path or the type lists them. One with an identifier in its path, or a parameter that does not name a version, stays in the list: `/users/7.png` is a test of access. So does one that somebody replayed.
+
 An array counts as one parameter, `items[].id`. The output says "tried", never "safe".
 
 An exchange belongs to the identities whose values its bytes have, past ones included, whoever sent it (`surface.accounts`):

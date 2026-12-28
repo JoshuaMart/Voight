@@ -184,6 +184,9 @@ func (w *writer) excerpt(what string, e *service.Excerpt, more string) {
 	if e.Encoding != "" {
 		details = append(details, "decoded from "+inline(e.Encoding))
 	}
+	if e.Wire > 0 {
+		details = append(details, size(e.Wire)+" on the wire")
+	}
 	if e.From > 0 {
 		details = append(details, fmt.Sprintf("from %d", e.From))
 	}

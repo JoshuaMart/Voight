@@ -32,6 +32,8 @@ Une requête qui n'est pas partie ne compte pas : refusée par le scope, ou cibl
 
 Un chemin ou une méthode que seuls des essais ont inventés, et qui n'a répondu que 404 ou 405, est mis à part : il ne compte pas dans ce qui reste à tester. Il revient dans la liste dès que quelque chose y répond.
 
+Les styles, scripts, images et polices sont aussi mis à part, sauf si on filtre par chemin ou par type.
+
 ## Demander ce qui reste
 
 | Question | Commande |

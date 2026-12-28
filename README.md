@@ -106,20 +106,20 @@ Any other MCP client can run `voight mcp --agent claude`. Without an agent, all 
 
 <!-- loc:start -->
 <details>
-<summary>37,327 lines of code, by part</summary>
+<summary>37,501 lines of code, by part</summary>
 
 | Part | Lines |
 | --- | ---: |
-| [History](docs/briques/historique.md) | 5,785 |
+| [History](docs/briques/historique.md) | 5,868 |
 | [Raw engine](docs/briques/moteur.md) | 4,839 |
-| [Web interface](docs/briques/ui.md) | 4,819 |
-| Shared: daemon, API, command line | 4,408 |
+| [Web interface](docs/briques/ui.md) | 4,820 |
+| Shared: daemon, API, command line | 4,434 |
+| [Repeater](docs/briques/repeater.md) | 4,295 |
 | [Live proxy](docs/briques/proxy.md) | 4,290 |
-| [Repeater](docs/briques/repeater.md) | 4,282 |
 | [Identities and masking](docs/briques/identites.md) | 3,340 |
-| [Sitemap](docs/briques/sitemap.md) | 2,204 |
+| [Sitemap](docs/briques/sitemap.md) | 2,249 |
 | [Callbacks](docs/briques/oob.md) | 1,918 |
-| [Agent interface](docs/briques/interface-agent.md) | 1,307 |
+| [Agent interface](docs/briques/interface-agent.md) | 1,313 |
 | [Scope and rate](docs/briques/scope.md) | 135 |
 
 Without tests, comments, blank lines and copied components.

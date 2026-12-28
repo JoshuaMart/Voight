@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/JoshuaMart/voight/engine"
 	"github.com/JoshuaMart/voight/internal/compare"
@@ -581,7 +582,18 @@ func (v *reader) compare(ctx context.Context, first, second int64, noise string,
 	return c, offset, nil
 }
 
-// headers compares those of two responses, name by name.
+// isTime reports whether a header has one date, as HTTP writes it. Two answers have two:
+// that is the clock of the server, and no difference between them.
+func isTime(values []string) bool {
+	if len(values) != 1 {
+		return false
+	}
+	_, err := time.Parse("Mon, 02 Jan 2006 15:04:05 GMT", values[0])
+	return err == nil
+}
+
+// headers compares those of two responses, name by name. The time of the answer is left
+// out.
 func (v *reader) headers(a, b *message) []compare.Difference {
 	type values struct{ before, after []string }
 	all := map[string]*values{}
@@ -605,7 +617,7 @@ func (v *reader) headers(a, b *message) []compare.Difference {
 	var found []compare.Difference
 	for _, name := range names {
 		n := all[name]
-		if slices.Equal(n.before, n.after) {
+		if slices.Equal(n.before, n.after) || name == "date" && isTime(n.before) && isTime(n.after) {
 			continue
 		}
 		d := compare.Difference{Where: name}

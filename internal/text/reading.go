@@ -196,5 +196,7 @@ func (w *writer) message(side string, m *service.Message, more string) {
 	}
 	if m.Body != nil {
 		w.excerpt(side+" body", m.Body, more+" --body")
+	} else if m.Empty && side == "response" {
+		w.line("empty body")
 	}
 }

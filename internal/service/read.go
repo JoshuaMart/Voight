@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"iter"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -178,7 +181,9 @@ type Message struct {
 	Body     *Excerpt `json:"body,omitzero"`
 	Size     int64    `json:"size"` // on the wire
 	Complete bool     `json:"complete"`
-	Notices  []Notice `json:"notices,omitempty"`
+	// Empty is true when the body was asked for, and there is none.
+	Empty   bool     `json:"empty,omitzero"`
+	Notices []Notice `json:"notices,omitempty"`
 }
 
 // A Match is a place where a text was found.
@@ -330,6 +335,9 @@ func (p *reader) read(ctx context.Context, id int64, r ReadRequest) (*Reading, e
 func (p *reader) jsonExcerpt(m *message, path string, from, length int) (*Excerpt, error) {
 	content, _, problem := m.content()
 	place, err := jsonValue(content, path)
+	if missing := (*jsonpath.NoField)(nil); errors.As(err, &missing) {
+		return nil, invalid("%s%s", err, among(missing.Children, p.masked(content, false).Hides))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +420,8 @@ func (p *reader) overview(ctx context.Context, s *sides, v *Reading, only string
 			budget = readBudget - headBudget
 		}
 		view := p.view(side.message, viewHead, 0, headBudget)
-		view.Body = p.view(side.message, viewBody, 0, budget).Body
+		body := p.view(side.message, viewBody, 0, budget)
+		view.Body, view.Empty = body.Body, body.Empty
 		*side.view = view
 	}
 	return nil
@@ -427,8 +436,9 @@ func (r *reader) view(m *message, name string, from, length int) *Message {
 	content, encoding, problem := r.body(m)
 	if len(content) > 0 || problem != "" {
 		v.Body = excerpt(content, from, length)
-		v.Body.Encoding, v.Body.Problem = encoding, problem
+		v.Body.Encoding, v.Body.Problem, v.Body.Wire = encoding, problem, m.onWire(encoding)
 	}
+	v.Empty = len(content) == 0 && problem == "" && m.Complete
 	return v
 }
 
@@ -516,6 +526,34 @@ func lower(data []byte) []byte {
 	return out
 }
 
+// among lists the names that an object has, in place of the one that it has not. A name that
+// touches a secret is only counted, and so is a long one: a part of it would not be known as
+// one.
+func among(children []jsonpath.Child, hides func(start, end int) bool) string {
+	const most, longest = 12, 40
+	if len(children) == 0 {
+		return ": the object is empty"
+	}
+	var names []string
+	left := 0
+	for _, c := range children {
+		switch name := strconv.Quote(c.Name); {
+		case slices.Contains(names, name):
+		case len(names) == most || len(name) > longest || hides(c.From, c.Start):
+			left++
+		default:
+			names = append(names, name)
+		}
+	}
+	switch {
+	case len(names) == 0:
+		return fmt.Sprintf(": it has %d, not shown", left)
+	case left > 0:
+		return fmt.Sprintf(": there are %s and %d more", strings.Join(names, ", "), left)
+	}
+	return ": there are " + strings.Join(names, ", ")
+}
+
 // jsonValue finds the value at a path such as user.roles[0] or
 // ["a.b"].c. The last one counts when a name comes twice, as for most
 // parsers.
@@ -526,6 +564,9 @@ func jsonValue(document []byte, path string) (place jsonpath.Place, err error) {
 	}
 	places, err := jsonpath.Find(document, steps)
 	if err != nil {
+		if missing := (*jsonpath.NoField)(nil); errors.As(err, &missing) {
+			return place, err // the caller knows which names may be shown
+		}
 		return place, invalid("%s", err)
 	}
 	return places[len(places)-1], nil

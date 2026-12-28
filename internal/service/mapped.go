@@ -62,6 +62,9 @@ func (m *mapped) list(ctx context.Context, answer *Sitemap, r SitemapRequest, ho
 		}
 		if c := &answer.Coverage; route.Probed() {
 			c.Probed++
+		} else if r.Path == "" && r.Type == "" && route.Static() {
+			c.Static++
+			continue
 		} else {
 			c.Routes++
 			c.Parameters += len(route.Params)
