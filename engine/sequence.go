@@ -25,6 +25,9 @@ type Sequence struct {
 	// Timeout bounds the whole sequence, opening included. Zero stands for
 	// [DefaultTimeout].
 	Timeout time.Duration
+	// OpenTimeout bounds the opening of the connections, TLS included, within
+	// Timeout. Zero leaves it to Timeout.
+	OpenTimeout time.Duration
 	// MaxReceived is how many bytes are kept from each connection. One that sends
 	// more is no longer read, and its reads end with [OutcomeLimit]. Zero stands
 	// for [DefaultMaxReceived].
@@ -286,6 +289,8 @@ func (s *Sequence) Check() error {
 		return invalid("no connection")
 	case s.Timeout < 0:
 		return invalid("negative timeout")
+	case s.OpenTimeout < 0:
+		return invalid("negative timeout of the opening")
 	case s.MaxReceived < 0:
 		return invalid("negative limit of bytes received")
 	}

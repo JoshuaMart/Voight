@@ -49,6 +49,9 @@ func (w *writer) routes(m *service.Sitemap) {
 	if c.Probed > 0 && (len(m.Routes) == 0 || !m.Routes[0].Probed) {
 		w.line("set apart: %d that only tries made up, all answered 404 or 405. List them with: sitemap --probed", c.Probed)
 	}
+	if c.Static > 0 {
+		w.line("set apart: %d styles, scripts, images or fonts. A filter on the path or the type lists them", c.Static)
+	}
 }
 
 func routeName(r *service.Route) string {

@@ -1,8 +1,10 @@
 package text
 
 import (
+	"slices"
 	"strings"
 
+	"github.com/JoshuaMart/voight/internal/compare"
 	"github.com/JoshuaMart/voight/internal/edit"
 	"github.com/JoshuaMart/voight/internal/service"
 )
@@ -21,8 +23,17 @@ func (w *writer) answer(a *service.Answer) {
 	if len(a.SetCookies) > 0 {
 		w.line("sets the cookies: %s", inline(strings.Join(a.SetCookies, ", ")))
 	}
+	if len(a.Headers) > 0 {
+		w.line("some headers: %s", inline(strings.Join(a.Headers, " | ")))
+	}
 	if a.Body != nil {
 		w.excerpt("body", a.Body, "read "+a.ID+" --body")
+	}
+	if a.Empty {
+		w.line("empty body")
+	}
+	if a.Twin != nil {
+		w.line("same page as %s, which asked for %s: any path may get it", a.Twin.ID, inline(a.Twin.Path))
 	}
 	for _, r := range a.Reflections {
 		if r.Around == nil {
@@ -41,8 +52,15 @@ func (w *writer) answer(a *service.Answer) {
 
 // answers writes the exchanges of a sequence.
 func (w *writer) answers(s *service.Sequence) {
+	var headers []string
 	for i := range s.Exchanges {
-		w.answer(&s.Exchanges[i])
+		a := s.Exchanges[i]
+		if slices.Equal(a.Headers, headers) {
+			a.Headers = nil // the same target says the same
+		} else {
+			headers = a.Headers
+		}
+		w.answer(&a)
 	}
 	if n := s.NotDetailed; n > 0 {
 		first := s.Exchanges[len(s.Exchanges)-n].ID
@@ -87,8 +105,25 @@ func Replay(r *service.Replay) string {
 	w.applied(r.As)
 	w.comparison(r.Comparison, false)
 	w.lost(r.Lost)
-	rest := Send(r.Sequence)
+	rest := Send(withoutRepeat(r))
 	return rest + w.String()
+}
+
+// withoutRepeat takes the body of a replay out of what is shown when the differences have
+// it whole.
+func withoutRepeat(r *service.Replay) *service.Sequence {
+	if r.Comparison == nil || len(r.Exchanges) != 1 || r.Exchanges[0].Body == nil || r.Comparison.How != compare.ByLine || len(r.Comparison.Body) != 1 {
+		return r.Sequence
+	}
+	body, after := r.Exchanges[0].Body, r.Comparison.Body[0].After
+	content, err := body.Content.Data()
+	if err != nil || after == nil || body.Size != len(content) || strings.TrimSuffix(string(content), "\n") != strings.TrimSuffix(*after, "\n") {
+		return r.Sequence
+	}
+	s := *r.Sequence
+	s.Exchanges = slices.Clone(s.Exchanges)
+	s.Exchanges[0].Body = nil
+	return &s
 }
 
 // lost writes what the conversions could not keep.

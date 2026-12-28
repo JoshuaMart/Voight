@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -70,6 +71,31 @@ func ParseField(line string) (Field, error) {
 		return Field{}, fmt.Errorf("%q is not a header such as \"Name: value\"; send raw bytes for a malformed one", line)
 	}
 	return Field{Name: name, Value: strings.TrimPrefix(value, " ")}, nil
+}
+
+// plain returns b, or the bytes that its text has in base64 when encoded is true. The text
+// alone cannot say so: a body such as {"base64":"aGk="} is also one to send.
+func (b *Bytes) plain(encoded bool) (*Bytes, error) {
+	if !encoded || b == nil {
+		return b, nil
+	}
+	if b.Text == nil || b.Base64 != nil {
+		return nil, errors.New(`with "base64", give the bytes as one text in base64`)
+	}
+	data, err := base64.StdEncoding.DecodeString(*b.Text)
+	if err != nil {
+		return nil, fmt.Errorf("not valid base64: %w", err)
+	}
+	return &Bytes{Base64: data}, nil
+}
+
+// decoded is Data, of a text in base64 when encoded is true.
+func (b *Bytes) decoded(encoded bool) ([]byte, error) {
+	plain, err := b.plain(encoded)
+	if err != nil {
+		return nil, err
+	}
+	return plain.Data()
 }
 
 // NewBytes picks the form that keeps every byte.

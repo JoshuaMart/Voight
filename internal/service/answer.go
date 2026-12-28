@@ -24,10 +24,17 @@ type Answer struct {
 	RequestNotices  []Notice `json:"request_notices,omitempty"`
 	ResponseNotices []Notice `json:"response_notices,omitempty"`
 	Body            *Excerpt `json:"body,omitzero"`
+	// Empty is true when the response could have a body, and has none.
+	Empty bool `json:"empty,omitzero"`
+	// Twin is an exchange that got the same page for another path.
+	Twin *Twin `json:"twin,omitzero"`
 	// Location is where a redirection leads: it is never followed. SetCookies are
 	// the names of the cookies that the response sets.
 	Location   string   `json:"location,omitzero"`
 	SetCookies []string `json:"set_cookies,omitempty"`
+	// Headers are those of the response that tell what serves it, as "Name: value". A
+	// replay has none: its comparison gives those that changed.
+	Headers []string `json:"headers,omitempty"`
 	// Secrets are the names replaced by their values in what was sent, such as
 	// {{e412.cookie}}. RequestBodySize is then the real one, to check a length.
 	Secrets         []string `json:"secrets,omitempty"`
@@ -41,6 +48,13 @@ type Answer struct {
 	Reflections []Reflection `json:"reflections,omitempty"`
 	// ReflectionsCut says what Reflections lacks, if anything.
 	ReflectionsCut string `json:"reflections_cut,omitzero"`
+}
+
+// A Twin is an earlier exchange of the same server that got the same bytes, with a success,
+// for another path. One page may then be the answer to any path.
+type Twin struct {
+	ID   string `json:"id" mask:"-"`
+	Path string `json:"path"`
 }
 
 // A Reflection is a value of the request found in the body of the response. The
@@ -80,7 +94,7 @@ func (v *reader) leftoverExcerpt(l *store.Leftover, from, length int) *Excerpt {
 // detail adds the notices and a part of the body: all of it when it is short, else
 // from an offset.
 func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from int) error {
-	a.Reflections, a.ReflectionsCut = nil, ""
+	a.Reflections, a.ReflectionsCut, a.Headers, a.Twin = nil, "", nil, nil
 	responses, err := p.store.Responses(ctx, id)
 	if err != nil {
 		return err
@@ -118,9 +132,20 @@ func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from i
 			a.SetCookies = append(a.SetCookies, string(p.text([]byte(name), false)))
 		}
 	}
+	if a.Base == "" {
+		for _, name := range tellingHeaders {
+			if found := resp.Lookup(name); len(found) > 0 {
+				a.Headers = append(a.Headers, name+": "+within(string(p.text(found[0].Value.Bytes, false)), maxHeaderShown))
+			}
+		}
+	}
 	content, encoding, problem := p.body(resp)
 	if len(content) == 0 {
+		a.Empty = problem == "" && resp.Complete && a.Status != 204 && a.Status != 304 && a.Method != "HEAD"
 		return nil
+	}
+	if a.Twin, err = p.twin(ctx, id, responses); err != nil {
+		return err
 	}
 	if from > len(content)-budget {
 		from = max(0, len(content)-budget) // nothing is gained by showing less
@@ -129,17 +154,42 @@ func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from i
 		from--
 	}
 	a.Body = excerpt(content, from, budget)
-	a.Body.Encoding, a.Body.Problem = encoding, problem
+	a.Body.Encoding, a.Body.Problem, a.Body.Wire = encoding, problem, resp.onWire(encoding)
 	if req != nil && a.Body.Binary == "" && a.Body.Length() < len(content) {
 		a.Reflections, a.ReflectionsCut = reflections(p.sentValues(req), content, from, from+a.Body.Length())
 	}
 	return nil
 }
 
+// minTwin is the size from which two equal bodies mean something: many short ones are the
+// same, such as "[]".
+const minTwin = 100
+
+// twin looks for the page of an exchange among the earlier ones of its server.
+func (p *reader) twin(ctx context.Context, id int64, responses []store.Response) (*Twin, error) {
+	last := &responses[len(responses)-1]
+	if last.Interim || last.Blob == 0 || last.BodySize < minTwin {
+		return nil, nil
+	}
+	found, err := p.store.SamePage(ctx, id, last.Blob)
+	if err != nil || found == nil {
+		return nil, err
+	}
+	return &Twin{ID: exchangeID(found.ID), Path: within(string(p.text([]byte(found.Path), false)), maxHeaderShown)}, nil
+}
+
 const (
-	maxLocation   = 400
-	maxSetCookies = 20
+	maxLocation    = 400
+	maxSetCookies  = 20
+	maxHeaderShown = 120
 )
+
+// tellingHeaders are those that say what a target is, and whom it lets in. The type, the
+// redirection and the cookies are given apart.
+var tellingHeaders = []string{
+	"Server", "Via", "X-Powered-By", "X-AspNet-Version", "X-AspNetMvc-Version", "X-Generator", "WWW-Authenticate", "Allow",
+	"Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Content-Security-Policy",
+}
 
 // reflections finds the values that the part shown does not have, once each. cut
 // says what is left out.

@@ -26,6 +26,10 @@ the body, as it is
 - `Patch.SetBody` moves a `content-length` only when it was right before, and adds none: the stream ends the body, so a wrong one is the test (H2.CL).
 - In a request given as a method, a path and headers, a pseudo-header or `Host` replaces the one made from the URL. A repeated one, or a `Host` beside an `:authority`, leaves as another field.
 
+## A target without HTTP/2
+
+The engine offers `h2` alone. A target may then choose nothing, end the handshake, or choose `http/1.1`, which was not offered. The three give the same error, "the target does not speak HTTP/2". `crypto/tls` has only texts for the last two, so `refusesProtocol` compares them, and `TestTargetWithoutHTTP2` fails when Go changes one.
+
 ## Frames
 
 Use the `Framer` and `hpack` of `golang.org/x/net/http2`, never its `Transport`.

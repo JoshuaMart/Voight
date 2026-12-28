@@ -38,7 +38,7 @@ Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne conna
 
 | Réglage | Par défaut |
 | --- | --- |
-| Réponse à un envoi simple ou à un rejeu | 10 secondes, puis Voight rend ce qu'il a reçu. `--timeout` le change |
+| Envoi simple ou rejeu | 10 secondes pour ouvrir la connexion, puis 10 pour la réponse, et Voight rend ce qu'il a reçu. `--timeout` change les deux, avec au moins une seconde pour l'ouverture |
 | Lecture ou attente dans une séquence | Le délai de la séquence |
 | Séquence entière, ouverture comprise | 30 secondes |
 | Octets gardés par connexion | 64 Mo, puis la lecture s'arrête et le dit |

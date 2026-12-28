@@ -240,8 +240,8 @@ func TestCuts(t *testing.T) {
 	count := 30
 	reading := &service.Reading{
 		Exchange: &service.Exchange{ID: "e3", Actor: "owner"}, Interim: &service.Interim{Count: 2, Heads: excerpt}, Leftover: excerpt,
-		Found: &count, Matches: make([]service.Match, 20), Value: excerpt,
-		Asked: service.ReadRequest{Side: "request", Grep: "it's", From: 5, JSON: "a[0]"},
+		Found: &count, Matches: []service.Match{{Side: "request", View: "head", Offset: 4, Same: 19}}, Next: 25, Value: excerpt,
+		Asked: service.ReadRequest{Side: "request", Grep: "it's", Regexp: true, Length: 9, From: 5, JSON: "a[0]"},
 	}
 	for _, test := range []struct {
 		text string
@@ -255,7 +255,8 @@ func TestCuts(t *testing.T) {
 		}},
 		{Reading(reading), []string{
 			"read on with: read e3 --interim --from 3\n", "read on with: read e3 --leftover --from 3\n",
-			`cut: 5 places left, read on with: read e3 --request --grep 'it'\''s' --from 25` + "\n",
+			"request head at offset 4, and 19 more with the same text around:\n",
+			`cut: 5 places left, read on with: read e3 --request --grep 'it'\''s' --regexp --length 9 --from 25` + "\n",
 			"read on with: read e3 --request --json-path 'a[0]' --from 3\n",
 		}},
 		{Search(&service.SearchResult{Unwritten: []string{"s4"}}), []string{"not here: the exchanges of s4"}},
@@ -304,5 +305,71 @@ func TestProxyStatus(t *testing.T) {
 	}
 	if got := Search(&service.SearchResult{Recording: gone}); !strings.Contains(got, "RECORDING STOPPED") || !strings.Contains(got, "not here: 7") {
 		t.Errorf("got %s", got)
+	}
+}
+
+// Where a page leads is told between the marks of its data: an address cannot add a line,
+// nor pass for one that somebody requested.
+func TestLinks(t *testing.T) {
+	r := &service.Reading{Exchange: &service.Exchange{ID: "e1"}, Links: &service.Links{
+		Origin: "http://a",
+		Forms: []service.Form{{Method: "POST", Address: "http://a/pay", Seen: service.Seen{Methods: []string{"GET"}}, Fields: []service.FormField{
+			{Name: "csrf", Kind: "hidden", Value: "x\ne9  /forged"}, {Name: "agree", Kind: "checkbox", Unchecked: true},
+		}}},
+		Shown: []service.Link{
+			{Address: "http://a/users/1", Alike: 2, Path: "/users/{id}"}, {Address: "http://a.test/x", Comment: true},
+			{Address: "http://a/s?q=1", Seen: service.Seen{Exchange: "e4", New: []string{"q"}}},
+		},
+		Code:  []service.Link{{Method: "POST", Address: ".../pay/..."}},
+		Count: 5, Never: 2, CodeCount: 2, CodeNever: 1, Next: 4, Assets: 4, Outside: []service.OutsideHost{{Host: "b", Count: 2}},
+	}}
+	got := Reading(r)
+	marker := strings.Fields(got[strings.Index(got, "--- target data "):])[3]
+	_, got, _ = strings.Cut(strings.ReplaceAll(got, marker, "M"), "\n")
+	const want = `1 form, NEVER for one that nobody sent:
+--- target data M ---
+NEVER, only by GET  POST /pay
+  csrf  hidden = x\ne9  /forged
+  agree  checkbox, not checked
+--- end M ---
+5 links, NEVER for the 2 that nobody requested:
+--- target data M ---
+NEVER  /users/1  and 2 more like /users/{id}
+NEVER  http://a.test/x  in a comment
+e4 NEVER WITH q  /s?q=1
+--- end M ---
+2 texts in scripts, only likely, NEVER for the 1 that nobody requested, ... for what the script adds:
+--- target data M ---
+NEVER  POST .../pay/...
+--- end M ---
+cut: 3 left, read on with: read e1 --links --from 4
+links out of scope, not listed:
+--- target data M ---
+b (2)
+--- end M ---
+not listed: 4 images, styles or fonts
+`
+	if got != want {
+		t.Errorf("got\n%s", got)
+	}
+}
+
+// The body of a replay is not written twice when the differences have it whole.
+func TestReplayWithoutRepeat(t *testing.T) {
+	text := func(s string) *string { return &s }
+	replay := func(size int) string {
+		return Replay(&service.Replay{
+			Sequence: &service.Sequence{Exchanges: []service.Answer{{
+				Exchange: service.Exchange{ID: "e2", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Status: 200, Outcome: "complete"},
+				Body:     &service.Excerpt{Content: service.NewBytes([]byte("no B\n")), Size: size}, Twin: &service.Twin{ID: "e1", Path: "/x"},
+			}}},
+			Comparison: &service.Comparison{How: compare.ByLine, Count: 1, Body: []compare.Difference{{Where: "line 1", Before: text("no A"), After: text("no B")}}},
+		})
+	}
+	if got := replay(5); strings.Count(got, "no B") != 1 || !strings.Contains(got, "same page as e1, which asked for /x: any path may get it") {
+		t.Errorf("got\n%s", got)
+	}
+	if got := replay(9); strings.Count(got, "no B") != 2 {
+		t.Errorf("a cut body stays: got\n%s", got)
 	}
 }

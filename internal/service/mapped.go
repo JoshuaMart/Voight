@@ -37,7 +37,7 @@ func (m *mapped) list(ctx context.Context, answer *Sitemap, r SitemapRequest, ho
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if host != "" && !scope.Match(host, route.Origin.Host) || r.Method != "" && !strings.EqualFold(m.secrets.String(route.Method), r.Method) {
+		if !m.asked(route.Origin.Host, route.Method, host, r.Method) {
 			continue
 		}
 		if r.Type != "" && !slices.ContainsFunc(route.Types, func(t string) bool { return has(t, r.Type) }) {
@@ -62,6 +62,9 @@ func (m *mapped) list(ctx context.Context, answer *Sitemap, r SitemapRequest, ho
 		}
 		if c := &answer.Coverage; route.Probed() {
 			c.Probed++
+		} else if r.Path == "" && r.Type == "" && route.Static() {
+			c.Static++
+			continue
 		} else {
 			c.Routes++
 			c.Parameters += len(route.Params)
@@ -94,6 +97,12 @@ func (m *mapped) list(ctx context.Context, answer *Sitemap, r SitemapRequest, ho
 		answer.Routes = append(answer.Routes, *line)
 	}
 	return nil
+}
+
+// asked reports whether the filters on the host and the method, when given, keep a request.
+func (m *mapped) asked(host, method, wantedHost, wantedMethod string) bool {
+	return (wantedHost == "" || scope.Match(wantedHost, host)) &&
+		(wantedMethod == "" || strings.EqualFold(m.secrets.String(method), wantedMethod))
 }
 
 func (m *mapped) replays(r *sitemap.Route) int {

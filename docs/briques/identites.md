@@ -32,6 +32,8 @@ Un nom, jamais une valeur. Dans tout ce qu'il lit, le secret est remplacé par u
 
 Avant même que tu crées une identité, les cookies et l'en-tête `Authorization` sont masqués pour l'agent : il voit le nom du cookie, pas sa valeur. Un jeton placé ailleurs, dans un autre en-tête ou dans un corps, n'est masqué qu'une fois déclaré dans une identité, y compris dans ce qui était déjà enregistré.
 
+Un jeton CSRF reste donc lisible dans une page : sans la session, il ne sert à rien. L'agent peut aussi l'utiliser sans le lire, avec `{{e500.field.csrf}}` : la valeur du champ `csrf` dans la page de `e500`. C'est utile quand le jeton change à chaque page.
+
 Deux sessions différentes ont deux étiquettes, pour que l'agent les distingue. Toi, tu vois toujours tout en clair.
 
 Un cookie n'est pas toujours un secret. Voici ce que l'agent peut lire :

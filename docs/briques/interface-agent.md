@@ -11,7 +11,7 @@ L'agent passe par le MCP (Claude Code, Pi) ou par la ligne de commande. Les outi
 | Outil | Sert à |
 | --- | --- |
 | Rechercher | Trouver des échanges dans l'historique |
-| Lire | Voir une partie d'un échange : en-têtes, extrait, champ JSON |
+| Lire | Voir une partie d'un échange : en-têtes, extrait, champ JSON, liens d'une page ou d'un script, formulaires, ou les endroits où se trouve un texte ou une expression régulière |
 | Rejouer | Reprendre un échange en changeant quelque chose |
 | Envoyer | Partir d'une requête écrite à la main |
 | Séquence | Smuggling, race conditions |
@@ -36,6 +36,8 @@ La commande crée le jeton de l'agent et affiche la ligne à lancer pour Claude 
 Un agent qui passe par le terminal règle `VOIGHT_AGENT=claude` : ses commandes portent alors son nom, et les secrets y sont masqués. Sans ce réglage, il est toi, et il voit tout. Un agent peut aussi [lire les secrets en clair](identites.md#un-agent-en-clair), si tu le choisis.
 
 ## Des réponses courtes
+
+Un premier envoi montre aussi les en-têtes qui décrivent le serveur, comme `Server` ou `X-Powered-By`.
 
 Après un rejeu, l'agent ne reçoit pas la page entière. Il reçoit l'identifiant, le statut, la taille, le temps, un court extrait, et ce qui a changé par rapport à l'original. S'il a besoin du reste, il le lit par morceaux ou y cherche un texte.
 

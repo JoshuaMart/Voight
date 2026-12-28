@@ -53,6 +53,7 @@ describe('what is typed', () => {
 	it('leaves the encoding of a secret to the daemon', () => {
 		expect(valueFor('query', '{{bob.cookie}}')).toEqual({ value: '{{bob.cookie}}' });
 		expect(valueFor('json', '"{{bob.token.csrf}}"')).toEqual({ value: '{{bob.token.csrf}}' });
+		expect(valueFor('json', '"{{e5.field.csrf}}"')).toEqual({ value: '{{e5.field.csrf}}' });
 	});
 });
 

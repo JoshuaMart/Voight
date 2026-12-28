@@ -128,6 +128,14 @@ func segments(target string) []string {
 	return strings.Split(target[start:end], "/")
 }
 
+// Shape returns the template of the path of a target by the shapes of its segments alone.
+func Shape(target string) (t Template) {
+	for _, s := range segments(target) {
+		t = append(t, read(s))
+	}
+	return t
+}
+
 var (
 	digits = regexp.MustCompile(`^[0-9]+$`)
 	uuid   = regexp.MustCompile(`^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)

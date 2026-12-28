@@ -135,7 +135,7 @@ func responsesFlag(flags *flag.FlagSet, to *int) {
 }
 
 func timeoutFlag(flags *flag.FlagSet) *time.Duration {
-	return flags.Duration("timeout", 0, "how long to wait for them, 10s by default")
+	return flags.Duration("timeout", 0, "how long to wait for the connection, then for the responses, 10s each by default")
 }
 
 const literalHelp = "send the names that a value replaces, such as {{e412.cookie}} or {{oob}}, as they are"

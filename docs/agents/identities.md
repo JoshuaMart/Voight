@@ -53,7 +53,10 @@ A credential replaced or removed keeps its row: its value stays masked.
 | `{{e412.cookie.session}}`, `{{e412.set-cookie.session}}` | The value of one |
 | `{{e412.authorization}}`, `{{e412.proxy-authorization}}` | The whole header, its scheme included |
 | `{{e412.header.X-Key}}` | Any header of the request |
+| `{{e412.field.csrf}}` | A field of the page in the response of `e412`: an input, a select, a text area, or a `<meta>` tag. An error when several of this name have other values |
 | `{{bob.token.csrf}}` | A token, for an identity only |
+
+A token against forged requests stays readable in a page until an identity declares its name. Every later page then hides it, and `{{bob.token.csrf}}` is still the first value: `{{e500.field.csrf}}` gives that of the last page.
 
 For the same reason, the replay to another host of an agent that is not in clear is refused while the request still has a secret in it, its body read without its chunks and its compression.
 

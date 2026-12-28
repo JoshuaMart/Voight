@@ -76,34 +76,37 @@ func (s *sides) main(v *Reading) []mainSide {
 
 // grepSides finds a text in all of the sides, or in the one asked for.
 func (p *reader) grepSides(ctx context.Context, s *sides, v *Reading, r ReadRequest) error {
-	v.Matches, v.Found = []Match{}, new(int)
+	f, err := newFinder(v, r)
+	if err != nil {
+		return err
+	}
 	wanted := func(side string) bool { return r.Side == "" || r.Side == side }
 	for _, side := range s.main(v) {
 		if wanted(side.name) {
 			content, _, _ := p.body(side.message)
-			v.grep(side.name, viewHead, p.head(side.message), r)
-			v.grep(side.name, viewBody, content, r)
+			f.look(side.name, viewHead, p.head(side.message))
+			f.look(side.name, viewBody, content)
 		}
 	}
 	if s.interim != nil && wanted(sideInterim) {
-		v.grep(sideInterim, "", s.interim.bytes, r)
+		f.look(sideInterim, "", s.interim.bytes)
 	}
 	if s.leftover != nil && wanted(sideLeftover) {
 		data, _ := p.leftover(s.leftover)
-		v.grep(sideLeftover, "", data, r)
+		f.look(sideLeftover, "", data)
 	}
 	if s.sent != nil && wanted(sideBrowserRequest) {
-		v.grep(sideBrowserRequest, "", p.form(s.sent, false), r)
+		f.look(sideBrowserRequest, "", p.form(s.sent, false))
 	}
 	if s.received != nil && wanted(sideBrowserResponse) {
-		v.grep(sideBrowserResponse, "", p.form(s.received, true), r)
+		f.look(sideBrowserResponse, "", p.form(s.received, true))
 	}
 	if s.messages == 0 || !wanted(sideMessages) {
 		return nil
 	}
 	return p.store.Messages(ctx, s.exchange.ID, 1, func(m store.Message) bool {
 		shown := len(v.Matches)
-		v.grep(sideMessages, "", p.messageData(m), r)
+		f.look(sideMessages, "", p.messageData(m))
 		for i := range v.Matches[shown:] {
 			v.Matches[shown+i].Message = m.Number
 		}

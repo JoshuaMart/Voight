@@ -225,6 +225,18 @@ func TestSitemapCountsWhatLeft(t *testing.T) {
 	if m.NotSent != 2 {
 		t.Errorf("%d did not leave", m.NotSent)
 	}
+	// The filters hold for them too. They have no route, so no path nor type to compare.
+	for _, test := range []struct {
+		r    SitemapRequest
+		want int
+	}{
+		{SitemapRequest{Host: "127.0.0.1"}, 2}, {SitemapRequest{Host: "other.test"}, 0}, {SitemapRequest{Method: "post"}, 2}, {SitemapRequest{Method: "GET"}, 0},
+		{SitemapRequest{Path: "echo"}, 0}, {SitemapRequest{Type: "html"}, 0}, {SitemapRequest{ID: "e1"}, 0},
+	} {
+		if got := mustMap(t, s, Owner, test.r).NotSent; got != test.want {
+			t.Errorf("%+v: %d did not leave, not %d", test.r, got, test.want)
+		}
+	}
 	// An identity has all read again, and changes nothing to it.
 	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{{Name: "bob", From: "e1", Take: []string{"form.name"}}}})
 	if again := mustMap(t, s, Owner, SitemapRequest{}); again.NotSent != 2 || again.Routes[0].Replays != 1 {
@@ -629,7 +641,7 @@ func TestSurfaceKeepsWhatItCouldNotRead(t *testing.T) {
 	mustMap(t, s, Owner, SitemapRequest{})
 	x := &s.project.surface
 	// As if the replay had been seen on its way.
-	x.open[2], x.kept[2] = true, []string{Anonymous}
+	x.open[2], x.kept[2] = true, kept{as: []string{Anonymous}, open: true}
 	clear(x.recent)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -643,7 +655,7 @@ func TestSurfaceKeepsWhatItCouldNotRead(t *testing.T) {
 	if err := read(canceled); err == nil {
 		t.Fatal("the original was read for a caller that left")
 	}
-	if !x.open[2] || x.kept[2] == nil {
+	if _, held := x.kept[2]; !x.open[2] || !held {
 		t.Errorf("the exchange is lost: %v, %v", x.open, x.kept)
 	}
 	if err := read(t.Context()); err != nil || len(x.open)+len(x.kept) != 0 {
@@ -736,6 +748,13 @@ func TestWhoMadeARequest(t *testing.T) {
 		{"?csrf=another-token-0123", "A: b", Anonymous},
 		{"?token=42", "A: b", Anonymous}, // it may be that of anything
 		{"", "Cookie: csrftoken=zyxwvutsrqponmlkjihgfedcba", Anonymous},
+		// Cookies that measure an audience are nobody's, unless their value is not the usual one.
+		{"", "Cookie: _ga=GA1.2.1234567890.1700000000; _ga_AB12CD34EF=GS2.1.s1700000000$o1$g0$t1700000000$j60$l0$h0", Anonymous},
+		{"", "Cookie: _parsely_session={%22sid%22:1%2C%22surl%22:%22a%22}; _parsely_visitor={%22id%22:%22pid=0123456789%22}", Anonymous},
+		{"", "Cookie: _ga=GA1.2.1234567890.1700000000; session=somebody", "undeclared"},
+		{"", "Cookie: _ga=0123456789abcdef0123", "undeclared"},
+		{"", "Cookie: _parsely_session=0123456789", "undeclared"},
+		{"", "Cookie: _ga_session=GS2.1.s1700000000$o1$g0", "undeclared"},
 	} {
 		id := mustSend(t, s, rawRequest(l.Target, "GET /"+test.query+" HTTP/1.1\r\nHost: a\r\n"+test.header+"\r\n\r\n")).Exchanges[0].ID
 		var made []string
@@ -752,6 +771,24 @@ func TestWhoMadeARequest(t *testing.T) {
 	id := mustSend(t, s, rawRequest(l.Target, "GET /seen HTTP/1.1\r\nHost: a\r\nCookie: seen=0123456789abcdef\r\n\r\n")).Exchanges[0].ID
 	mustReplay(t, s, ReplayRequest{ID: id, As: []string{Anonymous}})
 	if got := routesOf(mustMap(t, s, Owner, SitemapRequest{Path: "/seen"})); !strings.Contains(got, "| anonymous:[200] undeclared:[200] |") {
+		t.Errorf("got %s", got)
+	}
+}
+
+// Two accounts made in one browser share its cookies that measure an audience. A request
+// with these alone is from neither.
+func TestAnalyticsTellNobody(t *testing.T) {
+	s := newTest(t)
+	const ga = "_ga=GA1.2.1234567890.1700000000"
+	here := []string{"127.0.0.1"}
+	mustConfigure(t, s, ConfigureRequest{Identities: []IdentityRequest{
+		{Name: "alice", Hosts: here, Cookies: []string{ga, "who=alice-0123456789abcdef"}}, {Name: "bob", Hosts: here, Cookies: []string{ga, "who=bob-0123456789abcdef"}},
+	}})
+	l := newLab(t, response("", "ok"))
+	for _, cookies := range []string{ga, ga + "; who=bob-0123456789abcdef"} {
+		mustSend(t, s, rawRequest(l.Target, "GET / HTTP/1.1\r\nHost: a\r\nCookie: "+cookies+"\r\n\r\n"))
+	}
+	if got := who(t, s, "alice", "bob", Anonymous, "undeclared"); got != "bob: e2, anonymous: e1" {
 		t.Errorf("got %s", got)
 	}
 }

@@ -166,10 +166,19 @@ func (s Step) pick(kind byte, children []Child) ([]Child, error) {
 		}
 	}
 	if len(found) == 0 {
-		return nil, errors.New("no field named " + strconv.Quote(s.Name))
+		return nil, &NoField{Name: s.Name, Children: children}
 	}
 	return found, nil
 }
+
+// A NoField is the error of a name that an object has not. Its text does not give the
+// names that are there: they may be secrets, which only the caller knows.
+type NoField struct {
+	Name     string
+	Children []Child
+}
+
+func (e *NoField) Error() string { return "no field named " + strconv.Quote(e.Name) }
 
 // A Child is a member of an object, or an item of an array, without a name.
 type Child struct {

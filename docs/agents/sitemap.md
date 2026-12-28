@@ -49,9 +49,11 @@ Siblings counted at one place, with one method, status, and type:
 | What counts | Another value at the place of the parameter, or a parameter that the original lacks |
 | What does not | A removed parameter, the same value moved by a conversion, the authentication that `as` puts, and a header or a cookie: these are listed with the replays |
 | A request without a base | No try: nothing says what it differs from. It is counted apart, as written |
-| A request that did not leave | Nothing, only counted. After a crash, one that may not have left is not known to have |
+| A request that did not leave | Nothing, only counted, under the filters on the host and the method. It has no route: a filter on the path or the type leaves the count out. After a crash, one that may not have left is not known to have |
 
 A route that only tries made up, and that answered nothing but 404 or 405, is set apart (`Route.Probed`): a `DELETE` on an invoice, a guessed path. Else each guess would add to what is left to test. No number of the coverage has it but `probed`, no question lists it, and `--probed` does. It goes back among the others by itself once the browser asks for it or once something else answers, a 403 included. A try without an answer says nothing either way.
+
+Styles, scripts, images and fonts are set apart too (`Route.Static`), by their extension and the type of every answer. A filter on the path or the type lists them. One with an identifier in its path, or a parameter that does not name a version, stays in the list: `/users/7.png` is a test of access. So does one that somebody replayed.
 
 An array counts as one parameter, `items[].id`. The output says "tried", never "safe".
 
@@ -65,6 +67,7 @@ An exchange belongs to the identities whose values its bytes have, past ones inc
 | Several identities have the value that tells them | All of them, unless it is a short one: nobody then |
 | Something looks like a session, and no identity declares it | `undeclared`: declare it, and the whole history follows |
 | A token against forged requests alone, or an empty session | `anonymous`: anybody gets the first, and the second is over |
+| A cookie that measures an audience, by its name and the format of its value (`edit.Analytics`) | It says nothing, declared or not. Both have to match: a session taken for one would hide that nobody tried the route without an account |
 | The identity was removed | Its requests are nobody's again |
 
 A search `as` an identity goes by the same rule, and has the requests that did not leave too (`project.madeAs`). `sequence.sent_as` keeps what a replay was asked as. Only `anonymous` is used here: a cookie that stays may look like a session.

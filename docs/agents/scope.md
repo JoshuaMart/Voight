@@ -26,6 +26,7 @@ A change of scope applies to new connections. It neither cuts an open tunnel nor
 - Voight's own ports are refused whatever the scope, to the browser too ([Local API](structure.md#local-api)). The dialer checks the address once resolved, since any name may lead there.
 - A Unicode name is checked, recorded, and dialed in the same Punycode form.
 - Record the address used: a name may resolve to another one the next time.
+- The dialer of Go gives the error of one address, whatever it tried. `alsoTried` adds the others, or an agent takes them for not tried.
 
 ## Rate
 

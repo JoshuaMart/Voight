@@ -214,6 +214,19 @@ func TestCommands(t *testing.T) {
 	}
 	out, _ = d.voight(0, "", "read", "--grep", "needle", "e1")
 	contains(t, out, "found 1 times", "response body at offset 4")
+	saved := filepath.Join(t.TempDir(), "body")
+	out, _ = d.voight(0, "", "read", "e1", "--body", "--out", saved)
+	contains(t, out, "bytes written to "+saved)
+	content, err := os.ReadFile(saved)
+	if info, _ := os.Stat(saved); err != nil || !strings.Contains(string(content), "needle") || info.Mode().Perm() != 0o600 {
+		t.Errorf("got %q, %v", content, err)
+	}
+	d.voight(1, "", "read", "e1", "--body", "--out", saved) // it exists
+	d.voight(2, "", "read", "e1", "--out", saved)
+	d.voight(2, "", "read", "e1", "--body", "--from", "2", "--out", saved)
+	if out, _ = d.voight(0, "", "read", "e1", "--body", "--out", "-"); out != string(content) {
+		t.Errorf("got %q", out)
+	}
 	d.voight(0, "", "note", "e1", "--tag", "x,y", "--", "--odd text")
 	out, _ = d.voight(0, "", "read", "e1")
 	contains(t, out, "[x, y]", "--odd text")
@@ -249,6 +262,8 @@ func TestCommands(t *testing.T) {
 			t.Errorf("voight %v does not say what is wrong", args)
 		}
 	}
+	_, failure := d.voight(2, "", "read", "e1", "--response", "--body", "--raw")
+	contains(t, failure, "leave out --body")
 	d.voight(1, `{"targt":{}}`, "sequence", "-")
 	out, _ = d.voight(0, "", "help")
 	contains(t, out, "voight serve")
@@ -259,7 +274,7 @@ func TestCommands(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d.home, "daemon.json")); err == nil {
 		t.Error("the daemon left its address behind")
 	}
-	_, failure := d.voight(1, "", "search")
+	_, failure = d.voight(1, "", "search")
 	contains(t, failure, "not running")
 	d = start(t, d.home)
 	contains(t, d.log.String(), "Project     second")
@@ -450,7 +465,8 @@ func TestReadOn(t *testing.T) {
 	contains(t, out, "hint-end")
 	out, _ = d.voight(0, "", "read", "e1", "--grep", "AA")
 	contains(t, out, "leftover at offset 41", "cut: 480 places left, read on with: read e1 --grep AA --from 20")
-	d.voight(0, "", "read", "e1", "--grep", "AA", "--from", "20")
+	out, _ = d.voight(0, "", "read", "e1", "--grep", "AA", "--from", "20")
+	contains(t, out, "found 500 times", " more with the same text around:")
 	out, _ = d.voight(0, "", "search", "needle", "--in", "response")
 	contains(t, out, "e1  GET ")
 	d.voight(2, "", "read", "e1", "--leftover", "--head")

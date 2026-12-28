@@ -38,13 +38,17 @@ type SendRequest struct {
 	Headers []Field `json:"headers,omitzero"`
 	Body    *Bytes  `json:"body,omitzero"`
 
+	// Base64 says that the text of Raw or Body is in base64.
+	Base64 bool `json:"base64,omitzero"`
+
 	// Protocol is "http/1.1", the default, or "h2". In HTTP/2, the headers are fields
 	// with their names in lower case, and Raw is a listing: see [engine.List].
 	Protocol string `json:"protocol,omitzero"`
 
 	// Responses is how many to wait for, 1 by default.
 	Responses int `json:"responses,omitzero"`
-	// TimeoutMS bounds the read, 10 seconds by default.
+	// TimeoutMS bounds the opening of the connection, then the read, 10 seconds each by
+	// default. The opening has one second at least.
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
 	// Literal sends the names that a value replaces, such as {{e412.cookie}},
 	// {{bob.cookie}} or {{oob.http}}, as they are.
@@ -54,6 +58,9 @@ type SendRequest struct {
 // Asks implements [Asker].
 func (r SendRequest) Asks() (about, what string) {
 	var w words
+	if raw, err := r.Raw.plain(r.Base64); err == nil {
+		r.Raw = raw
+	}
 	if r.Raw != nil {
 		w.add("raw %s", requestLine(r.Raw, r.Protocol))
 	} else {
@@ -65,6 +72,7 @@ func (r SendRequest) Asks() (about, what string) {
 	if r.Protocol != "" {
 		w.add("over %s", spoken(r.Protocol))
 	}
+	w.flag("base64", r.Base64)
 	w.flag("literal", r.Literal)
 	w.reads(r.Responses, r.TimeoutMS)
 	return "", w.String()
@@ -141,10 +149,15 @@ type ReadStep struct {
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
 }
 
+var errNoBase64 = invalid(`"base64" says how "raw" or "body" is written: give one`)
+
 const defaultReadTimeout = 10 * time.Second
 
-// sendMargin is what a plain send may take beside its read: opening the
-// connection, and writing.
+// minOpening is what the opening of a connection gets however short the timeout is: one
+// of a few milliseconds is there to measure the answer.
+const minOpening = time.Second
+
+// sendMargin is what a plain send may take to write, beside its opening and its read.
 const sendMargin = 30 * time.Second
 
 // maxTimeout keeps the milliseconds far from an overflow.
@@ -163,10 +176,7 @@ func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (*Seque
 	}
 	// In HTTP/2, a length is written beside a Transfer-Encoding too.
 	framed := named(r.Headers, "Content-Length") || r.Protocol != engine.ProtocolHTTP2 && named(r.Headers, "Transfer-Encoding")
-	timeout, steps := readOnce(step, r.Responses, r.TimeoutMS)
-	return s.run(ctx, actor, plan{literal: r.Literal, fit: r.Raw == nil && !framed}, engine.Sequence{
-		Target: target.engine(), Timeout: timeout, Connections: []engine.Connection{{Protocol: r.Protocol, Steps: steps}},
-	})
+	return s.run(ctx, actor, plan{literal: r.Literal, fit: r.Raw == nil && !framed}, readOnce(target.engine(), r.Protocol, step, r.Responses, r.TimeoutMS))
 }
 
 func (r *SendRequest) build() (Target, engine.Step, error) {
@@ -174,12 +184,14 @@ func (r *SendRequest) build() (Target, engine.Step, error) {
 	switch {
 	case !knownProtocol(r.Protocol):
 		return Target{}, nil, errProtocol
+	case r.Base64 && r.Raw == nil && r.Body == nil:
+		return Target{}, nil, errNoBase64
 	case r.Raw != nil && structured:
 		return Target{}, nil, invalid("give raw bytes with a target, or a method, a URL, headers and a body, not both")
 	case r.Raw != nil && r.Target == nil:
 		return Target{}, nil, invalid("raw bytes need a target: scheme, host and port")
 	case r.Raw != nil:
-		data, err := r.Raw.Data()
+		data, err := r.Raw.decoded(r.Base64)
 		if err != nil {
 			return Target{}, nil, invalid("raw: %s", err)
 		}
@@ -197,7 +209,7 @@ func (r *SendRequest) build() (Target, engine.Step, error) {
 	}
 	var body []byte
 	if r.Body != nil {
-		if body, err = r.Body.Data(); err != nil {
+		if body, err = r.Body.decoded(r.Base64); err != nil {
 			return Target{}, nil, invalid("body: %s", err)
 		}
 	}
