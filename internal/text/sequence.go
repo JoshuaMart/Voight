@@ -55,6 +55,7 @@ func Sequence(s *service.Sequence) string {
 	if s.WaitedMS > 0 {
 		w.line("held back %s by the rate", millis(s.WaitedMS))
 	}
+	w.stopped(s)
 	for _, c := range s.Connections {
 		name := inline(c.ID)
 		if name == "" {

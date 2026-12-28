@@ -74,6 +74,7 @@ func Send(s *service.Sequence) string {
 	if s.WaitedMS > 0 {
 		w.line("held back %s by the rate", millis(s.WaitedMS))
 	}
+	w.stopped(s)
 	w.answers(s)
 	for _, c := range s.Connections {
 		if len(s.Exchanges) == 0 {
@@ -84,6 +85,13 @@ func Send(s *service.Sequence) string {
 	}
 	w.hooks(s.Hooks, s.MoreHooks, s.ID)
 	return w.String()
+}
+
+// stopped says that nothing more goes to the host, before what the send found.
+func (w *writer) stopped(s *service.Sequence) {
+	if s.Stopped != "" {
+		w.line("now stopped: %s", s.Stopped)
+	}
 }
 
 // streamFindings says what a send alone does not show of its steps.

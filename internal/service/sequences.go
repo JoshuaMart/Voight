@@ -135,7 +135,10 @@ type Sequence struct {
 	Error      string    `json:"error,omitzero"`
 	DurationMS float64   `json:"duration_ms"`
 	// WaitedMS is how long the rate held the sequence back.
-	WaitedMS    float64      `json:"waited_ms,omitzero"`
+	WaitedMS float64 `json:"waited_ms,omitzero"`
+	// Stopped is why nothing more goes to the host, once the sequence or one beside it
+	// was a failure too many. Only the answer to a send has it.
+	Stopped     string       `json:"stopped,omitzero" mask:"-"`
 	Connections []Connection `json:"connections"`
 	Exchanges   []Answer     `json:"exchanges"`
 	// NotDetailed is how many of the exchanges, the last ones, come without their

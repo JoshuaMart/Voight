@@ -86,7 +86,7 @@ func hosts(flags *flag.FlagSet) sending {
 	flags.Var(excluded, "exclude", "excluded `hosts`; empty for none")
 	return sending{
 		allowed, excluded, flags.Float64("rate", -1, "`requests` per second for each host, 0 for no limit"),
-		flags.Int("stop-after", -1, "refuse a host after this `number` of failures in a row, no answer or a 5xx, 0 for never.\nGiven again, it lets the hosts stopped go on"),
+		flags.Int("stop-after", -1, "refuse a host after this `number` of failures in a row, no answer or a 429, 502, 503 or 504, 0 for never.\nGiven again, it lets the hosts stopped go on"),
 	}
 }
 
