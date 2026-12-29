@@ -43,7 +43,7 @@ func (w *writer) comparison(c *service.Comparison, alone bool) {
 	change("type", inline(c.Before.Type), inline(c.After.Type))
 	change("size", size(c.Before.ResponseSize), size(c.After.ResponseSize))
 	if c.Before.WaitMS != nil && c.After.WaitMS != nil {
-		change("time", millis(*c.Before.WaitMS), millis(*c.After.WaitMS))
+		change("time", times(c.Before.WaitMS, c.Before.WholeMS), times(c.After.WaitMS, c.After.WholeMS))
 	}
 	if c.Before.Status == c.After.Status {
 		parts = append([]string{fmt.Sprintf("status %d for both", c.After.Status)}, parts...)

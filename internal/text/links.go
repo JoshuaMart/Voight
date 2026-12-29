@@ -208,6 +208,9 @@ func (w *writer) named(n *service.Named) {
 			if a.Alike > 0 {
 				fmt.Fprintf(&b, "  and %d more like %s", a.Alike, oneLine(a.Path))
 			}
+			if a.Completed {
+				b.WriteString("  put together by a script")
+			}
 			if len(a.Fields) > 0 {
 				b.WriteString("  with " + oneLine(strings.Join(a.Fields, ", ")))
 			}

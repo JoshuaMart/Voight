@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"log"
+	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +46,7 @@ func callOf(ctx context.Context) int64 {
 // opening another one is not to be followed. The operation works on that project too,
 // even when another one opens meanwhile: see [Service.use].
 func Follow[Answer any](ctx context.Context, s *Service, actor, name string, request any, do func(context.Context) (Answer, error)) (Answer, error) {
+	do = guarded(do)
 	asker, kept := request.(Asker)
 	if !kept || actor == Owner {
 		return do(ctx)
@@ -72,6 +76,26 @@ func Follow[Answer any](ctx context.Context, s *Service, actor, name string, req
 	}
 	p.store.EndCall(id, found, failure)
 	return answer, err
+}
+
+// guarded makes an error of a panic. The caller of a send has to know that it may have left:
+// a connection that only closes invites to send it again.
+func guarded[Answer any](do func(context.Context) (Answer, error)) func(context.Context) (Answer, error) {
+	return func(ctx context.Context) (answer Answer, err error) {
+		defer func() {
+			failure := recover()
+			if failure == nil {
+				return
+			}
+			if failure == http.ErrAbortHandler {
+				panic(failure)
+			}
+			log.Printf("a call failed, and this is a bug of Voight: %v\n%s", failure, debug.Stack())
+			var none Answer
+			answer, err = none, &Error{Kind: KindInternal, Message: "Voight failed on this call: this is a bug, and its terminal says where. What the call sent is in the history: look there before you send anything again"}
+		}()
+		return do(ctx)
+	}
 }
 
 // A line is what an [Opener] asked, to record it like any other.

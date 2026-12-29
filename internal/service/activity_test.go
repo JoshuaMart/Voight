@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net"
 	"slices"
 	"strings"
@@ -289,5 +291,29 @@ func TestCallOnAFullDisk(t *testing.T) {
 	}
 	if err := s.project.store.LimitSize(0); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A bug in a call is told to its caller, who may have sent something, and the call ends.
+func TestCallThatPanics(t *testing.T) {
+	s := newTest(t)
+	defer log.SetOutput(log.Writer())
+	var told strings.Builder
+	log.SetOutput(&told)
+	for _, actor := range []string{agent, Owner} {
+		answer, err := Follow(t.Context(), s, actor, "send", SendRequest{URL: "http://a/"}, func(context.Context) (*Sequence, error) {
+			var none []int
+			return &Sequence{ID: "s1"}, fmt.Errorf("%d", none[len(actor)])
+		})
+		if answer != nil || kindOf(err) != KindInternal || !strings.Contains(err.Error(), "in the history") {
+			t.Errorf("%s: got %v and %v", actor, answer, err)
+		}
+	}
+	if !strings.Contains(told.String(), "index out of range") || !strings.Contains(told.String(), "activity_test.go") {
+		t.Errorf("the log has %s", told.String())
+	}
+	a, err := s.Activity(t.Context(), Owner, ActivityRequest{Limit: 5})
+	if err != nil || len(a.Calls) != 1 || a.Calls[0].Error == "" || a.Calls[0].Ended.IsZero() {
+		t.Errorf("got %+v, %v", a, err)
 	}
 }

@@ -13,7 +13,7 @@ Pour les agents : [Store](../agents/store.md).
 | Vue lisible | Méthode, URL, en-têtes, corps décompressé. Recalculable à tout moment |
 | Auteur | Toi, un agent nommé, ou le proxy |
 | Origine | L'échange de départ quand c'est un rejeu, avec les différences |
-| Temps | Connexion, premier octet, fin |
+| Temps | Connexion, premier octet, fin. Une liste donne le premier octet, et la fin quand elle vient bien plus tard |
 | Refus | Les envois hors scope, si tu en as donné un, avec la raison |
 | Réglages | Les changements de scope, de débit, d'identités et de règles, avec leur auteur |
 | Notes | Une étiquette ou un commentaire, de toi ou de l'agent |

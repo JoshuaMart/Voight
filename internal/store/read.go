@@ -42,7 +42,9 @@ type Exchange struct {
 	// Wait is from the last byte sent to the first received, negative when
 	// unknown.
 	Wait time.Duration
-	Tags []string
+	// Whole is from the last byte sent to the end of the response, negative when unknown.
+	Whole time.Duration
+	Tags  []string
 	// Rules is what the rules of the proxy did, one sentence each.
 	Rules []string
 	// Callbacks counts by type what its hooks received.
@@ -54,6 +56,7 @@ const exchangeColumns = `e.id, coalesce(e.sequence_id, 0), coalesce(e.connection
 	coalesce((SELECT q.changed FROM sequence q WHERE q.id = e.sequence_id), ''), e.actor, e.at,
 	e.scheme, e.host, e.port, e.method, e.path, e.status, e.type, e.assumed, e.unsent, coalesce(e.outcome, ''),
 	e.request_size, e.response_size, coalesce(e.wait, -1),
+	coalesce(e.wait + (SELECT r.ended_at - r.started_at FROM response r WHERE r.exchange_id = e.id AND r.interim = 0), -1),
 	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name)), e.rules,
 	e.protocol, e.stream, e.reset,
 	(SELECT json_group_object(type, n) FROM (SELECT i.type, count(*) AS n FROM hook h JOIN interaction i ON i.hook_id = h.id
@@ -61,10 +64,10 @@ const exchangeColumns = `e.id, coalesce(e.sequence_id, 0), coalesce(e.connection
 
 func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
 	var e Exchange
-	var at, wait int64
+	var at, wait, whole int64
 	var tags, rules, callbacks string
 	err := row.Scan(&e.ID, &e.Sequence, &e.Connection, &e.Base, &e.BasePath, &e.Changed, &e.Actor, &at, &e.Scheme, &e.Host, &e.Port, &e.Method, &e.Path,
-		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &tags, &rules,
+		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &whole, &tags, &rules,
 		&e.Protocol, &e.Stream, &e.Reset, &callbacks)
 	if err != nil {
 		return e, err
@@ -74,7 +77,7 @@ func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
 			return e, err
 		}
 	}
-	e.At, e.Wait = time.Unix(0, at), time.Duration(wait)
+	e.At, e.Wait, e.Whole = time.Unix(0, at), time.Duration(wait), time.Duration(whole)
 	if rules != "" {
 		if err := json.Unmarshal([]byte(rules), &e.Rules); err != nil {
 			return e, err

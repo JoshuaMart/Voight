@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JoshuaMart/voight/internal/sitemap"
 	"github.com/JoshuaMart/voight/internal/store"
@@ -173,4 +174,61 @@ func TestNamedInHTTP(t *testing.T) {
 		[]byte(`<a href="http://lab.test/a.html"></a><a href="http://lab.test/b.html"></a><a href="http://lab.test:8080/a.html"></a>`), false)
 	r.addresses(&Links{}, doc)
 	compareText(t, "the addresses", namedOf(&Named{Shown: r.unasked()}, ""), "files  http://lab.test/b.html e1 1.html in /\nfiles  http://lab.test:8080/a.html e1 1.html in /\n")
+}
+
+// A program with several pages is one route: what a script asks it is compared by the
+// values. The variable is in the page, and its use in another script of it.
+func TestNamedPutTogether(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}})
+	server := newNamedSite(t, map[string]string{
+		"/show": `<script>var PAGE = "/show?doc=1";</script><script>get(PAGE + "&c=list&day=" + d);get(PAGE + "&c=sent&day=" + d);p = p + "&mode=IR";
+get(PAGE + "&c=posted");get(PAGE + "&day=" + d)</script><script src="/view.js"></script>`,
+		"/other":   `<script>var PAGE = "/other?doc=9"</script>`,
+		"/view.js": `get(PAGE + "&c=plot");get(OTHER + "&c=save&x=" + x);get(OTHER + "&c=sent");q = q + "&zoom=2"`,
+	})
+	for _, path := range []string{"/show?doc=1", "/other?doc=9", "/view.js", "/show?doc=1&c=sent&day=2"} {
+		mustSend(t, s, SendRequest{URL: server.URL + path})
+	}
+	body := NewBytes([]byte("doc=1&c=posted"))
+	mustSend(t, s, SendRequest{Method: "POST", URL: server.URL + "/show", Headers: []Field{{"Content-Type", "application/x-www-form-urlencoded"}}, Body: &body})
+	n := mustNamed(t, s, agent, SitemapRequest{})
+	compareText(t, "what is named", namedOf(n, server.URL), `program  /show?doc=1&c=list&day=... e4 =e1 new[c=list] false
+program  /show?doc=1&c=plot e3 =e1 new[c=plot] false
+text  ...&c=save&x=... e3
+`)
+	if !n.Shown[0].Completed || n.Shown[2].Completed {
+		t.Errorf("got %+v", n.Shown)
+	}
+	// In a page alone, the same lines are there.
+	l := mustLinks(t, s, agent, ReadRequest{ID: "e1"})
+	var got []string
+	for _, a := range l.Code {
+		got = append(got, fmt.Sprintf("%s =%s %v", a.Address, a.Exchange, a.New))
+	}
+	if text := strings.Join(got, "\n"); !strings.Contains(text, "/show?doc=1&c=list&day=... =e1 [c=list]") || !strings.Contains(text, "/show?doc=1&c=sent&day=... =e4 []") {
+		t.Errorf("got %s", text)
+	}
+}
+
+// A script may add a lot, to a route with many requests.
+func TestNamedPutTogetherHostile(t *testing.T) {
+	s := newTest(t)
+	const secret = "k3v9x2q8w7r5t1y6"
+	var many strings.Builder
+	many.WriteString(`<script>var PAGE = "/show?doc=1";get(PAGE + "&c=` + secret + `&a=1");get("` + secret + `" + PAGE + "&c=` + secret + `");`)
+	for i := range 20_000 {
+		fmt.Fprintf(&many, `get(PAGE + "&c=x%d");`, i)
+	}
+	many.WriteString("</script>")
+	server := newNamedSite(t, map[string]string{"/show": many.String()})
+	mustSend(t, s, SendRequest{URL: server.URL + "/show?doc=1", Headers: []Field{{"Cookie", "session=" + secret}}})
+	start := time.Now()
+	got := namedOf(mustNamed(t, s, agent, SitemapRequest{Limit: 1000}), "")
+	if strings.Contains(got, secret) || strings.Contains(got, labelStart) || !strings.Contains(got, "c=x9") {
+		t.Errorf("got %.2000s", got)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("it took %s", took)
+	}
 }

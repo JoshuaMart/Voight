@@ -45,6 +45,8 @@ type NamedAddress struct {
 	Link
 	// By is the first exchange that names it.
 	By string `json:"by" mask:"-"`
+	// Completed is true for a program that a script names in two parts: PAGE + "&c=list".
+	Completed bool `json:"completed,omitzero"`
 	// Fields are the names of those of a form.
 	Fields []string `json:"fields,omitempty"`
 	// Files is how many there are, in Folder and with Extension, which is empty when they
@@ -101,6 +103,7 @@ func (m *mapped) named(ctx context.Context, r SitemapRequest, host string) (*Nam
 	}
 	var forms []NamedAddress
 	known := map[string]bool{}
+	given := map[string]map[string]string{} // to each script, the variables of its pages
 	ids := m.pages(host)
 	end := time.Now().Add(namedTime)
 	for i, id := range ids {
@@ -153,7 +156,14 @@ func (m *mapped) named(ctx context.Context, r SitemapRequest, host string) (*Nam
 			}
 		}
 		reader.addresses(page, doc)
+		reader.given = nil
+		if script {
+			reader.given = given[scriptKey(reader.page)]
+		}
 		reader.code(page, doc.scripts)
+		if !script {
+			reader.give(given, doc)
+		}
 		v.Left = v.Left || page.Left > 0 || page.CodeLeft
 	}
 	v.Assets = len(reader.static)
@@ -253,6 +263,9 @@ func (r *linkReader) unasked() (all []NamedAddress) {
 			continue // a link has it too
 		}
 		one := NamedAddress{Kind: NamedText, Link: g.Link, By: g.by}
+		if g.completed {
+			one.Kind, one.Completed = NamedProgram, true
+		}
 		if one.Alike == 0 {
 			one.Path = ""
 		}
@@ -291,7 +304,7 @@ func (v *Named) show(all []NamedAddress, r SitemapRequest) {
 	rank := func(a *NamedAddress) int {
 		at := slices.Index(NamedKinds, a.Kind) * 4
 		switch {
-		case a.Kind == NamedText && a.Method == "", a.Kind == NamedFiles && a.Extension == "":
+		case a.Kind == NamedText && a.Method == "", a.Kind == NamedFiles && a.Extension == "", a.Kind == NamedProgram && !a.Completed:
 			at++
 		case a.Kind == NamedFiles && a.Extension != ".js" && a.Extension != ".mjs":
 			at += 2

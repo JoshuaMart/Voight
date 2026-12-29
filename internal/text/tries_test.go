@@ -82,3 +82,22 @@ func TestSeriesIsShort(t *testing.T) {
 		t.Errorf("%d bytes:\n%s", len(got), got)
 	}
 }
+
+// A series that the time ended says what would send more.
+func TestLateTries(t *testing.T) {
+	reference := &service.Sequence{Exchanges: []service.Answer{{Exchange: service.Exchange{ID: "e1", Status: 200, Outcome: "complete"}}}}
+	got := Replay(&service.Replay{Tries: &service.Tries{Reference: &service.Replay{Sequence: reference}, Total: 5, Sent: 1, Next: new(1), Late: true}})
+	if !strings.Contains(got, "not sent: 4 of the 5 tries, for lack of time: ") || !strings.Contains(got, "so a shorter timeout sends more. Go on with the same call and --from 1\n") {
+		t.Errorf("got %s", got)
+	}
+}
+
+// The time of the first byte is not that of the answer.
+func TestTimes(t *testing.T) {
+	first, whole := 237.0, 2300.0
+	for want, one := range map[string]*float64{"237 ms": nil, "237 ms, whole in 2300 ms": &whole} {
+		if got := times(&first, one); got != want {
+			t.Errorf("got %s, and not %s", got, want)
+		}
+	}
+}

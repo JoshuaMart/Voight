@@ -15,7 +15,7 @@
 {:else if reading.response}
 	<div class="text-muted-foreground mb-2 flex gap-3.5 whitespace-nowrap">
 		<StatusText exchange={e} /><span>{size(e.response_size)}</span>
-		{#if e.wait_ms !== undefined}<span>{millis(e.wait_ms)}</span>{/if}
+		{#if e.wait_ms !== undefined}<span>{millis(e.wait_ms)}{e.whole_ms !== undefined ? `, whole in ${millis(e.whole_ms)}` : ''}</span>{/if}
 		{#if shown.response.body?.encoding}<span>{shown.response.body.encoding}</span>{/if}
 		{#if e.assumed}<span class="text-wait">pairing assumed</span>{/if}
 		{#if reading.connection}<span class="truncate" title={reading.connection.tls?.cipher}>{reading.connection.remote}{reading.connection.tls?.version ? ', ' + reading.connection.tls.version : ''}</span>{/if}

@@ -27,6 +27,9 @@ func (w *writer) tries(t *service.Tries) {
 		if t.Stopped != "" { // the next value would go to what has just failed
 			when = ": once a request that worked before has answered again, go on"
 		}
+		if t.Late {
+			when = ", for lack of time: one only starts while its whole timeout fits in the minute of the call, so a shorter timeout sends more. Go on"
+		}
 		w.line("not sent: %d of the %s%s with the same call and --from %d", t.Total-*t.Next, count(t.Total, "try", "tries"), when, *t.Next)
 	}
 	if t.WaitedMS > 0 {
@@ -155,7 +158,7 @@ func tried(all []service.Tried, most int) string {
 			part += ", an edited value is in " + inline(strings.Join(t.Edited, ", "))
 		}
 		if t.Slow && t.WaitMS != nil {
-			part += ", SLOW: " + millis(*t.WaitMS)
+			part += ", SLOW: " + times(t.WaitMS, t.WholeMS)
 		}
 		parts = append(parts, part+")")
 	}

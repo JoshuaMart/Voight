@@ -87,6 +87,15 @@ func size(n int64) string {
 	return fmt.Sprintf("%.1f MB", float64(n)/1000_000)
 }
 
+// times writes how long an answer took: to its first byte, and to its last one when that is
+// far later.
+func times(first, whole *float64) string {
+	if whole == nil {
+		return millis(*first)
+	}
+	return millis(*first) + ", whole in " + millis(*whole)
+}
+
 func millis(ms float64) string {
 	if ms < 10 {
 		return fmt.Sprintf("%.1f ms", ms)
@@ -185,7 +194,7 @@ func Exchange(e *service.Exchange) string {
 		parts = append(parts, "no response")
 	}
 	if e.WaitMS != nil {
-		parts = append(parts, millis(*e.WaitMS))
+		parts = append(parts, times(e.WaitMS, e.WholeMS))
 	}
 	if e.Protocol == engine.ProtocolHTTP2 {
 		parts = append(parts, "HTTP/2")

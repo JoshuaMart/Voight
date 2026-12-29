@@ -16,7 +16,7 @@ With `against`, the second step sends nothing: the recorded answer of that excha
 | --- | --- | --- |
 | No answer, or a 429, 502, 503, or 504 (`failure`, as for the [stop](scope.md#stopping-on-a-host-that-fails) of a host) | Names the try | `from`, once a request that worked has answered, or `keep_going` to pass over them |
 | The project stops the host, or nothing leaves | Says why, even with `keep_going` | `from`, once that is settled |
-| 100 tries, or the time: some clients give up a call after a minute, so a try only starts, or waits for the rate, while its whole timeout still fits (`callTime`) | Empty | `from` |
+| 100 tries, or the time: some clients give up a call after a minute, so a try only starts, or waits for the rate, while its whole timeout still fits (`callTime`) | Empty. `Late` is true for the time | `from`, with a shorter timeout to send more |
 
 `Next` is the first try that did not leave. One whose answer cannot be written did (`Error.left`), and is not sent again. A call sends one try at least, however slow the host is. The same call with `from` sends a new reference, unless `against` names the first one, and its groups start afresh. A 500 ends nothing: it makes a group.
 
@@ -41,7 +41,7 @@ Two answers are alike when they have the same status, type, headers, and body. H
 | A body that was cut | It is like another cut one that starts with it, or that it starts with |
 | The page changes by itself | `noise` says what changes, and `learn` leaves it out. Pages up to 1 MB and 20 groups are compared line by line |
 | The same, without `noise` | The original and the reference are two sends of one request when nothing was edited. The original is older, so only a number is left out, where the rest of its line is the same in both, and in the try. Anything else that changed since stays, and `Unsure` advises `noise`: a page that lost its session would else hide all. With `against` there is one answer only: `Unsure` is then said when several answers are alone in their group (`fewAlone`), do not show the value, and are not all of different parameters |
-| Where to read an answer | From its first difference with the reference. One of another status or type may share only its first bytes: it is then read at its first text, or where it leaves the other groups of its kind (`readFrom`). So are those that would read the same |
-| Slow | A try that took three times the reference, and a second more, is marked: a blind injection often shows only there |
+| Where to read an answer | From its first difference with the reference. One of another status or type may share only its first bytes: it is then read at its first text, or where it leaves the other groups of its kind (`readFrom`), or at its end when another goes on after it. So are those that would read the same |
+| Slow | A try that took three times the reference to its last byte, and a second more, is marked: a blind injection often shows only there |
 
 The names of the tries are the caller's words, masked like the rest: a value put in a cookie is a secret once sent.
