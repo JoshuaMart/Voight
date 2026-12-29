@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json/jsontext"
@@ -49,6 +50,8 @@ const (
 	// maxShownGroups are the groups that come with a part of their page.
 	maxShownGroups = 10
 	groupExcerpt   = 200
+	// plainShare is the part of a replay that a reference without edits gets.
+	plainShare = 4
 )
 
 // callTime is what a series aims at: many clients give up after a minute. A try only starts
@@ -222,7 +225,11 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 		one, err := ready(&edits[i])
 		if err != nil {
 			if known, ok := errors.AsType[*Error](err); ok {
-				return nil, &Error{Kind: known.Kind, Message: fmt.Sprintf("nothing was sent, try %d (%s): %s", i, labelOf(&edits[i]), known.Message), Exchanges: known.Exchanges}
+				message := known.Message
+				if strings.Contains(message, "none of the ") && strings.Contains(message, " is named ") {
+					message += ". A try changes what is there: add it with an edit first"
+				}
+				return nil, &Error{Kind: known.Kind, Message: fmt.Sprintf("nothing was sent, try %d (%s): %s", i, labelOf(&edits[i]), message), Exchanges: known.Exchanges}
 			}
 			return nil, err
 		}
@@ -245,8 +252,15 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 		if answer.Reference.Sequence, err = send(reference); err != nil {
 			return nil, err
 		}
-		if err := v.explain(kept, answer.Reference, base, "", 1); err != nil {
+		plain, share := len(r.Edits) == 0 && as == "" && r.Target == nil, 1
+		if plain { // the original again: only what differs is new
+			share = plainShare
+		}
+		if err := v.explain(kept, answer.Reference, base, "", share); err != nil {
 			return nil, err
+		}
+		if e := answer.Reference.Exchanges; plain && len(e) > 0 && answer.Reference.Comparison != nil {
+			e[0].Reflections, e[0].ReflectionsCut = nil, ""
 		}
 	}
 	timeout := defaultReadTimeout
@@ -348,6 +362,56 @@ type grouper struct {
 	markers [][]byte // what the edits have that a page may show
 	kept    int
 	end     time.Time
+	chances []*chance
+}
+
+// A chance is a short value that an answer has, maybe by itself.
+type chance struct {
+	group, try int    // where it is in the answer
+	text       string // what Shown says of it
+	sent       [][]byte
+	header     string // where it is, or empty for the page
+}
+
+// maxChances bounds those that are looked for in the other answers.
+const maxChances = 20
+
+// alone reports whether an answer has the value of a chance without having been sent it.
+func (c *chance) alone(p *sample) bool {
+	if p.placed != nil {
+		if _, sent := p.placed.Shown(); !p.placed.Known || slices.ContainsFunc(sent, func(one []byte) bool { return bytes.Contains(one, c.sent[0]) }) {
+			return false
+		}
+	}
+	text := []byte(p.headers[c.header])
+	if c.header == "" {
+		text = p.body.Content
+	}
+	return len(text) <= maxNoisyBytes && slices.ContainsFunc(c.sent, func(one []byte) bool { return standsAlone(text, one) })
+}
+
+// unlikely takes back what was said of short values, when an answer that was not sent one has
+// it too: that of p, the last one, for the values before, and those before for its own.
+func (g *grouper) unlikely(p *sample, own []*chance) {
+	g.chances = slices.DeleteFunc(g.chances, func(c *chance) bool {
+		if !c.alone(p) {
+			return false
+		}
+		g.forget(c)
+		return true
+	})
+	for _, c := range own {
+		if slices.ContainsFunc(g.pages[1:], func(one *sample) bool { return one != p && c.alone(one) }) {
+			g.forget(c)
+		} else if len(g.chances) < maxChances {
+			g.chances = append(g.chances, c)
+		}
+	}
+}
+
+func (g *grouper) forget(c *chance) {
+	t := &g.answer.Groups[c.group].Tries[c.try]
+	t.Shown = slices.DeleteFunc(t.Shown, func(text string) bool { return text == c.text })
 }
 
 // trouble says why the series ends after an answer, or is empty. A host that the project
@@ -510,7 +574,7 @@ func (g *grouper) alike(first, p *sample) (same bool, shown []string) {
 		switch {
 		case a == b || slices.Contains(ownValue, name) || g.changes(name, a, b):
 		case echoes([]byte(a), []byte(b), other, sent):
-			shown = append(shown, "the header "+name)
+			shown = append(shown, inHeader+name)
 		default:
 			return false, nil
 		}
@@ -555,7 +619,10 @@ func (g *grouper) alike(first, p *sample) (same bool, shown []string) {
 // fewAlone are the groups of one try from which the page may change by itself.
 const fewAlone = 3
 
-const inPage = "the page"
+const (
+	inPage   = "the page"
+	inHeader = "the header "
+)
 
 // changes reports whether two values of a header only differ where it changes by itself, as
 // two sends of the same request show. The original may be old: it says nothing of where a
@@ -624,10 +691,10 @@ func (g *grouper) shows(p *sample) (all []reflection) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.headers)) {
 		if !slices.Contains(ownValue, name) {
-			look("the header "+name, []byte(reference.headers[name]), []byte(p.headers[name]), false)
+			look(inHeader+name, []byte(reference.headers[name]), []byte(p.headers[name]), false)
 		}
 	}
-	look(inPage, reference.body.Content, p.body.Content, p.body.Cut)
+	look(inPage, append([]byte{}, reference.body.Content...), p.body.Content, p.body.Cut)
 	return all
 }
 
@@ -652,17 +719,23 @@ func (g *grouper) reflected(sent [][]byte, before, after []byte, cut, secret boo
 		return r, false
 	}
 	at, letters := leftOf(sent[0], after)
+	part := ""
 	if at == nil {
+		if before == nil { // nothing tells a word of the value from one of the page
+			return r, false
+		}
+		if at = partOf(sent[0], before, after); at == nil {
+			return r, false
+		}
+		letters, part = minReflected, ", in part"
+	} else if there, _ := leftOf(sent[0], before); there != nil {
 		return r, false
 	}
-	if there, _ := leftOf(sent[0], before); there != nil {
-		return r, false
-	}
-	r = reflection{how: ", changed", chance: letters < minReflected}
+	r = reflection{how: cmp.Or(part, ", changed"), chance: letters < minReflected}
 	// The mask knows a secret as it is, not without its signs.
 	if text := after[at[0]:at[1]]; !secret && len(text) <= maxChanged && !g.masked(after, cut).Hides(at[0], at[1]) {
 		core, beside := inner(string(text))
-		if r.how = ", as " + core; beside != "" {
+		if r.how = part + ", as " + core; beside != "" {
 			r.how += " (beside " + beside + ", which may be of the page)"
 		}
 	}
@@ -696,7 +769,7 @@ func leftOf(value, text []byte) (at []int, letters int) {
 				continue
 			}
 			signs = true
-			fmt.Fprintf(&pattern, `(?:\\*(?:%s|&(?:amp;)*(?:#0*%d|#[xX]0*(?i:%x)%s);|%s|\\u(?i:%04x)))?`, regexp.QuoteMeta(string(c)), c, c, entities[c], percent(c), c)
+			pattern.WriteString(signPattern(c))
 		}
 		if !signs || letters < leastLetters || !bytes.Contains(text, firstWord(one)) {
 			continue
@@ -708,6 +781,44 @@ func leftOf(value, text []byte) (at []int, letters int) {
 		}
 	}
 	return nil, 0
+}
+
+// signPattern is for a sign that is there, encoded, escaped, or gone.
+func signPattern(c rune) string {
+	return fmt.Sprintf(`(?:\\*(?:%s|&(?:amp;)*(?:#0*%d|#[xX]0*(?i:%x)%s);|%s|\\u(?i:%04x)))?`, regexp.QuoteMeta(string(c)), c, c, entities[c], percent(c), c)
+}
+
+// valueWords are the words of a value that a page seldom has by itself.
+var valueWords = regexp.MustCompile(`[A-Za-z0-9]{4,}`)
+
+// partOf finds a part of a value that has signs, where the page has not all of it: from one
+// of its words, which the reference has not, as far as the page follows the value.
+func partOf(value, before, after []byte) []int {
+	if len(value) > maxChanged || !utf8.Valid(value) {
+		return nil
+	}
+	for _, word := range valueWords.FindAllIndex(value, -1) {
+		if word[1]-word[0] == len(value) || !bytes.Contains(after, value[word[0]:word[1]]) || bytes.Contains(before, value[word[0]:word[1]]) {
+			continue
+		}
+		one := func(c rune) string {
+			if unicode.IsLetter(c) || unicode.IsDigit(c) {
+				return regexp.QuoteMeta(string(c))
+			}
+			return signPattern(c)
+		}
+		left, right := "", ""
+		for _, c := range string(value[:word[0]]) {
+			left = "(?:" + left + one(c) + ")?"
+		}
+		for _, c := range slices.Backward([]rune(string(value[word[1]:]))) {
+			right = "(?:" + one(c) + right + ")?"
+		}
+		if find, err := regexp.Compile(left + regexp.QuoteMeta(string(value[word[0]:word[1]])) + right); err == nil {
+			return find.FindIndex(after)
+		}
+	}
+	return nil
 }
 
 // inner is what is left of a value without the plain signs at its ends, which are beside: a
@@ -920,6 +1031,7 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 		shown = nil // what the last group had in common
 	}
 	echoed := len(shown) > 0
+	var chances []*chance
 	if label != "" {
 		if echoed && placed != nil && placed.Known && len(placed.After) == 0 {
 			shown = nil // nothing is in any page
@@ -929,6 +1041,13 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 				shown[i] += r.how
 			} else if r.chance {
 				shown = append(shown, r.place+r.how+byChance)
+				if _, sent := placed.Shown(); len(sent[0]) < minReflected {
+					header, _ := strings.CutPrefix(r.place, inHeader)
+					if r.place == inPage {
+						header = ""
+					}
+					chances = append(chances, &chance{text: r.place + r.how + byChance, sent: sent, header: header})
+				}
 			} else {
 				shown = append(shown, r.place+r.how)
 			}
@@ -954,6 +1073,10 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 		t.Slow = *took >= *usual+1000 && *took >= *usual*3
 	}
 	g.answer.Groups[at].Tries = append(g.answer.Groups[at].Tries, t)
+	for _, c := range chances {
+		c.group, c.try = at, len(g.answer.Groups[at].Tries)-1
+	}
+	g.unlikely(p, chances)
 	return nil
 }
 

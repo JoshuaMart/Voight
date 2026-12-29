@@ -37,6 +37,9 @@ func (w *writer) routes(m *service.Sitemap) {
 	}
 	w.line("%d routes, %d not replayed%s; %d parameters, %d not tried%s; %d routes that an identity never called",
 		c.Routes, c.NotReplayed, as, c.Parameters, c.NotTried, as, c.NotCalled)
+	if c.Elsewhere > 0 {
+		w.line("%d of them only redirect to another host: a login, or a site that moved", c.Elsewhere)
+	}
 	for i := range m.Routes {
 		w.line("%s", routeLine(&m.Routes[i]))
 	}
@@ -80,6 +83,9 @@ func routeLine(r *service.Route) string {
 	parts := []string{r.Example, routeName(r), calls(r.Called)}
 	if r.Probed {
 		return strings.Join(parts, "  ")
+	}
+	if r.Leads != "" {
+		parts = append(parts, "always redirects to "+inline(r.Leads))
 	}
 	if len(r.NotCalled) > 0 {
 		parts = append(parts, "never as "+strings.Join(r.NotCalled, ", "))
@@ -141,6 +147,9 @@ func (w *writer) route(r *service.Route, as string) {
 	}
 	for _, c := range r.Called {
 		w.line("called as %s: %s", c.As, statuses(c.Statuses))
+	}
+	if r.Leads != "" {
+		w.line("every answer redirects to %s: a login, or a site that moved", inline(r.Leads))
 	}
 	if len(r.NotCalled) > 0 {
 		w.line("never called as: %s", strings.Join(r.NotCalled, ", "))

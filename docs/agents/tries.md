@@ -5,7 +5,7 @@
 ## Order
 
 1. Every request is prepared: a value without a place refuses the call, and nothing leaves.
-2. The reference leaves: the original with the edits, as the identity asked for. An old answer would be a poor base. With `noise`, it leaves twice.
+2. The reference leaves: the original with the edits, as the identity asked for. An old answer would be a poor base. With `noise`, it leaves twice. Without edits, it is the original again: only what differs is shown.
 3. The values leave one at a time, in the order given, each on its own connection and with its own hooks.
 
 With `against`, the second step sends nothing: the recorded answer of that exchange is the reference. It is for a request that does something on the target. The answer says when it was recorded.
@@ -33,8 +33,8 @@ Two answers are alike when they have the same status, type, headers, and body. H
 | Case | Rule |
 | --- | --- |
 | The page shows the value | `echoes` reads both pages side by side, and accepts a difference only where each has its own value, in the same form (`Placed.Shown`). The try joins the group, and `Echoed` has it written apart, as "same but for the value sent". |
-| Where the value is | `Shown` names the page and the headers that have it more often than in the reference, whatever the group. A value of two or three characters is often there by chance: it counts where it stands alone (`standsAlone`) and the reference has none, and the answer says "maybe". One character is only told by `echoes`, and an empty value never is |
-| How it is written | `Shown` says which of `<`, `"` and `'` are encoded (`written`). A page may have the value in several forms: the least encoded one is told. When none is there, `leftOf` looks for its letters and digits in order, with its signs gone or escaped: a filter shows as "the page, as zqb". A plain sign at an end may be of the page, such as the quote of an attribute: it is told apart (`inner`) |
+| Where the value is | `Shown` names the page and the headers that have it more often than in the reference, whatever the group. A value of two or three characters is often there by chance: it counts where it stands alone (`standsAlone`) and the reference has none, and the answer says "maybe". It is taken back once an answer that was not sent it has it too (`unlikely`). One character is only told by `echoes`, and an empty value never is |
+| How it is written | `Shown` says which of `<`, `"` and `'` are encoded (`written`). A page may have the value in several forms: the least encoded one is told. When none is there, `leftOf` looks for its letters and digits in order, with its signs gone or escaped: a filter shows as "the page, as zqb". A plain sign at an end may be of the page, such as the quote of an attribute: it is told apart (`inner`). When the page stops before the end of the value, or starts after its beginning, the part around one of its words is told: "in part" (`partOf`) |
 | Another path or method | Each try is another program: `Edited` tells where the values of the edits come back, and no advice is given |
 | A value with a name, such as `{{oob}}` | What left is looked for, not the name: `filler.place` fills it as the request was |
 | A header that changes by itself | Two sends of the same request show which parts do: the original and the reference when nothing was edited, or the second send of `noise`. A recorded reference is compared with its own original in the same way (`twinOf`). For `Location`, only `noise` does |

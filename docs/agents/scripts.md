@@ -6,7 +6,7 @@ A script is searched, not understood: `readScript` keeps the texts that look lik
 
 | Case | What is done |
 | --- | --- |
-| `A.post("/login")`, `x.open("PUT", ...)`, `fetch(url, {method})`, `{type:"POST",url:...}` | The method is given. Without a call, there is none, and any method counts as requested |
+| `A.post("/login")`, `x.open("PUT", ...)`, `fetch(url, {method})`, `{type:"POST",url:...}` | The method is given. Without a call, there is none, and any method counts as requested. An address put in a variable takes that of the first close call that has it (`laterMethod`): `var e = B + "/x"; go.post(e)` |
 | `base + "/users/" + id + "/orders?all=" + x` | `.../users/.../orders?all=...`: the dots are what the script adds. The parts are read to the end of the sum, or of its `concat` (`chain`) |
 | `HOST + API + "users/"`, where both hold a text with a slash | They are put in front, from the last one to the first that is not known (`lead`). A name with two texts is not known, since a minified script uses the same names again. One that is given anything else elsewhere is not seen: the start may be wrong |
 | The start is not known, or the address is relative | A route that ends the same is enough |

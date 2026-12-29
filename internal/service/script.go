@@ -47,6 +47,8 @@ const (
 	aroundCall = 80
 	// aroundOptions is what is read after it, for the method in its options.
 	aroundOptions = 200
+	// aroundLater is what is read after it to find a call that has its variable.
+	aroundLater = 300
 )
 
 var (
@@ -86,6 +88,9 @@ var (
 	argument  = regexp.MustCompile(`\(\s*[\w$.]+\s*\+$`)
 	plainName = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
 	assigned  = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*=$`)
+
+	// calledWith is a call whose address is a variable: go.post(e, or .open("POST", e.
+	calledWith = regexp.MustCompile(`(?i)(?:\.(get|post|put|patch|delete|head)\s*\(|\.open\s*\(\s*["'](get|post|put|patch|delete|head|options)["']\s*,)\s*([\w$]+)\s*[,)]`)
 )
 
 // base is what may stand between a call and its address: base + "/users", or
@@ -143,6 +148,9 @@ func readScript(script string) (r scriptRead) {
 		if !ok {
 			continue
 		}
+		if m.method == "" {
+			m.method = laterMethod(before, script[end:min(len(script), end+aroundLater)])
+		}
 		if m.before {
 			m.lead = leading(before, i > aroundCall)
 		}
@@ -169,6 +177,40 @@ func readScript(script string) (r scriptRead) {
 	})
 	return r
 }
+
+// laterMethod is that of the call that gets an address put in a variable just before:
+// var e = BASE + "users/"; http.post(e). It is empty when no close call has the variable, or
+// when that gets another value first.
+func laterMethod(before, after string) string {
+	if before = strings.TrimRight(before, " \t\r\n"); strings.HasSuffix(before, "+") {
+		before = strings.TrimRight(before[:len(before)-len(leads.FindString(before))], " \t\r\n")
+	}
+	if !strings.HasSuffix(before, "=") || !strings.Contains(after, "(") {
+		return ""
+	}
+	name := assigned.FindStringSubmatch(before)
+	if name == nil {
+		return ""
+	}
+	for _, call := range calledWith.FindAllStringSubmatchIndex(after, -1) {
+		if after[call[6]:call[7]] != name[1] {
+			continue
+		}
+		for _, one := range assignments.FindAllStringSubmatch(after[:call[0]], -1) {
+			if one[1] == name[1] {
+				return ""
+			}
+		}
+		if call[2] >= 0 {
+			return strings.ToUpper(after[call[2]:call[3]])
+		}
+		return strings.ToUpper(after[call[4]:call[5]])
+	}
+	return ""
+}
+
+// assignments are the variables that get a value.
+var assignments = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*=(?:[^=]|$)`)
 
 // keepBase keeps the address of a variable, or that it has several.
 func keepBase(bases map[string]string, name, address string) {

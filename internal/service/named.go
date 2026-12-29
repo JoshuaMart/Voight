@@ -40,6 +40,10 @@ type Named struct {
 	// and MoreOthers how many more there are.
 	Others     []NamedAddress `json:"others,omitempty"`
 	MoreOthers int            `json:"more_others,omitzero"`
+	// Mistaken are links that lack their http:// or their mailto:, set apart. MoreMistaken is
+	// how many are not there.
+	Mistaken     []string `json:"mistaken,omitempty"`
+	MoreMistaken int      `json:"more_mistaken,omitzero"`
 	// Left is true when there were too many addresses to look at all of them.
 	Left bool `json:"left,omitzero"`
 }
@@ -179,6 +183,7 @@ func (m *mapped) named(ctx context.Context, r SitemapRequest, host string) (*Nam
 	v.show(slices.Concat(forms, reader.unasked()), r)
 	v.Elsewhere, v.MoreElsewhere = hostsOf(reader.elsewhere)
 	v.Outside = len(reader.refused)
+	v.Mistaken, v.MoreMistaken = reader.mistaken, len(reader.moreMistaken)
 	v.Others, v.MoreOthers = reader.programs(r.Path)
 	return v, nil
 }

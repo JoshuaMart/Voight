@@ -365,7 +365,7 @@ func TestReplayWithoutRepeat(t *testing.T) {
 		return Replay(&service.Replay{
 			Sequence: &service.Sequence{Exchanges: []service.Answer{{
 				Exchange: service.Exchange{ID: "e2", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Status: 200, Outcome: "complete"},
-				Body:     &service.Excerpt{Content: service.NewBytes([]byte("no B\n")), Size: size}, Twin: &service.Twin{ID: "e1", Path: "/x"},
+				Body:     &service.Excerpt{Content: service.NewBytes([]byte("no B\n")), Size: size}, Twin: &service.Twin{ID: "e1", Path: "/x", Any: true},
 			}}},
 			Comparison: &service.Comparison{How: compare.ByLine, Count: 1, Body: []compare.Difference{{Where: "line 1", Before: text("no A"), After: text("no B")}}},
 		})

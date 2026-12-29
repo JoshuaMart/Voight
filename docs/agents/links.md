@@ -47,6 +47,7 @@ An address on `localhost`, or on another machine that only the server reaches, i
 - Replays are not read: a value that one sent may be in its page. Of a route, the last five addresses of each kind are, since the next ones name the same.
 - An `http` link to what was requested in `https` counts as requested, on the usual ports.
 - Without `host`, only the hosts that have a request are listed. The others in scope are counted, or a wide scope would fill the answer. Three programs of each are shown, those of scripts first: a test server often has the ones of the real one.
+- A link such as `www.example.com`, without its `http://`, leads to the host of the page: it is told apart (`Mistaken`), and is no program.
 - Nothing is kept between two calls. Past 15 seconds, what was not read is counted.
 
 ## Pitfalls

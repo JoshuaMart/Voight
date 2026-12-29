@@ -53,9 +53,13 @@ type Links struct {
 	Stopped string `json:"stopped,omitzero"`
 	// Unread counts the addresses that cannot be read, and Left those that are too many.
 	// CodeLeft is true when a script has too many texts.
-	Unread   int  `json:"unread,omitzero"`
-	Left     int  `json:"left,omitzero"`
-	CodeLeft bool `json:"code_left,omitzero"`
+	Unread int `json:"unread,omitzero"`
+	// Mistaken are links that lack their http:// or their mailto:, such as www.example.com. A
+	// browser requests them from the host of the page. MoreMistaken is how many are not there.
+	Mistaken     []string `json:"mistaken,omitempty"`
+	MoreMistaken int      `json:"more_mistaken,omitzero"`
+	Left         int      `json:"left,omitzero"`
+	CodeLeft     bool     `json:"code_left,omitzero"`
 	// Problem says why the page may not be whole.
 	Problem string `json:"problem,omitzero"`
 }
@@ -135,6 +139,7 @@ const (
 	maxOutside    = 15
 	maxAddress    = 300
 	maxFieldValue = 80
+	maxMistaken   = 5
 )
 
 // assets are the files that only change how a page looks.
@@ -257,6 +262,9 @@ type linkReader struct {
 	apart     []*group
 	others    map[groupKey]*group
 	seenApart map[string]bool
+	// mistaken are the links that lack their scheme, and moreMistaken those past maxMistaken.
+	mistaken     []string
+	moreMistaken map[string]bool
 }
 
 // inner reports whether an address out of scope is one that only the server reaches, with a
@@ -471,6 +479,11 @@ func (r *linkReader) addresses(v *Links, doc *document) {
 			r.aside(originOf(u), pathOf(u), u.RawQuery, Link{Address: r.address(u), Comment: l.comment}, false)
 			continue
 		}
+		if hostAlone.MatchString(address) {
+			if r.mistake(r.written(address, maxFieldValue)); r.wanted != nil {
+				continue
+			}
+		}
 		full := u.Scheme + "://" + u.Host + pathOf(u) + "?" + u.RawQuery
 		if g := seen[full]; g != nil {
 			g.Comment = g.Comment && l.comment
@@ -502,6 +515,24 @@ func (r *linkReader) addresses(v *Links, doc *document) {
 		}
 	}
 	v.Assets = len(static)
+}
+
+// hostAlone is a link that starts with the name of a host, or an address of mail.
+var hostAlone = regexp.MustCompile(`(?i)^(?:www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#:]|$)|[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$)`)
+
+// mistake keeps a link that lacks its scheme.
+func (r *linkReader) mistake(address string) {
+	if slices.Contains(r.mistaken, address) {
+		return
+	}
+	if len(r.mistaken) < maxMistaken {
+		r.mistaken = append(r.mistaken, address)
+	} else if !r.moreMistaken[address] && len(r.moreMistaken) < maxAddresses {
+		if r.moreMistaken == nil {
+			r.moreMistaken = map[string]bool{}
+		}
+		r.moreMistaken[address] = true
+	}
 }
 
 func isAsset(name string) bool { return slices.Contains(assets, strings.ToLower(path.Ext(name))) }
@@ -676,6 +707,7 @@ func (r *linkReader) show(v *Links, from, budget int) {
 		return
 	}
 	v.Outside, v.MoreOutside = hostsOf(r.refused)
+	v.Mistaken, v.MoreMistaken = r.mistaken, len(r.moreMistaken)
 }
 
 // forms describes those of a page, and returns the room that they take.

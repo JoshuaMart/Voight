@@ -51,8 +51,8 @@ Off by default (`stop_after`). When set, a host that fails that many times in a 
 | Any other 5xx | Neither a failure nor a success: a test gets a 500 from a program that works, and a host in trouble may give some between its 503 |
 | None | A target that does not speak HTTP/2, a connection that the caller stopped, or a refusal of Voight itself |
 | Start again from zero | An answer below 500 other than a 429, a 404 included |
-| Said | In the answer that stops the host (`Sequence.Stopped`, or the error when nothing left), then in each refusal and in `configure` |
-| Before the last one | The answer says that one more failure stops the host (`Sequence.Warning`), so that the caller sends a request that worked, and not a new one |
+| Said | In the answer that stops the host (`Sequence.Stopped`, or the error when nothing left), then in each refusal and in `configure`, which says "none" too |
+| Before the last one | The answer says that one more failure stops the host (`Sequence.Warning`), so that the caller sends a request that worked, and not a new one. It says so when the history has none for this host |
 | Lift it | Set the number again, the same one or another. It lifts every host. Nothing prevents an agent from doing it: the messages say that the owner decides |
 | In scope still | The links of its pages are listed as before, with a line that says why nothing leaves (`Links.Stopped`) |
 | Browser | It neither counts nor is stopped |

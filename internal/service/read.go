@@ -83,7 +83,9 @@ const (
 	maxLength = 1 << 20
 	// maxMatches bounds those shown, defaultAround is what is shown on each side of one, and
 	// maxGrepAround what a caller may ask for. A long match is cut to maxMatched.
-	maxMatches    = 20
+	maxMatches = 20
+	// maxLonger is how much longer the extract of several places may be than that of one.
+	maxLonger     = 600
 	defaultAround = 60
 	maxGrepAround = 2000
 	maxMatched    = 400
@@ -197,6 +199,8 @@ type Match struct {
 	// Same is how many of the next places have the same bytes around: they are not
 	// repeated.
 	Same int `json:"same,omitzero"`
+	// Here is how many of them are in Around, which goes on while they are close.
+	Here int `json:"here,omitzero"`
 }
 
 // Read returns a part of an exchange, or a sequence.
@@ -493,23 +497,39 @@ func (f *finder) places(data []byte) iter.Seq2[int, int] {
 
 // look finds the text in one part.
 func (f *finder) look(side, view string, data []byte) {
+	// The last extract is data[start:shown].
+	last, start, shown := -1, 0, 0
 	for at, end := range f.places(data) {
 		number := *f.to.Found
 		if *f.to.Found++; number < f.from || f.full {
 			continue
 		}
-		part := data[max(at-f.around, 0):min(min(end, at+maxMatched)+f.around, len(data))]
-		key := side + " " + view + " " + string(part)
+		from, until := max(at-f.around, 0), min(min(end, at+maxMatched)+f.around, len(data))
+		key := side + " " + view + " " + string(data[from:until])
 		if same, seen := f.known[key]; seen {
 			f.to.Matches[same].Same++
 			continue
 		}
+		if last >= 0 && from < shown { // it is in the last extract, or goes on from there
+			more := max(until-shown, 0)
+			if until-start <= 2*f.around+maxLonger && more <= f.budget {
+				f.budget -= more
+				shown = max(shown, until)
+				f.known[key] = last
+				f.to.Matches[last].Here++
+				f.to.Matches[last].Around = NewBytes(data[start:shown])
+				continue
+			}
+			from = min(shown, at)
+		}
+		part := data[from:until]
 		if len(f.to.Matches) == maxMatches || len(f.to.Matches) > 0 && f.budget < len(part) {
 			f.full, f.to.Next = true, number
 			continue
 		}
 		f.budget -= len(part)
 		f.known[key] = len(f.to.Matches)
+		last, start, shown = len(f.to.Matches), from, until
 		f.to.Matches = append(f.to.Matches, Match{Side: side, View: view, Offset: at, Around: NewBytes(part)})
 	}
 }

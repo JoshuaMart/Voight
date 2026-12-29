@@ -468,7 +468,7 @@ func TestReadOn(t *testing.T) {
 	out, _ = d.voight(0, "", "read", "e1", "--interim", "--from", "160")
 	contains(t, out, "hint-end")
 	out, _ = d.voight(0, "", "read", "e1", "--grep", "AA")
-	contains(t, out, "leftover at offset 41", "cut: 480 places left, read on with: read e1 --grep AA --from 20")
+	contains(t, out, "found 500 times", "leftover at offset 41, and 30 more in this text")
 	out, _ = d.voight(0, "", "read", "e1", "--grep", "AA", "--from", "20")
 	contains(t, out, "found 500 times", " more with the same text around:")
 	out, _ = d.voight(0, "", "search", "needle", "--in", "response")

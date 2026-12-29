@@ -27,15 +27,26 @@ func (w *writer) answer(a *service.Answer) {
 		w.line("some headers: %s", inline(strings.Join(a.Headers, " | ")))
 	}
 	if a.Body != nil {
+		if a.Like != nil {
+			w.line("this page starts like %s, up to byte %d: read its start with read %s --body", a.Like.ID, a.Like.Until, a.ID)
+		}
 		w.excerpt("body", a.Body, "read "+a.ID+" --body")
 	}
 	if a.Empty {
 		w.line("empty body")
 	}
 	if a.Twin != nil {
-		w.line("same page as %s, which asked for %s: any path may get it", a.Twin.ID, inline(a.Twin.Path))
+		any := ""
+		if a.Twin.Any {
+			any = ": any path may get it"
+		}
+		w.line("same page as %s, which asked for %s%s", a.Twin.ID, inline(a.Twin.Path), any)
 	}
 	for _, r := range a.Reflections {
+		if r.Chance != "" {
+			w.line("%s is at offset %d of the body, maybe by chance: it is %s", inline(r.Value), r.Offset, r.Chance)
+			continue
+		}
 		if r.Around == nil {
 			w.line("%s is reflected at offset %d of the body: read %s --body --from %[2]d", inline(r.Value), r.Offset, a.ID)
 			continue

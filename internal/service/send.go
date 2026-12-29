@@ -576,7 +576,11 @@ func (p *project) stopWarning(host string) string {
 	if failures == nil {
 		return ""
 	}
-	return fmt.Sprintf("one more failure in a row stops %s (so far %s): send a request that worked before anything new", host, strings.Join(failures, ", "))
+	next := "send a request that worked before anything new"
+	if worked, err := p.store.Search(context.Background(), store.Filter{Host: scope.Host(host), Status: []store.Range{{Min: 1, Max: 499}}}, 1); err == nil && len(worked) == 0 {
+		next = "nothing has ever worked there, so any other request may be that one"
+	}
+	return fmt.Sprintf("one more failure in a row stops %s (so far %s): %s", host, strings.Join(failures, ", "), next)
 }
 
 // outside reports whether the scope refuses a host. One that is stopped is still in scope.

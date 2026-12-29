@@ -32,6 +32,8 @@ Une requête qui n'est pas partie ne compte pas : refusée par le scope, ou cibl
 
 Un chemin ou une méthode que seuls des essais ont inventés, et qui n'a répondu que 404 ou 405, est mis à part, tout comme une page « introuvable » qui répond 200 : il ne compte pas dans ce qui reste à tester. Il revient dans la liste dès que quelque chose y répond.
 
+Une route qui renvoie toujours vers un autre hôte est signalée avec le nom de cet hôte : c'est une page de connexion, ou un site qui a déménagé.
+
 Les styles, scripts, images et polices sont aussi mis à part, sauf si on filtre par chemin ou par type.
 
 ## Demander ce qui reste
