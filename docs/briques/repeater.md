@@ -30,7 +30,7 @@ same as e413  1 try: month={}zq, sent as 12zq (e415)
 200  text/html  295 B  2 tries: month=13 (e414)  day=99 (e416)
 ```
 
-- Une valeur qui revient dans la page ou un en-tête, et une réponse très lente, sont signalées.
+- Une valeur qui revient dans la page ou un en-tête, et une réponse très lente, sont signalées. Voight dit aussi si `<` et les guillemets y sont encodés.
 - La série s'arrête dès que l'hôte ne répond pas, ou répond 429, 502, 503 ou 504. `--keep-going` la fait continuer.
 - Un appel envoie 100 essais au plus, vise moins d'une minute, et dit comment reprendre avec `--from`.
 - Un nombre qui a changé depuis l'original ne sépare pas les réponses. Si autre chose change tout seul, `--noise` évite un groupe par essai.

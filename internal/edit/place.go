@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"html"
+	"strings"
 
 	"encoding/json/jsontext"
 )
@@ -148,19 +148,32 @@ func place(request []byte, listing bool, e Edit, framed bool, hide Hider) ([]byt
 	return d.raw, err
 }
 
-// Shown are the ways that a page may write a value of a request: as it is there, decoded,
-// and escaped for HTML.
+// Shown are the ways that a page may write a value of a request: decoded, which comes first,
+// escaped for HTML as servers do, the least escaped first, and as it is in the request. The
+// same place is the same way for any value, so some are there twice.
 func (p *Placed) Shown() (before, after [][]byte) {
 	forms := func(value []byte) [][]byte {
-		if text := jsontext.Value(value); text.IsValid() && text.Kind() == '"' {
-			value, _ = jsontext.AppendUnquote(nil, value)
+		text := value
+		if quoted := jsontext.Value(value); quoted.IsValid() && quoted.Kind() == '"' {
+			text, _ = jsontext.AppendUnquote(nil, value)
 		}
-		decoded := decodeQuery(value)
-		return [][]byte{value, decoded, escapeHTML(decoded)}
+		text = decodeQuery(text)
+		all := [][]byte{text}
+		for _, escape := range escapes {
+			all = append(all, []byte(escape.Replace(string(text))))
+		}
+		return append(all, value)
 	}
 	return forms(p.Before), forms(p.After)
 }
 
-func escapeHTML(text []byte) []byte {
-	return []byte(html.EscapeString(string(text)))
-}
+// escapes are the ways of servers to escape a text for HTML: all of them do it for the
+// markup, and each one has its own for the quotes.
+var escapes = func() (all []*strings.Replacer) {
+	for _, quotes := range [][2]string{
+		{`"`, "'"}, {"&quot;", "'"}, {"&#34;", "&#39;"}, {"&quot;", "&#39;"}, {"&quot;", "&#039;"}, {"&quot;", "&#x27;"}, {"&quot;", "&apos;"},
+	} {
+		all = append(all, strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, quotes[0], "'", quotes[1]))
+	}
+	return all
+}()

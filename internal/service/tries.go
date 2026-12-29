@@ -16,6 +16,8 @@ import (
 	"github.com/JoshuaMart/voight/internal/compare"
 	"github.com/JoshuaMart/voight/internal/edit"
 	"github.com/JoshuaMart/voight/internal/store"
+
+	"golang.org/x/net/html"
 )
 
 // A Try is a place of the request, and the values to put there one at a time.
@@ -101,7 +103,8 @@ type Tried struct {
 	// value in the same places.
 	Echoed bool `json:"echoed,omitzero"`
 	// Shown says where the answer has the value sent: "the page", "the header location". A
-	// short one may be there by chance, and it says so.
+	// short one may be there by chance, and it says so. For a value with markup or quotes, it
+	// says which of them are encoded there: "the page (< encoded, \" ' as is)".
 	Shown  []string `json:"shown,omitempty"`
 	WaitMS *float64 `json:"wait_ms,omitzero"`
 	// Slow is true when it took far longer than the reference.
@@ -145,8 +148,8 @@ func (r *ReplayRequest) tryEdits() (all []edit.Edit, err error) {
 	return all, nil
 }
 
-// labelOf names a value with its place.
-func labelOf(e *edit.Edit) string {
+// placeOf names the place of a value.
+func placeOf(e *edit.Edit) string {
 	place := e.Name
 	if e.Part != "query" || e.Name == "" {
 		place = strings.TrimSpace(e.Part + " " + e.Name)
@@ -157,11 +160,16 @@ func labelOf(e *edit.Edit) string {
 	if e.Find != "" {
 		place += ", in place of " + brief(e.Find)
 	}
+	return place
+}
+
+// labelOf is a try in the words of the caller: its place, then its value.
+func labelOf(e *edit.Edit) string {
 	value := string(e.Value)
 	if e.Value.Kind() == '"' && e.Part != "json" {
 		value = string(jsonText(e.Value))
 	}
-	return place + "=" + brief(value)
+	return placeOf(e) + "=" + brief(value)
 }
 
 // tries sends the request, then once more for each value, one at a time. It ends at the
@@ -257,7 +265,7 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 			}
 		}
 	}
-	if err := g.add(kept, answer.Reference.Sequence, nil, ""); err != nil {
+	if err := g.add(kept, answer.Reference.Sequence, nil, "", ""); err != nil {
 		return nil, err
 	}
 	g.learn()
@@ -282,7 +290,7 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 		answer.Sent++
 		if err == nil {
 			trouble = g.trouble(sent, what, r.KeepGoing)
-			err = g.add(kept, sent, one.placed, label)
+			err = g.add(kept, sent, one.placed, label, placeOf(&edits[at]))
 		}
 		if err != nil { // it is not sent again
 			trouble = what + " left, and its answer cannot be told: " + err.Error()
@@ -302,7 +310,8 @@ type sample struct {
 	body      compare.Body
 	hash      [32]byte
 	placed    *edit.Placed
-	forgotten bool // its body is not kept
+	forgotten bool   // its body is not kept
+	place     string // where its value went
 }
 
 // A grouper puts the answers that are alike together.
@@ -539,25 +548,29 @@ func (g *grouper) values(first, p *sample) (sent, other [][]byte) {
 // shows says where an answer has the value sent, more often than that of the reference. A
 // short value is often there by chance: it counts where it stands alone, and the reference
 // has none.
-func (g *grouper) shows(p *sample) (all []string) {
+func (g *grouper) shows(p *sample) (all []reflection) {
 	if p.placed == nil || !p.placed.Known {
 		return nil
 	}
 	reference := g.pages[0]
 	_, sent := p.placed.Shown()
+	size := len(sent[0])
+	if size < 2 {
+		return nil
+	}
 	look := func(place string, before, after []byte) {
-		short := false
-		for _, value := range sent {
-			switch {
-			case len(value) >= minReflected && bytes.Count(after, value) > bytes.Count(before, value):
-				all = append(all, place)
-				return
-			case len(value) > 1 && len(value) < minReflected:
-				short = short || standsAlone(after, value) && !standsAlone(before, value)
+		for i, value := range sent { // the least encoded first: it is what matters
+			if i > 0 && bytes.Equal(value, sent[i-1]) {
+				continue
 			}
-		}
-		if short {
-			all = append(all, place+byChance)
+			if size >= minReflected && bytes.Count(after, value) > bytes.Count(before, value) {
+				all = append(all, reflection{place: place, how: written(sent[0], value)})
+				return
+			}
+			if size < minReflected && standsAlone(after, value) && !standsAlone(before, value) {
+				all = append(all, reflection{place: place, how: written(sent[0], value), chance: true})
+				return
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.headers)) {
@@ -570,6 +583,38 @@ func (g *grouper) shows(p *sample) (all []string) {
 }
 
 const byChance = " (short, so maybe by chance)"
+
+// A reflection is a place of an answer that has the value sent.
+type reflection struct {
+	place, how string
+	chance     bool // the value is short
+}
+
+// written says how a text has the signs of a value that end a text or an attribute, or is
+// empty when the value has none.
+func written(value, there []byte) string {
+	var encoded, plain []string
+	for _, sign := range []byte("<\"'") {
+		switch {
+		case bytes.IndexByte(value, sign) < 0:
+		case bytes.IndexByte(there, sign) < 0:
+			encoded = append(encoded, string(sign))
+		default:
+			plain = append(plain, string(sign))
+		}
+	}
+	var all []string
+	if len(encoded) > 0 {
+		all = append(all, strings.Join(encoded, " ")+" encoded")
+	}
+	if len(plain) > 0 {
+		all = append(all, strings.Join(plain, " ")+" as is")
+	}
+	if len(all) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(all, ", ") + ")"
+}
 
 // standsAlone reports whether a text has a value that is no part of a longer word or
 // number, nor of a longer run of the same sign.
@@ -604,7 +649,7 @@ next:
 		// The value starts here, or before, when both start alike.
 		for form := range min(len(va), len(vb)) {
 			one, two := va[form], vb[form]
-			if bytes.Equal(one, two) {
+			if bytes.Equal(one, two) || form > 0 && bytes.Equal(one, va[form-1]) && bytes.Equal(two, vb[form-1]) {
 				continue
 			}
 			for back := 0; back <= max(len(one), len(two)) && i-back >= endA && j-back >= endB; back++ {
@@ -620,12 +665,13 @@ next:
 	return found
 }
 
-// add puts an answer in its group, or in a new one.
-func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, label string) error {
+// add puts an answer in its group, or in a new one. place is where the value of label went.
+func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, label, place string) error {
 	p, err := g.sampleOf(ctx, sent, placed)
 	if err != nil {
 		return err
 	}
+	p.place = place
 	at, shown := -1, []string(nil)
 	for i, first := range g.pages {
 		if g.varying != nil && i >= maxNoisyGroups && first.hash != p.hash {
@@ -642,9 +688,16 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 	}
 	echoed := len(shown) > 0
 	if label != "" {
-		for _, place := range g.shows(p) {
-			if !slices.Contains(shown, strings.TrimSuffix(place, byChance)) {
-				shown = append(shown, place)
+		if echoed && placed != nil && placed.Known && len(placed.After) == 0 {
+			shown = nil // nothing is in any page
+		}
+		for _, r := range g.shows(p) {
+			if i := slices.Index(shown, r.place); i >= 0 {
+				shown[i] += r.how
+			} else if r.chance {
+				shown = append(shown, r.place+r.how+byChance)
+			} else {
+				shown = append(shown, r.place+r.how)
 			}
 		}
 	}
@@ -684,13 +737,15 @@ func (g *grouper) sent(placed *edit.Placed, label string) string {
 func (g *grouper) finish(ctx context.Context) error {
 	reference := g.pages[0]
 	if g.answer.Recorded {
-		alone := 0
+		alone, places := 0, map[string]int{}
 		for i, p := range g.pages {
-			if i > 0 && p.head == reference.head && len(g.answer.Groups[i].Tries) == 1 {
+			if tries := g.answer.Groups[i].Tries; i > 0 && p.head == reference.head && len(tries) == 1 && len(tries[0].Shown) == 0 {
 				alone++
+				places[p.place]++
 			}
 		}
-		g.answer.Unsure = alone >= fewAlone
+		// An answer that names the parameter is alone too, when each one has a single value.
+		g.answer.Unsure = alone >= fewAlone && len(places) < alone
 	}
 	first, err := parseExchangeID(reference.exchange.ID)
 	if err != nil {
@@ -731,6 +786,11 @@ func (g *grouper) finish(ctx context.Context) error {
 			continue
 		}
 		from := max(0, min(offset-before/2, len(content)-groupExcerpt))
+		if p.exchange.Status != reference.exchange.Status || p.exchange.Type != reference.exchange.Type {
+			if text := firstText(content, p.exchange.Type); offset <= text {
+				from = g.message(i, content, text)
+			}
+		}
 		for from > 0 && !utf8.RuneStart(content[from]) {
 			from--
 		}
@@ -738,6 +798,73 @@ func (g *grouper) finish(ctx context.Context) error {
 		group.Body.Encoding, group.Body.Problem = encoding, problem
 	}
 	return nil
+}
+
+// message is where to read an answer that has nothing of the reference: at its first text,
+// or where it stops being like the other groups of its kind, when that is further.
+func (g *grouper) message(i int, content []byte, text int) int {
+	p, same := g.pages[i], 0
+	for j, other := range g.pages {
+		if j == 0 || j == i || other.hash == p.hash || other.exchange.Status != p.exchange.Status || other.exchange.Type != p.exchange.Type {
+			continue
+		}
+		a, b := p.body.Content, other.body.Content
+		n := 0
+		for n < len(a) && n < len(b) && a[n] == b[n] {
+			n++
+		}
+		same = max(same, n)
+	}
+	if same > 0 {
+		same = min(g.masked(p.body.Content, p.body.Cut).Offset(same), len(content))
+	}
+	if same-text <= groupExcerpt-before/2 {
+		return text
+	}
+	// From the start of its line, or of its element.
+	near := max(0, same-groupExcerpt/2)
+	if at := bytes.LastIndexAny(content[near:same], "\n>"); at >= 0 {
+		return near + at + 1
+	}
+	return same - before/2
+}
+
+// firstText is where the first text of a page is, what its head and its scripts have left
+// out, or 0.
+func firstText(content []byte, kind string) int {
+	const most = 64 << 10
+	if !strings.Contains(kind, "html") && !strings.Contains(kind, "xml") {
+		return 0
+	}
+	z := html.NewTokenizer(bytes.NewReader(content[:min(len(content), most)]))
+	z.AllowCDATA(true)
+	inside := ""
+	for at := 0; ; {
+		token := z.Next()
+		if token == html.ErrorToken {
+			return 0
+		}
+		raw := z.Raw()
+		size, blank := len(raw), len(raw)-len(bytes.TrimLeft(raw, " \t\r\n"))
+		switch token {
+		case html.TextToken:
+			if inside == "" && blank < size {
+				return at + blank
+			}
+		case html.StartTagToken:
+			switch name, _ := z.TagName(); {
+			case string(name) == "body":
+				inside = ""
+			case inside == "" && slices.Contains([]string{"head", "title", "script", "style"}, string(name)):
+				inside = string(name)
+			}
+		case html.EndTagToken:
+			if name, _ := z.TagName(); string(name) == inside {
+				inside = ""
+			}
+		}
+		at += size
+	}
 }
 
 // differing are the headers that an answer has with another value than the reference, and
