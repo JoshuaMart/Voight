@@ -335,3 +335,63 @@ func TestReadHostileTexts(t *testing.T) {
 		}
 	}
 }
+
+// An address that only the server reaches is often a route of the program itself, and a
+// test server often has the programs of the real one.
+func TestNamedOnOtherHosts(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1", "real.test", "docs.test"}})
+	const secret = "k3v9x2q8w7r5t1y6"
+	server := newNamedSite(t, map[string]string{
+		"/": `<a href="http://localhost:3002/admin/list?page=1">l</a><a href="http://10.0.0.7/">i</a><a href="http://docs.test/one?a=1">d</a><a href="http://docs.test/two?a=1">d</a>
+<a href="http://docs.test/three?a=1">d</a><a href="http://docs.test/four?a=1">d</a><a href="http://docs.test/five">d</a><a href="http://docs.test/old.php">d</a><script src="/app.js"></script>`,
+		"/app.js": "a=\"http://localhost:3002/api/v1/snap\";b=\"http://10.0.0.7:81/api/v1/seen\";c=\"http://localhost:3002\";d=\"http://out.test/api/v1/x?y=1\";" +
+			"g.get(`https://real.test/stats?type=${t}&k=" + secret + "`);g.get(`https://real.test/stats?type=${u}&bins=1`);new Worker(\"js/w.js\");e=\"http://build.internal/x/y\"",
+		"/api/v1/seen": "x",
+	})
+	for _, path := range []string{"/", "/app.js", "/api/v1/seen"} {
+		mustSend(t, s, SendRequest{URL: server.URL + path, Headers: []Field{{"Cookie", "session=" + secret}}})
+	}
+	n := mustNamed(t, s, agent, SitemapRequest{})
+	got := namedOf(n, server.URL)
+	for _, want := range []string{
+		"http://localhost:3002/admin/list?page=1 e1", "http://localhost:3002/api/v1/snap e2", "http://build.internal/x/y e2", "GET js/w.js e2",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s is not there: %s", want, got)
+		}
+	}
+	if strings.Contains(got, "seen") || strings.Contains(got, "out.test") || strings.Contains(got, "real.test") || n.Outside != 3 {
+		t.Errorf("got %d hosts out of scope and %s", n.Outside, got)
+	}
+	var others []string
+	for _, o := range n.Others {
+		others = append(others, fmt.Sprintf("%s %s +%d %s", o.Method, o.Address, o.Alike, o.By))
+	}
+	compareText(t, "the programs of other hosts", strings.Join(others, "\n"), `GET https://real.test/stats?type=${t}&k=[secret:cookie.session] +1 e2
+ http://docs.test/one?a=1 +0 e1
+ http://docs.test/two?a=1 +0 e1
+ http://docs.test/three?a=1 +0 e1`)
+	if n.MoreOthers != 2 {
+		t.Errorf("got %d more", n.MoreOthers)
+	}
+	mustSend(t, s, SendRequest{URL: server.URL + "/api/v1/snap"})
+	if got := namedOf(mustNamed(t, s, agent, SitemapRequest{}), server.URL); !strings.Contains(got, "gone  http://localhost:3002/api/v1/snap e2") {
+		t.Errorf("got %s", got)
+	}
+	l := mustLinks(t, s, agent, ReadRequest{ID: "e2"})
+	seen := false
+	for _, one := range l.Code {
+		seen = seen || one.Address == "http://10.0.0.7:81/api/v1/seen" && one.Inner && one.Exchange == "e3"
+	}
+	if !seen || len(l.Outside) != 2 {
+		t.Errorf("got %+v", l)
+	}
+
+	// In the scope, it is a host like any other.
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1", "localhost"}})
+	n = mustNamed(t, s, agent, SitemapRequest{})
+	if got := namedOf(n, server.URL); strings.Contains(got, "localhost") || len(n.Others) != 1 || !strings.Contains(n.Others[0].Address, "/admin/list") {
+		t.Errorf("got %+v and %s", n.Others, got)
+	}
+}

@@ -11,6 +11,9 @@ import (
 // oneLine writes a text of the target on one line.
 func oneLine(s string) string { return strings.ReplaceAll(Escape([]byte(s)), "\n", `\n`) }
 
+// innerNote is for an address that only the server reaches.
+const innerNote = "  inner address, its path looked for on the host of the page"
+
 // seenAs says what the history has of an address.
 func seenAs(s *service.Seen) string {
 	list := func(names []string) string { return oneLine(strings.Join(names, ", ")) }
@@ -112,6 +115,9 @@ func (w *writer) links(l *service.Links, from int, more string) {
 			}
 			if a.Comment {
 				b.WriteString("  in a comment")
+			}
+			if a.Inner {
+				b.WriteString(innerNote)
 			}
 			b.WriteByte('\n')
 		}
@@ -217,6 +223,9 @@ func (w *writer) named(n *service.Named) {
 			if a.Comment {
 				b.WriteString("  in a comment")
 			}
+			if a.Inner {
+				b.WriteString(innerNote)
+			}
 			b.WriteString("  named by " + a.By + "\n")
 		}
 		if b.Len() > 0 {
@@ -244,6 +253,26 @@ func (w *writer) named(n *service.Named) {
 		}
 		w.line("other hosts in scope that they name, not listed:")
 		w.data([]byte(oneLine(strings.Join(hosts, ", ")) + "\n"))
+	}
+	if len(n.Others) > 0 {
+		var b strings.Builder
+		for i := range n.Others {
+			a := &n.Others[i]
+			b.WriteString(seenAs(&a.Seen) + "  ")
+			if a.Method != "" {
+				b.WriteString(oneLine(a.Method) + " ")
+			}
+			b.WriteString(oneLine(a.Address))
+			if a.Alike > 0 {
+				fmt.Fprintf(&b, "  and %d more like %s", a.Alike, oneLine(a.Path))
+			}
+			b.WriteString("  named by " + a.By + "\n")
+		}
+		w.line("programs of these other hosts, which this one may have too:")
+		w.data([]byte(b.String()))
+		if n.MoreOthers > 0 {
+			w.line("%d more of them: the links of the exchange that names one list them", n.MoreOthers)
+		}
 	}
 	var left []string
 	if n.Assets > 0 {

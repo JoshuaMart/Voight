@@ -65,10 +65,12 @@ var (
 	letters = regexp.MustCompile(`[A-Za-z]{2}`)
 	small   = regexp.MustCompile(`[a-z]`)
 
-	called    = regexp.MustCompile(`(?i)\.(get|post|put|patch|delete|head)\s*\(\s*` + base)
-	openedAs  = regexp.MustCompile(`(?i)\.open\s*\(\s*["'](get|post|put|patch|delete|head|options)["']\s*,\s*` + base)
-	fetched   = regexp.MustCompile(`\b(?:fetch|axios|ajax|request)\s*\(\s*` + base)
-	option    = regexp.MustCompile(`(?i)\b(?:url|uri|endpoint|action)["']?\s*[:=]\s*` + base)
+	called   = regexp.MustCompile(`(?i)\.(get|post|put|patch|delete|head)\s*\(\s*` + base)
+	openedAs = regexp.MustCompile(`(?i)\.open\s*\(\s*["'](get|post|put|patch|delete|head|options)["']\s*,\s*` + base)
+	fetched  = regexp.MustCompile(`\b(?:fetch|axios|ajax|request)\s*\(\s*` + base)
+	option   = regexp.MustCompile(`(?i)\b(?:url|uri|endpoint|action)["']?\s*[:=]\s*` + base)
+	// loads is a call that runs another script.
+	loads     = regexp.MustCompile(`(?:\bnew\s+(?:Shared)?Worker|\bimportScripts|\bserviceWorker\.register)\s*\(\s*(?:new\s+URL\s*\(\s*)?` + base)
 	methodFor = regexp.MustCompile(`(?i)\b(?:method|type)["']?\s*:\s*["'](get|post|put|patch|delete|head|options)["']`)
 	joined    = regexp.MustCompile(`(?:\+|\.concat\([^()]*,)\s*$`)
 	joins     = regexp.MustCompile(`^\s*(?:\+[^+]|\.concat\()`)
@@ -102,7 +104,10 @@ func readScript(script string) (r scriptRead) {
 		if !isQuote(script[i]) || used[i] {
 			continue
 		}
-		text, end := stringAt(script, i+1)
+		text, end := templateAt(script, i)
+		if end < 0 {
+			text, end = stringAt(script, i+1)
+		}
 		if end < 0 || !strings.ContainsAny(text, "/?.") && !strings.HasPrefix(text, "&") {
 			continue
 		}
@@ -328,6 +333,9 @@ func operand(script string, from int) int {
 
 // literal returns a text whose first quote is known, and where it ends, or -1.
 func literal(script string, from int) (text string, end int) {
+	if text, end = templateAt(script, from); end > 0 {
+		return inserted.ReplaceAllString(unescapeScript.Replace(text), aValue), end
+	}
 	if end = endOfLiteral(script, from); end < 0 {
 		return "", -1
 	}
@@ -359,7 +367,7 @@ func endOfAddress(text string) int {
 			i += len(aValue) - 1
 			continue
 		}
-		if c := text[i]; c <= ' ' || strings.IndexByte("<>{}^|\"'`\\", c) >= 0 {
+		if notInAddress(text[i]) {
 			return i
 		}
 	}
@@ -367,6 +375,63 @@ func endOfAddress(text string) int {
 }
 
 func isQuote(c byte) bool { return c == '"' || c == '\'' || c == '`' }
+
+// templateAt returns the text of a template that is an address, whose first quote is known,
+// and where it ends, or -1. An expression with a quote or a brace, which [inserted] would
+// not find, is left out of it: `/a/${b.join("&")}/c`.
+func templateAt(script string, from int) (text string, end int) {
+	if script[from] != '`' {
+		return "", -1
+	}
+	kept := from + 1 // where what is not in text yet starts
+	for i := from + 1; i < len(script) && i-from <= maxString; i++ {
+		switch c := script[i]; {
+		case c == '`':
+			return text + script[kept:i], i + 1
+		case c == '$' && i+1 < len(script) && script[i+1] == '{':
+			stop, plain := endOfExpression(script, i+2, from+maxString)
+			if stop < 0 {
+				return "", -1
+			}
+			if !plain {
+				text += script[kept:i] + aValue
+				kept = stop
+			}
+			i = stop - 1
+		case c == '\\' && (i+1 == len(script) || script[i+1] != '/' && script[i+1] != 'u'), c != '\\' && notInAddress(c):
+			return "", -1
+		}
+	}
+	return "", -1
+}
+
+// endOfExpression returns where the expression of a template ends, its brace included, or
+// -1. plain is true when it has no quote and no brace.
+func endOfExpression(script string, from, most int) (end int, plain bool) {
+	depth := 1
+	plain = true
+	for i := from; i < len(script) && i <= most; i++ {
+		switch c := script[i]; {
+		case isQuote(c):
+			stop := endOfLiteral(script, i)
+			if stop < 0 {
+				return -1, false
+			}
+			i, plain = stop-1, false
+		case c == '{':
+			depth++
+			plain = false
+		case c == '}':
+			if depth--; depth == 0 {
+				return i + 1, plain
+			}
+		}
+	}
+	return -1, false
+}
+
+// notInAddress reports whether no address has a character as it is.
+func notInAddress(c byte) bool { return c <= ' ' || strings.IndexByte("<>{}^|\"'`\\", c) >= 0 }
 
 // stringAt returns the text from a quote to the next one, and where it ends after that
 // one, or -1 for a text that is no address. The quotes may differ: a script that writes
@@ -417,7 +482,7 @@ func mentioned(text, before, after string) (m mention, ok bool) {
 		}
 		bare = inserted.ReplaceAllString(text, "0")
 	}
-	call := false
+	call, script := false, false
 	if last == "" || !strings.Contains("(,:=+", last) {
 		// no call has it
 	} else if one := called.FindStringSubmatch(before); one != nil {
@@ -434,6 +499,8 @@ func mentioned(text, before, after string) (m mention, ok bool) {
 		} else if fetch {
 			m.method = "GET"
 		}
+	} else if (last == "(" || last == "+" || last == ",") && (strings.Contains(before, "orker") || strings.Contains(before, "importScripts")) && loads.MatchString(before) {
+		m.method, call, script = "GET", true, true
 	}
 	m.text = text
 	switch {
@@ -458,5 +525,5 @@ func mentioned(text, before, after string) (m mention, ok bool) {
 		return m, call || strings.ContainsAny(bare, "/?")
 	}
 	// Else only the call tells it. A name such as LAYERS/ADD is an action.
-	return m, call && strings.ContainsAny(bare, "/?") && small.MatchString(bare)
+	return m, script || call && strings.ContainsAny(bare, "/?") && small.MatchString(bare)
 }

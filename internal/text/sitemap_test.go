@@ -80,11 +80,13 @@ func TestNamedText(t *testing.T) {
 	gone.Exchange, gone.Gone = "e9", true
 	alike := link("http://a/u/1")
 	alike.Alike, alike.Path = 3, "/u/{id}"
+	inner := link("http://localhost:1/x")
+	inner.Inner = true
 	n := &service.Named{
-		Pages: 2, Scripts: 1, Files: 6, Count: map[string]int{"form": 1, "program": 1, "gone": 1, "files": 3}, Next: 5, Assets: 4, Outside: 1,
-		Elsewhere: []service.OutsideHost{{Host: "b", Count: 2}}, MoreElsewhere: 7,
+		Pages: 2, Scripts: 1, Files: 6, Count: map[string]int{"form": 1, "program": 2, "gone": 1, "files": 3}, Next: 6, Assets: 4, Outside: 1,
+		Elsewhere: []service.OutsideHost{{Host: "b", Count: 2}}, MoreElsewhere: 7, Others: []service.NamedAddress{{Kind: "program", Link: alike, By: "e4"}}, MoreOthers: 3,
 		Shown: []service.NamedAddress{
-			{Kind: "form", Link: form, By: "e1", Fields: []string{"mail", "a\nb"}}, {Kind: "program", Link: alike, By: "e1"}, {Kind: "gone", Link: gone, By: "e2"},
+			{Kind: "form", Link: form, By: "e1", Fields: []string{"mail", "a\nb"}}, {Kind: "program", Link: alike, By: "e1"}, {Kind: "program", Link: inner, By: "e1"}, {Kind: "gone", Link: gone, By: "e2"},
 			{Kind: "files", Link: link("http://a/d/x.eps"), By: "e2", Files: 5, Folder: "/d/", Extension: ".eps"}, {Kind: "files", Link: link("http://a/about"), By: "e2", Files: 1, Folder: "/"},
 		},
 	}
@@ -92,16 +94,20 @@ func TestNamedText(t *testing.T) {
 	want := `read again: 2 pages and 1 script, nothing sent
 forms that nobody sent (1):
 NEVER  POST http://a/send  with mail, a\nb  named by e1
-addresses with a query, or of a program, that nobody requested (1):
+addresses with a query, or of a program, that nobody requested (2):
 NEVER  http://a/u/1  and 3 more like /u/{id}  named by e1
+NEVER  http://localhost:1/x  inner address, its path looked for on the host of the page  named by e1
 named, and not there: a program may have been (1):
 e9 NOT THERE  http://a/old  named by e2
 other addresses that nobody requested, by folder (6 in 3 lines):
 5 .eps in /d/, such as http://a/d/x.eps  named by e2
 http://a/about  named by e2
-cut: 1 of 6 lines left, read on with the same filters and --from 5
+cut: 1 of 7 lines left, read on with the same filters and --from 6
 other hosts in scope that they name, not listed:
 b (2), 7 more
+programs of these other hosts, which this one may have too:
+NEVER  http://a/u/1  and 3 more like /u/{id}  named by e4
+3 more of them: the links of the exchange that names one list them
 not listed: 4 images, styles or fonts, 1 host out of scope
 `
 	if got != want {
