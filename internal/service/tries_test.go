@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -484,6 +486,122 @@ func TestTriesShowTheMessage(t *testing.T) {
 	for i, start := range want {
 		if body := r.Tries.Groups[i+1].Body; body == nil || !strings.HasPrefix(*body.Content.Text, start) {
 			t.Errorf("group %d is not read from %s", i+1, start)
+		}
+	}
+}
+
+// What a filter left of a value is told as it is there.
+func TestTriesSayWhatAFilterLeft(t *testing.T) {
+	s := newTest(t)
+	word := regexp.MustCompile(`[^A-Za-z0-9_-]`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := r.FormValue("v")
+		switch r.URL.Path {
+		case "/word":
+			v = word.ReplaceAllString(v, "")
+		case "/tags":
+			v = html.EscapeString(regexp.MustCompile("<[^>]*>").ReplaceAllString(v, ""))
+		case "/slashes":
+			v = strings.NewReplacer("'", `\'`, `"`, `\"`).Replace(v)
+		case "/address":
+			v = url.QueryEscape(v)
+			v = strings.ReplaceAll(v, "%27", "")
+		case "/none":
+			v = "none"
+		case "/attribute":
+			v = `<input value="` + word.ReplaceAllString(v, "") + `">`
+		}
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, "<p>name 00%s, not found</p>", v)
+	}))
+	t.Cleanup(server.Close)
+	const secret = "k3v9x2q8w7r5t1y6"
+	for _, test := range []struct{ path, value, want string }{
+		{"/word", `zqx<b>"'./`, "[the page, as zqxb]"},
+		{"/word", `zq<b>"'./`, "[the page, as zqb (short, so maybe by chance)]"},
+		{"/word", `zq'`, "[]"},
+		{"/tags", `plot<b>"'`, "[the page, as plot&#34;&#39;]"},
+		{"/slashes", `month'"`, `[the page, as month\'\"]`},
+		{"/address", `a<cd'e`, "[the page, as a%3Ccde]"},
+		{"/none", `zqx<b>"'./`, "[]"},
+		{"/attribute", `zqx<b>"`, `[the page, as zqxb (beside ", which may be of the page)]`},
+		{"/attribute", `"zqx<b>"`, `[the page, as zqxb (beside " ", which may be of the page)]`},
+		{"/none", "none'", "[]"},                                   // it was there before
+		{"/word", "{{e1.cookie.session}}'", "[the page, changed]"}, // the mask would not know it
+	} {
+		id := mustSend(t, s, SendRequest{URL: server.URL + test.path + "?v=1", Headers: []Field{{"Cookie", "session=" + secret}}}).Exchanges[0].ID
+		r, err := s.Replay(t.Context(), agent, ReplayRequest{ID: id, Against: id, Tries: []Try{values("query", "v", test.value)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := r.Tries.Groups[len(r.Tries.Groups)-1]
+		if got := fmt.Sprint(last.Tries[0].Shown); got != test.want {
+			t.Errorf("%s %s: got %s, want %s", test.path, test.value, got, test.want)
+		}
+	}
+}
+
+// From one program to another, what is told is where the edits come back, and no answer
+// is a sign of a page that changes.
+func TestTriesOfPrograms(t *testing.T) {
+	s := newTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := r.FormValue("v")
+		if r.URL.Path != "/raw" {
+			v = strings.NewReplacer("<", "", ">", "", "'", "").Replace(v)
+		}
+		if r.URL.Path == "/none" {
+			v = ""
+		}
+		fmt.Fprintf(w, "program %s: %s", r.URL.Path, v)
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/first", Method: "POST", Headers: []Field{{"Content-Type", "application/x-www-form-urlencoded"}}, Body: new(NewBytes([]byte("v=1&w=2")))})
+	for _, change := range []string{`{"op":"set","part":"form","name":"v","value":"zq<b>'"}`, `{"op":"set","part":"body","value":"v=zq%3Cb%3E%27&w=2"}`} {
+		r := mustReplay(t, s, ReplayRequest{ID: "e1", Against: "e1", Edits: edits(t, change), Tries: []Try{values("path", "", "/raw", "/two", "/none", "/three")}})
+		var all []string
+		for _, g := range r.Tries.Groups {
+			for _, one := range g.Tries {
+				all = append(all, fmt.Sprint(one.Edited))
+			}
+		}
+		if got := strings.Join(all, " "); got != "[the page (< ' as is)] [the page, as zqb] [the page, as zqb] []" || r.Tries.Unsure {
+			t.Errorf("got %s, %t", got, r.Tries.Unsure)
+		}
+	}
+}
+
+// Two answers that begin alike are read where they part, when nothing of them is like the
+// reference. Else the first one says how both leave it.
+func TestTriesReadEachGroupElsewhere(t *testing.T) {
+	s := newTest(t)
+	warning := "<br /><b>Warning</b>: the header is too long\n" + strings.Repeat("<div>the menu</div>\n", 200)
+	account := "<p>all is well</p>\n<p>welcome, admin</p>\n" + strings.Repeat("<div>an entry</div>\n", 200)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch q := r.URL.Query().Get("q"); q {
+		case "1":
+			fmt.Fprint(w, "<p>all is well</p>\n<p>welcome, guest</p>")
+		case "2":
+			fmt.Fprint(w, warning, "<p>no such name</p>")
+		case "3":
+			fmt.Fprint(w, warning, "<p>no such place</p>")
+		case "4":
+			fmt.Fprint(w, account, "<p>one</p>")
+		case "5":
+			fmt.Fprint(w, account, "<p>two</p>")
+		}
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/?q=1"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{values("query", "q", "2", "3", "4", "5")}})
+	want := []string{"no such name", "no such place", "welcome, admin", "two</p>"}
+	if len(r.Tries.Groups) != len(want)+1 {
+		t.Fatalf("got %s", groupsOf(r.Tries))
+	}
+	for i, text := range want {
+		if body := r.Tries.Groups[i+1].Body; body == nil || !strings.Contains(*body.Content.Text, text) {
+			t.Errorf("group %d does not show %s", i+1, text)
 		}
 	}
 }
