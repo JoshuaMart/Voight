@@ -10,7 +10,7 @@ An identity is an account of the target, made with configure from an exchange wi
 {{oob}} becomes the host name of a new hook that records who calls it, {{oob.http}} and {{oob.https}} its URL, {{oob.smtp}} its mail address; {{oob.http.7d}} lives 7 days. Write one in each place to test for blind flaws, then read the callbacks with oob. DNS alone proves a lookup, not a request.
 An answer that is cut says how to read on, as a command: "read e412 --body --from 6000" is the tool read with {"id":"e412","view":"body","from":6000}, and "--json-path" is "json".
 "not sent" means that nothing left: out of scope, stopped or unreachable.
-An HTTP/2 message has no text form. It is shown, and given as raw, as a listing: the line HTTP/2, one "name: value" per field (:method, :scheme, :authority and :path first; \r, \n and \\ are escapes), an empty line, the body.`
+An HTTP/2 message is shown, and given as raw, as a listing: the line HTTP/2, one "name: value" per field (:method, :scheme, :authority and :path first; \r, \n and \\ are escapes), an empty line, the body.`
 
 // hidden is what an agent has to know of the secrets, and shown what takes its place for
 // one that reads them.
@@ -94,11 +94,11 @@ var tools = []tool{
 "nested":{"type":"boolean","description":"to json: a[b] makes an object"},
 "dots":{"type":"boolean","description":"to form: a.b and not a[b]"}}}},
 "raw":{"type":"string","description":"the whole request instead, as is, no length fixed"},
-"base64":{"type":"boolean","description":"for raw"},
-"target":{"type":"string","description":"send elsewhere: https://host:port"},
+"base64":{"type":"boolean"},
+"target":{"type":"string","description":"https://host:port"},
 "protocol":{"enum":["h2","http/1.1"],"description":"the original's by default, else converted"},
 "as":{"type":"array","items":{"type":"string"},"description":"identities, or anonymous: their authentication replaces the recorded one, before the edits"},
-"noise":{"type":"boolean","description":"send the original again, to leave out what changes by itself"},
+"noise":{"type":"boolean","description":"send it twice, to leave out what changes by itself"},
 "tries":{"type":"array","description":"values sent one at a time, after the edits: like answers on a line. {} is the value there","items":{"type":"object","additionalProperties":false,"required":["part","values"],"properties":{
 "part":{"type":"string"},
 "name":{"type":"string"},
@@ -108,9 +108,10 @@ var tools = []tool{
 "values":{"type":"array"}}}},
 "from":{"type":"integer","description":"first try"},
 "keep_going":{"type":"boolean","description":"past no answer, 429, 502 to 504"},
+"against":{"type":"string","description":"compare tries with this exchange, not a new send"},
 "responses":{"type":"integer"},
 "timeout_ms":{"type":"integer"},
-"literal":{"type":"boolean","description":"send {{e412.cookie}} and {{oob}} as text"}}}`},
+"literal":{"type":"boolean","description":"send {{oob}} as text"}}}`},
 
 	{"send", "Send a new request: url with method, headers and body for a well-formed one, or target and raw for exact bytes.", `{"type":"object","additionalProperties":false,"properties":{
 "url":{"type":"string"},

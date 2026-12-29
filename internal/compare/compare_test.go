@@ -42,9 +42,14 @@ func TestBodies(t *testing.T) {
 		{"", "a\nb\nc\nd", "1\n2\n3\n4", "unlike"},
 		{"", "a\nb\nc\nd", "1\nb\n3\n4", "lines|line 1: -a +1|lines 3 to 4: -c\nd +3\n4"},
 		{"", "a\nb", "a\nx\ny\nb", "lines|before line 2: +x\ny"},
-		{"text/html", "<p class=a>Hello  <b>Bob</b></p><script>1</script>", "<p>Hello <b>Eve</b></p><script>2</script>", "text|line 2: -Bob +Eve"},
-		{"text/html", "<style>1</style><script>1</script><p>Bob</p>", "<style>2</style><script>2</script><p>Eve</p>", "text|line 1: -Bob +Eve"},
-		{"text/html", "<p class=a>Hello</p>", "<p class=b>Hello</p>", "markup|line 1: -<p class=a>Hello</p> +<p class=b>Hello</p>"},
+		{"text/html", "<p class=a>Hello  <b>Bob</b></p><script>1</script>", "<p>Hello <b>Eve</b></p><script>2</script>", "text|line 2: -Bob +Eve|markup line 1: -<p class=a> +<p>|markup line 1: -1 +2"},
+		{"text/html", "<style>1</style><script>1</script><p>Bob</p>", "<style>2</style><script>2</script><p>Eve</p>", "text|line 1: -Bob +Eve|markup line 1: -1 +2|markup line 1: -1 +2"},
+		{"text/html", "<p class=a>Hello</p>", "<p class=b>Hello</p>", "markup|markup line 1: -<p class=a> +<p class=b>"},
+		{"text/html", "<p>1</p>\n<a\nhref=x>\n<script>\na()\n\nb('1')\n</script><!--1-->", "<p>2</p>\n<a\nhref=y>\n<script>\na()\n\nb('2')\n</script><!--2-->", "text|line 1: -1 +2|markup line 2: -<a\nhref=x> +<a\nhref=y>|markup line 7: -b('1') +b('2')|markup line 8: -<!--1--> +<!--2-->"},
+		{"text/html", "<p>1</p>", "<p>1</p><b>", "markup|after markup line 1: +<b>"},
+		{"text/html", "<p>1</p><i title=\"a", "<p>1</p><i title=\"b", "markup|markup line 1: -<i title=\"a +<i title=\"b"},
+		{"text/html", "", "<b>", "markup|after markup line 1: +<b>"},
+		{"text/html", "<p>a &lt; b</p>", "<p>a &#60; b</p>", "markup|line 1: -<p>a &lt; b</p> +<p>a &#60; b</p>"},
 		{"", "\x00a", "\x00b", "bytes"},
 		{"", long + "x", long + "y", "lines|line 1: -..." + long[:30] + "x +..." + long[:30] + "y"},
 		{"", "", long, "lines|line 1: - +" + long[:160] + "...(140 more bytes)"},
@@ -84,6 +89,49 @@ func TestNoise(t *testing.T) {
 		if got := describe(r); got != test.want || fmt.Sprint(masked) != test.masked {
 			t.Errorf("%s: got %s, %v, want %s, %s", name, got, masked, test.want, test.masked)
 		}
+	}
+}
+
+// The markup that changes by itself is left out as the text is, whatever the text does.
+func TestNoiseInAPage(t *testing.T) {
+	page := func(date, token, role string) Body {
+		return Body{Type: "text/html", Content: fmt.Appendf(nil, "<h1>Shop</h1>\n<input name=csrf value=%s>\n<p>%s</p>\n<i class=%s>x</i>", token, date, role)}
+	}
+	noise := Bodies(page("mon", "a1", "user"), page("mon", "b2", "user"), same)
+	for _, test := range []struct {
+		other        Body
+		want, masked string
+	}{
+		{page("mon", "c3", "admin"), "markup|markup line 4: -<i class=user> +<i class=admin>", "[markup line 2]"},
+		{page("tue", "c3", "user"), "text|line 2: -mon +tue", "[markup line 2]"},
+		{page("mon", "c3", "user"), "markup", "[markup line 2]"},
+	} {
+		r, masked := Bodies(page("mon", "a1", "user"), test.other, same).Without(noise)
+		if got := describe(r); got != test.want || fmt.Sprint(masked) != test.masked {
+			t.Errorf("got %s, %v, want %s, %s", got, masked, test.want, test.masked)
+		}
+	}
+}
+
+func TestNumbers(t *testing.T) {
+	for _, test := range []struct{ a, b, numbers, rest string }{
+		{"a 1\nb 1.5e-45\nc 3", "a 22\nb  -7\nd 4", "lines|line 1: -a 1 +a 22|line 2: -b 1.5e-45 +b  -7", "lines|line 3: -c 3 +d 4"},
+		{"on 12/28/2026", "on 1/2/2027", "lines|line 1: -on 12/28/2026 +on 1/2/2027", "lines"},
+		{"a\nb", "a\n1\nb", "lines", "lines|before line 2: +1"},
+		{"token f61", "token f82", "lines", "lines|line 1: -token f61 +token f82"},
+		{"took 12ms", "took 104ms", "lines|line 1: -took 12ms +took 104ms", "lines"},
+		{`{"n":1,"s":"ok","gone":2}`, `{"n":2,"s":"no"}`, "json|n: -1 +2", `json|s: -"ok" +"no"|gone: -2`},
+	} {
+		numbers, rest := Bodies(Body{Content: []byte(test.a)}, Body{Content: []byte(test.b)}, same).Numbers()
+		if got, others := describe(numbers), describe(rest); got != test.numbers || others != test.rest {
+			t.Errorf("got %s and %s, want %s and %s", got, others, test.numbers, test.rest)
+		}
+	}
+	// A long value is read whole, and not as it is shown.
+	long := strings.Repeat("x", 300)
+	numbers, _ := Bodies(Body{Content: []byte(`{"a":"1` + long + `a"}`)}, Body{Content: []byte(`{"a":"2` + long + `b"}`)}, same).Numbers()
+	if len(numbers.Differences) != 0 {
+		t.Errorf("got %s", describe(numbers))
 	}
 }
 

@@ -28,8 +28,13 @@ func (w *writer) tries(t *service.Tries) {
 	if t.WaitedMS > 0 {
 		w.line("held back %s by the rate", millis(t.WaitedMS))
 	}
-	w.line("the reference, sent first:")
-	w.WriteString(Replay(t.Reference))
+	if t.Recorded {
+		w.line("the reference, recorded on %s and not sent again:", t.Reference.Exchanges[0].At.Format("2006-01-02 15:04"))
+		w.line("%s", Exchange(&t.Reference.Exchanges[0].Exchange))
+	} else {
+		w.line("the reference, sent first:")
+		w.WriteString(Replay(t.Reference))
+	}
 	different := 0
 	for i := range t.Groups {
 		if !t.Groups[i].Same {
@@ -38,6 +43,12 @@ func (w *writer) tries(t *service.Tries) {
 	}
 	w.line("")
 	w.line("%s sent, %s than that of the reference", count(t.Sent, "try", "tries"), count(different, "other answer", "other answers"))
+	if len(t.Varying) > 0 {
+		w.line("left out of the groups, since it changes between two sends: %s", places(t.Varying))
+	}
+	if t.Unsure && different > 1 {
+		w.line("the reference is not like the original, with no edit: if the page changes at each send, --noise makes better groups")
+	}
 	most := max(1, min(maxTried, allTried/max(1, min(len(t.Groups), maxGroups))))
 	for i := range t.Groups {
 		if i == maxGroups {
