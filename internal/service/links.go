@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net"
 	"net/url"
 	"path"
@@ -93,6 +94,9 @@ type Form struct {
 	MoreFields int         `json:"more_fields,omitzero"`
 	Comment    bool        `json:"comment,omitzero"`
 	OutOfScope bool        `json:"out_of_scope,omitzero"`
+	// Alike is how many other forms go to the same place with the same fields. Their values
+	// may be others.
+	Alike int `json:"alike,omitzero"`
 }
 
 // A FormField is a value that a form sends, with what the page puts there.
@@ -551,10 +555,19 @@ func (r *linkReader) forms(v *Links, doc *document, budget int) (used int) {
 		}
 		return shown, 0
 	}
+	known := map[string]int{} // the forms shown, by what makes them alike
 	for i, f := range doc.forms {
-		if i > 0 && used > budget {
-			v.MoreForms = len(doc.forms) - i
-			break
+		key := fmt.Sprintf("%q %q %q %t", f.method, clean(f.action), f.encoding, f.comment)
+		for _, c := range fields[i] {
+			key += fmt.Sprintf(" %q %q", c.name, c.kind)
+		}
+		if at, there := known[key]; there {
+			v.Forms[at].Alike++
+			continue
+		}
+		if len(v.Forms) > 0 && used > budget {
+			v.MoreForms++
+			continue
 		}
 		to, err := r.base.Parse(clean(f.action))
 		if clean(f.action) == "" {
@@ -571,6 +584,7 @@ func (r *linkReader) forms(v *Links, doc *document, budget int) (used int) {
 		}
 		used += len(one.Address) + 60
 		one.Fields, one.MoreFields = list(fields[i])
+		known[key] = len(v.Forms)
 		v.Forms = append(v.Forms, one)
 	}
 	if len(loose) > 0 {

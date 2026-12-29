@@ -142,23 +142,25 @@ func changedQuery(before, after string) (all []string) {
 	return all
 }
 
-// inAddress says what a replay changed in its address, when the address is cut: two replays
-// would read the same.
-func inAddress(e *service.Exchange) string {
+// changes says what a replay changed that its line would not show: in its address when that
+// is cut, and in the rest of the request.
+func changes(e *service.Exchange) string {
 	const most = 3
-	if e.BasePath == "" || len(Escape([]byte(e.Path))) <= maxInline {
-		return ""
-	}
-	changed := changedQuery(e.BasePath, e.Path)
-	if len(changed) == 0 {
-		return ""
-	}
 	var all []string
-	for _, one := range changed[:min(len(changed), most)] {
-		all = append(all, inline(short(one)))
+	if e.BasePath != "" && len(Escape([]byte(e.Path))) > maxInline {
+		changed := changedQuery(e.BasePath, e.Path)
+		for _, one := range changed[:min(len(changed), most)] {
+			all = append(all, inline(short(one)))
+		}
+		if more := len(changed) - most; more > 0 {
+			all = append(all, fmt.Sprintf("%d more", more))
+		}
 	}
-	if more := len(changed) - most; more > 0 {
-		all = append(all, fmt.Sprintf("%d more", more))
+	if e.Changed != "" {
+		all = append(all, inline(e.Changed))
+	}
+	if len(all) == 0 {
+		return ""
 	}
 	return " with " + strings.Join(all, ", ")
 }
@@ -206,7 +208,7 @@ func Exchange(e *service.Exchange) string {
 		parts = append(parts, "pairing assumed")
 	}
 	if e.Base != "" {
-		parts = append(parts, "replays "+e.Base+inAddress(e))
+		parts = append(parts, "replays "+e.Base+changes(e))
 	}
 	if e.Actor != "owner" {
 		parts = append(parts, "by "+e.Actor)

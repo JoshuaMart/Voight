@@ -217,17 +217,21 @@ func TestFieldOfAPage(t *testing.T) {
 // A page may be made to cost a lot: its reading stays short.
 func TestLinksOfAHostilePage(t *testing.T) {
 	s := newTest(t)
-	var many, names strings.Builder
+	var many, names, forms strings.Builder
 	for i := range 200_000 {
 		fmt.Fprintf(&many, `<a href="/p%d?a%d">`, i, i)
 		fmt.Fprintf(&names, "&n%d", i)
+		if i < 100_000 {
+			fmt.Fprintf(&forms, "<form><input name=a%d>", i)
+		}
 	}
 	for name, page := range map[string]string{
 		"links":    many.String(),
 		"names":    `<a href="/x?` + names.String() + `">`,
 		"option":   "<select name=a><option>" + strings.Repeat("a<b>", 1_000_000),
 		"comments": strings.Repeat("<!-- <a href=/x> -->", 200_000),
-		"forms":    strings.Repeat("<form><input name=a form=b>", 100_000),
+		"forms":    forms.String(),
+		"alike":    strings.Repeat("<form><input name=a form=b>", 100_000),
 		"bases":    strings.Repeat("<base href=http://a/>", 100_000) + "<a href=%zz><a href=//><a href=http://a:b/>",
 		"cut":      `<a href="/x`,
 	} {
@@ -244,5 +248,28 @@ func TestLinksOfAHostilePage(t *testing.T) {
 		if name == "forms" && l.MoreForms == 0 {
 			t.Error("no form is left")
 		}
+		if name == "alike" && (len(l.Forms) != 1 || l.Forms[0].Alike != 99_999 || l.MoreForms != 0) {
+			t.Errorf("got %d forms, and %d more", len(l.Forms), l.MoreForms)
+		}
+	}
+}
+
+// A menu that goes somewhere has its addresses in the values of its options. Forms with the
+// same fields are one.
+func TestLinksOfMenus(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}})
+	menu := `<form><select name=menu2><option value="/loop?set=a&day=1">1</option><option value="/loop?set=b&day=2" selected>2</option>
+<option value="/">home</option><option value="12/31">31</option><option value="red">red</option><option>/text</option><option value="http://outside.test/x">x</option></select></form>`
+	server := newPages(t, menu+menu+`<form><select name=menu2><option value=" /other "></select><input name=more></form>`)
+	mustSend(t, s, SendRequest{URL: server.URL + "/docs/index"})
+	l := mustLinks(t, s, agent, ReadRequest{ID: "e1"})
+	compareText(t, "the links", linksOf(l), `GET /docs/index  "e1" []: menu2/select="/loop?set=b&day=2"
+GET /docs/index  "e1" []: menu2/select=" /other " more/text=""
+/loop?set=a&day=1 "" [] new[] +1 /loop false
+/other "" [] new[] +0  false
+`)
+	if len(l.Forms) != 2 || l.Forms[0].Alike != 1 || l.Forms[1].Alike != 0 || len(l.Outside) != 1 {
+		t.Errorf("got %+v", l)
 	}
 }

@@ -19,6 +19,7 @@ type Exchange struct {
 	Connection int64 // 0 when none was opened
 	Base       int64 // the exchange it replays, or 0
 	BasePath   string
+	Changed    string // what the replay changed outside of its address
 	Actor      string
 	At         time.Time
 	Scheme     string
@@ -49,7 +50,8 @@ type Exchange struct {
 }
 
 const exchangeColumns = `e.id, coalesce(e.sequence_id, 0), coalesce(e.connection_id, 0), coalesce(e.base_id, 0),
-	coalesce((SELECT b.path FROM exchange b WHERE b.id = e.base_id), ''), e.actor, e.at,
+	coalesce((SELECT b.path FROM exchange b WHERE b.id = e.base_id), ''),
+	coalesce((SELECT q.changed FROM sequence q WHERE q.id = e.sequence_id), ''), e.actor, e.at,
 	e.scheme, e.host, e.port, e.method, e.path, e.status, e.type, e.assumed, e.unsent, coalesce(e.outcome, ''),
 	e.request_size, e.response_size, coalesce(e.wait, -1),
 	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name)), e.rules,
@@ -61,7 +63,7 @@ func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
 	var e Exchange
 	var at, wait int64
 	var tags, rules, callbacks string
-	err := row.Scan(&e.ID, &e.Sequence, &e.Connection, &e.Base, &e.BasePath, &e.Actor, &at, &e.Scheme, &e.Host, &e.Port, &e.Method, &e.Path,
+	err := row.Scan(&e.ID, &e.Sequence, &e.Connection, &e.Base, &e.BasePath, &e.Changed, &e.Actor, &at, &e.Scheme, &e.Host, &e.Port, &e.Method, &e.Path,
 		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &tags, &rules,
 		&e.Protocol, &e.Stream, &e.Reset, &callbacks)
 	if err != nil {

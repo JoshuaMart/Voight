@@ -315,6 +315,73 @@ func TestTriesSayWhatLeft(t *testing.T) {
 	}
 }
 
+// The line of a replay tells what it changed where its address does not.
+func TestReplaysSayWhatChanged(t *testing.T) {
+	s := newTest(t)
+	url, _ := newProgram(t)
+	const secret = "k3v9x2q8w7r5t1y6"
+	mustSend(t, s, SendRequest{URL: url + "/?month=12", Method: "POST", Headers: []Field{{"Content-Type", "application/x-www-form-urlencoded"}, {"Cookie", "session=" + secret}, {"X-Old", "1"}}, Body: new(NewBytes([]byte("a=1&b=2&copy=" + secret)))})
+	last := func(want string) {
+		t.Helper()
+		found, err := s.Search(t.Context(), agent, SearchRequest{Limit: 1})
+		if err != nil || found.Exchanges[0].Changed != want {
+			t.Errorf("got %+v, %v, want %s", found, err, want)
+		}
+	}
+	last("")
+	for change, want := range map[string]string{
+		`{"op":"set","part":"form","name":"a","value":"x y"}`:                                    "form a=x y",
+		`{"op":"set","part":"query","name":"month","value":"13"}`:                                "",
+		`{"op":"remove","part":"header","name":"X-Old"}`:                                         "without header X-Old",
+		`{"op":"add","part":"header","name":"X-New","value":"` + strings.Repeat("n", 101) + `"}`: "header X-New=(101 bytes)",
+		`{"op":"set","part":"form","name":"a","value":"` + secret + `"}`:                         "form a=[secret:cookie.session]",
+		`{"op":"set","part":"form","name":"a","base64":"AAE="}`:                                  "form a=(2 bytes)",
+		`{"op":"convert","to":"json"}`:                                                           "a conversion to json",
+	} {
+		mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, change)})
+		last(want)
+	}
+	for _, test := range []struct {
+		try  Try
+		want string
+	}{
+		{values("form", "b", "{}zq"), "without header X-Old, form b=2zq"},
+		{values("form", "copy", "{}zq"), "without header X-Old, form copy=[secret:cookie.session]zq"},
+		{values("cookie", "session", "{}zq"), "without header X-Old, cookie session={}zq"},
+	} {
+		mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"remove","part":"header","name":"X-Old"}`), Tries: []Try{test.try}})
+		last(test.want)
+	}
+	// A refused one says it too.
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"lab.test"}})
+	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"set","part":"form","name":"a","value":"9"}`)}); kindOf(err) != KindNotSent {
+		t.Errorf("got %v", err)
+	}
+	last("form a=9")
+}
+
+// Nothing tells what changes by itself when the reference is recorded: many answers alone
+// in their group are a sign of it.
+func TestTriesAgainstAPageThatChanges(t *testing.T) {
+	s := newTest(t)
+	visits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visits++
+		if r.URL.Query().Has("still") {
+			visits = 0
+		}
+		fmt.Fprintf(w, "image %x.jpg", visits*7919+1000003)
+	}))
+	t.Cleanup(server.Close)
+	for path, want := range map[string]bool{"/?q=1": true, "/?q=1&still": false} {
+		id := mustSend(t, s, SendRequest{URL: server.URL + path}).Exchanges[0].ID
+		r := mustReplay(t, s, ReplayRequest{ID: id, Against: id, Tries: []Try{values("query", "q", "2", "3", "4")}})
+		if r.Tries.Unsure != want {
+			t.Errorf("%s: got %t, %s", path, r.Tries.Unsure, groupsOf(r.Tries))
+		}
+	}
+}
+
 // With an exchange to compare with, only the values leave.
 func TestTriesAgainst(t *testing.T) {
 	s := newTest(t)

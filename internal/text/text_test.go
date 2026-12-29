@@ -314,7 +314,7 @@ func TestProxyStatus(t *testing.T) {
 func TestLinks(t *testing.T) {
 	r := &service.Reading{Exchange: &service.Exchange{ID: "e1"}, Links: &service.Links{
 		Origin: "http://a",
-		Forms: []service.Form{{Method: "POST", Address: "http://a/pay", Seen: service.Seen{Methods: []string{"GET"}}, Fields: []service.FormField{
+		Forms: []service.Form{{Method: "POST", Address: "http://a/pay", Seen: service.Seen{Methods: []string{"GET"}}, Alike: 2, Fields: []service.FormField{
 			{Name: "csrf", Kind: "hidden", Value: "x\ne9  /forged"}, {Name: "agree", Kind: "checkbox", Unchecked: true},
 		}}},
 		Shown: []service.Link{
@@ -327,9 +327,9 @@ func TestLinks(t *testing.T) {
 	got := Reading(r)
 	marker := strings.Fields(got[strings.Index(got, "--- target data "):])[3]
 	_, got, _ = strings.Cut(strings.ReplaceAll(got, marker, "M"), "\n")
-	const want = `1 form, NEVER for one that nobody sent:
+	const want = `3 forms, NEVER for one that nobody sent:
 --- target data M ---
-NEVER, only by GET  POST /pay
+NEVER, only by GET  POST /pay  and 2 more with the same fields
   csrf  hidden = x\ne9  /forged
   agree  checkbox, not checked
 --- end M ---
@@ -387,7 +387,12 @@ func TestLongAddress(t *testing.T) {
 	if got := Exchange(&e); !strings.Contains(got, "xx...(202 bytes), b=\\n, d, 2 more") || len(got) > 500 {
 		t.Errorf("got %s", got)
 	}
-	e.Path = "/list?sort=zzq"
+	// What is not in the address is always told.
+	e.Path, e.BasePath, e.Changed = "/form", "", "form a=1, without header b\n"
+	if got := Exchange(&e); !strings.Contains(got, "  replays e1 with form a=1, without header b\\n") {
+		t.Errorf("got %s", got)
+	}
+	e.Path, e.BasePath, e.Changed = "/list?sort=zzq", long+"sort=asc", ""
 	if got := Exchange(&e); strings.Contains(got, " with ") {
 		t.Errorf("got %s", got)
 	}

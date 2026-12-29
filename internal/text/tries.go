@@ -46,7 +46,9 @@ func (w *writer) tries(t *service.Tries) {
 	if len(t.Varying) > 0 {
 		w.line("left out of the groups, since it changes between two sends: %s", places(t.Varying))
 	}
-	if t.Unsure && different > 1 {
+	if t.Unsure && t.Recorded {
+		w.line("many answers are alone: if the page changes at each send, --noise in place of --against makes better groups, and sends the original twice")
+	} else if t.Unsure && different > 1 {
 		w.line("the reference is not like the original, with no edit: if the page changes at each send, --noise makes better groups")
 	}
 	most := max(1, min(maxTried, allTried/max(1, min(len(t.Groups), maxGroups))))

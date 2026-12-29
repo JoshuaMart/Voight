@@ -363,4 +363,8 @@ CREATE INDEX sequence_call ON sequence(call_id) WHERE call_id IS NOT NULL;
 -- The identity that a replay was asked as, "anonymous" included, or nothing. What was
 -- sent says who it was, except for nobody: a cookie that is left may be of no account.
 ALTER TABLE sequence ADD COLUMN sent_as TEXT NOT NULL DEFAULT '';
+`, `
+-- What a replay changed outside of its address, in a few words, or nothing: the line of a
+-- replay has no other way to tell it.
+ALTER TABLE sequence ADD COLUMN changed TEXT NOT NULL DEFAULT '';
 `}

@@ -370,6 +370,7 @@ func (r *StepRequest) build(target Target) ([]engine.Step, error) {
 type plan struct {
 	base    int64  // the exchange it replays, or 0
 	as      string // the identity that the replay was asked as, or empty
+	changed string // what the replay changed outside of its address
 	literal bool   // the names that a value replaces go as they are
 	given   given  // which ones do not
 	fit     bool   // the length of its one request follows the values of secrets
@@ -427,7 +428,7 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 	f.place(how.placed)
 	sequence = filled
 	plan := store.Plan{
-		Base: how.base, As: how.as, Call: callOf(ctx), Templates: templates, Hooks: f.hooks,
+		Base: how.base, As: how.as, Changed: how.changed, Call: callOf(ctx), Templates: templates, Hooks: f.hooks,
 		Actor: actor, Scheme: sequence.Target.Scheme, Host: host, Port: sequence.Target.Port,
 		Connections: sequence.Connections,
 	}

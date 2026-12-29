@@ -192,6 +192,10 @@ func (d *document) read(content []byte, comment bool) {
 					filled, options, selected, reading = before, 0, false, false
 				}
 			case "option":
+				// A menu that goes somewhere has addresses for values.
+				if to := strings.TrimSpace(attributes["value"]); len(to) > 1 && (to[0] == '/' || strings.HasPrefix(to, "http://") || strings.HasPrefix(to, "https://")) {
+					link(to)
+				}
 				if filled < 0 || d.controls[filled].kind != kindSelect {
 					continue
 				}

@@ -165,6 +165,51 @@ func (w *words) edits(all []edit.Edit) {
 	}
 }
 
+// changedBy says what the edits of a replay did outside of its address, which shows the rest.
+// A value is whole or not there: half a secret would not be hidden.
+func changedBy(edits []edit.Edit, try *edit.Edit, placed *edit.Placed) string {
+	const most, value = 4, 100
+	var all []string
+	add := func(e *edit.Edit, text string) {
+		place := strings.TrimSpace(within(e.Part, value) + " " + within(e.Name, value))
+		switch {
+		case e.Op == "convert":
+			all = append(all, "a conversion to "+within(e.To, value))
+		case e.Part == "query" || e.Part == "path" || e.Part == "method":
+		case e.Op == "remove":
+			all = append(all, "without "+place)
+		default:
+			if len(e.Base64) > 0 {
+				text = fmt.Sprintf("(%d bytes)", len(e.Base64))
+			}
+			if e.Find != "" {
+				place += ", in place of " + within(e.Find, value)
+			}
+			all = append(all, place+"="+within(text, value))
+		}
+	}
+	text := func(e *edit.Edit) string {
+		if e.Value.Kind() == '"' {
+			return string(jsonText(e.Value))
+		}
+		return string(e.Value)
+	}
+	for i := range edits {
+		add(&edits[i], text(&edits[i]))
+	}
+	if try != nil {
+		given := text(try)
+		if placed != nil && placed.Kept && placed.Known && try.Part != "cookie" && try.Part != "header" {
+			given = strings.ToValidUTF8(string(placed.After), "\uFFFD") // {} would read as itself
+		}
+		add(try, given)
+	}
+	if more := len(all) - most; more > 0 {
+		all = append(all[:most], fmt.Sprintf("%d more", more))
+	}
+	return strings.Join(all, ", ")
+}
+
 // tries adds the values of a series, by place.
 func (w *words) tries(all []Try) {
 	for i := range all {

@@ -319,7 +319,7 @@ func (v *reader) prepare(ctx context.Context, r ReplayRequest, base store.Exchan
 				p.placed.Moved(request)
 			}
 		}
-		p.how.placed = p.placed
+		p.how.placed, p.how.changed = p.placed, changedBy(r.Edits, try, p.placed)
 	}
 	var err error
 	if p.step, err = rawStep(request, p.protocol); err != nil {
