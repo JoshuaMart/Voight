@@ -61,8 +61,22 @@ func (w *writer) tries(t *service.Tries) {
 
 func (w *writer) group(g *service.TryGroup, reference *service.Replay, most int) {
 	if g.Same {
-		if len(g.Tries) > 0 && len(reference.Exchanges) > 0 {
-			w.line("same as %s  %s", reference.Exchanges[0].ID, tried(g.Tries, most))
+		if len(reference.Exchanges) == 0 {
+			return
+		}
+		var same, echoed []service.Tried
+		for _, t := range g.Tries {
+			if t.Echoed {
+				echoed = append(echoed, t)
+			} else {
+				same = append(same, t)
+			}
+		}
+		if len(same) > 0 {
+			w.line("same as %s  %s", reference.Exchanges[0].ID, tried(same, most))
+		}
+		if len(echoed) > 0 {
+			w.line("same as %s but for the value sent, which comes back  %s", reference.Exchanges[0].ID, tried(echoed, most))
 		}
 		return
 	}
@@ -123,7 +137,11 @@ func tried(all []service.Tried, most int) string {
 			}
 			continue
 		}
-		part := fmt.Sprintf("%s (%s", inline(short(t.Value)), t.ID)
+		part := inline(short(t.Value))
+		if t.Sent != "" {
+			part += ", sent as " + inline(short(t.Sent))
+		}
+		part += " (" + t.ID
 		if len(t.Shown) > 0 {
 			part += ", the value is in " + inline(strings.Join(t.Shown, ", "))
 		}

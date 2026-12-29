@@ -38,9 +38,11 @@ func toMillis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000
 
 // An Exchange is a line of the history.
 type Exchange struct {
-	ID       string    `json:"id" mask:"-"`
-	Sequence string    `json:"sequence,omitzero" mask:"-"`
-	Base     string    `json:"base,omitzero" mask:"-"` // the exchange it replays
+	ID       string `json:"id" mask:"-"`
+	Sequence string `json:"sequence,omitzero" mask:"-"`
+	Base     string `json:"base,omitzero" mask:"-"` // the exchange it replays
+	// BasePath is the path of that one, when it is not the same.
+	BasePath string    `json:"base_path,omitzero"`
 	Actor    string    `json:"actor" mask:"-"`
 	At       time.Time `json:"at"`
 	Scheme   string    `json:"scheme" mask:"-"`
@@ -89,7 +91,9 @@ func newExchange(e store.Exchange) Exchange {
 		v.Sequence = sequenceID(e.Sequence)
 	}
 	if e.Base != 0 {
-		v.Base = exchangeID(e.Base)
+		if v.Base = exchangeID(e.Base); e.BasePath != e.Path {
+			v.BasePath = e.BasePath
+		}
 	}
 	if e.Wait >= 0 {
 		wait := toMillis(e.Wait)

@@ -107,6 +107,62 @@ func url(scheme, host string, port int, path string) string {
 	return scheme + "://" + host + inline(path)
 }
 
+// changedQuery says what differs between the queries of two paths, as the reader sees
+// them: a secret is hidden before anything is split.
+func changedQuery(before, after string) (all []string) {
+	pieces := func(path string) []string {
+		_, query, _ := strings.Cut(path, "?")
+		return strings.FieldsFunc(query, func(c rune) bool { return c == '&' })
+	}
+	left := map[string]int{}
+	for _, piece := range pieces(before) {
+		left[piece]++
+	}
+	names := map[string]int{} // of what is new, to tell a change from a parameter that went away
+	for _, piece := range pieces(after) {
+		if left[piece] > 0 {
+			left[piece]--
+			continue
+		}
+		name, _, _ := strings.Cut(piece, "=")
+		names[name]++
+		all = append(all, piece)
+	}
+	for _, piece := range pieces(before) {
+		if left[piece] == 0 {
+			continue
+		}
+		left[piece]--
+		if name, _, _ := strings.Cut(piece, "="); names[name] > 0 {
+			names[name]--
+		} else {
+			all = append(all, "without "+name)
+		}
+	}
+	return all
+}
+
+// inAddress says what a replay changed in its address, when the address is cut: two replays
+// would read the same.
+func inAddress(e *service.Exchange) string {
+	const most = 3
+	if e.BasePath == "" || len(Escape([]byte(e.Path))) <= maxInline {
+		return ""
+	}
+	changed := changedQuery(e.BasePath, e.Path)
+	if len(changed) == 0 {
+		return ""
+	}
+	var all []string
+	for _, one := range changed[:min(len(changed), most)] {
+		all = append(all, inline(short(one)))
+	}
+	if more := len(changed) - most; more > 0 {
+		all = append(all, fmt.Sprintf("%d more", more))
+	}
+	return " with " + strings.Join(all, ", ")
+}
+
 // Exchange writes the line of an exchange.
 func Exchange(e *service.Exchange) string {
 	method := inline(e.Method)
@@ -150,7 +206,7 @@ func Exchange(e *service.Exchange) string {
 		parts = append(parts, "pairing assumed")
 	}
 	if e.Base != "" {
-		parts = append(parts, "replays "+e.Base)
+		parts = append(parts, "replays "+e.Base+inAddress(e))
 	}
 	if e.Actor != "owner" {
 		parts = append(parts, "by "+e.Actor)

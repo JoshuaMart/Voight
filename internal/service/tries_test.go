@@ -285,6 +285,36 @@ func TestTriesKnowTheOriginal(t *testing.T) {
 	}
 }
 
+// What left is told when {} stood for a part of it, unless a secret may be there. An answer
+// that only shows the value is not said to be the same.
+func TestTriesSayWhatLeft(t *testing.T) {
+	s := newTest(t)
+	url, _ := newProgram(t)
+	const secret = "k3v9x2q8w7r5t1y6"
+	mustSend(t, s, SendRequest{URL: url + "/?month=12&site=G%2f&copy=" + secret, Headers: []Field{{"X-Role", "user"}, {"Cookie", "session=" + secret}}})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{
+		values("query", "site", "a{}zq", "b"), values("query", "month", "12"), values("header", "X-Role", "{}zq"), values("query", "copy", "{}zq"),
+	}})
+	var all []string
+	for _, one := range r.Tries.Groups[0].Tries {
+		all = append(all, fmt.Sprintf("%s|%s|%v", one.Value, one.Sent, one.Echoed))
+	}
+	if got, want := strings.Join(all, " "), "site=a{}zq|aG%2fzq|true site=b||true month=12||false header X-Role={}zq||false copy={}zq||false"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if text := fmt.Sprintf("%+v", *r.Tries); strings.Contains(text, secret) {
+		t.Errorf("the secret is there: %s", text)
+	}
+	found, err := s.Search(t.Context(), agent, SearchRequest{})
+	if err != nil || found.Exchanges[0].BasePath != "/?month=12&site=G%2f&copy=[secret:cookie.session]" || found.Exchanges[5].BasePath != "" {
+		t.Errorf("got %+v, %v", found, err)
+	}
+	r = mustReplay(t, s, ReplayRequest{ID: "e1", Literal: true, Tries: []Try{values("query", "site", "{}")}})
+	if one := r.Tries.Groups[0].Tries[0]; one.Sent != "" {
+		t.Errorf("a literal {} is told as %q", one.Sent)
+	}
+}
+
 // With an exchange to compare with, only the values leave.
 func TestTriesAgainst(t *testing.T) {
 	s := newTest(t)

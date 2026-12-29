@@ -26,7 +26,7 @@ voight replay e412 --try query:month=13 --try query:month={}zq --try query:day=9
 Voight renvoie d'abord l'original, puis une requête par valeur, l'une après l'autre. `{}` est la valeur déjà présente. Les réponses identiques tiennent sur une ligne :
 
 ```text
-same as e413  1 try: month={}zq (e415)
+same as e413  1 try: month={}zq, sent as 12zq (e415)
 200  text/html  295 B  2 tries: month=13 (e414)  day=99 (e416)
 ```
 

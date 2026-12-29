@@ -93,6 +93,12 @@ type TryGroup struct {
 type Tried struct {
 	ID    string `json:"id" mask:"-"`
 	Value string `json:"value"` // with its place: "month=13", "header X-Role=admin"
+	// Sent is the value as it left, when {} stood for what is there. It is absent when that
+	// may be a secret.
+	Sent string `json:"sent,omitzero"`
+	// Echoed is true when the answer is not quite that of its group: each shows its own
+	// value in the same places.
+	Echoed bool `json:"echoed,omitzero"`
 	// Shown says where the answer has the value sent: "the page", "the header location". A
 	// short one may be there by chance, and it says so.
 	Shown  []string `json:"shown,omitempty"`
@@ -630,6 +636,7 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 	if at < 0 {
 		shown = nil // what the last group had in common
 	}
+	echoed := len(shown) > 0
 	if label != "" {
 		for _, place := range g.shows(p) {
 			if !slices.Contains(shown, strings.TrimSuffix(place, byChance)) {
@@ -649,12 +656,24 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 	if label == "" {
 		return nil
 	}
-	t := Tried{ID: p.exchange.ID, Value: label, Shown: shown, WaitMS: p.exchange.WaitMS}
+	t := Tried{ID: p.exchange.ID, Value: label, Sent: g.sent(placed, label), Echoed: echoed, Shown: shown, WaitMS: p.exchange.WaitMS}
 	if usual := g.pages[0].exchange.WaitMS; usual != nil && t.WaitMS != nil {
 		t.Slow = *t.WaitMS >= *usual+1000 && *t.WaitMS >= *usual*3
 	}
 	g.answer.Groups[at].Tries = append(g.answer.Groups[at].Tries, t)
 	return nil
+}
+
+// sent is a value as it left, for one that had {}. Nothing is told of a cookie, a header, or
+// what is hidden in the request.
+func (g *grouper) sent(placed *edit.Placed, label string) string {
+	if placed == nil || !placed.Kept || !placed.Known || placed.At < 0 || strings.HasPrefix(label, "cookie ") || strings.HasPrefix(label, "header ") {
+		return ""
+	}
+	if g.masked(placed.Request, false).Hides(placed.At, placed.At+len(placed.After)) {
+		return ""
+	}
+	return strings.ToValidUTF8(string(placed.After), "\uFFFD")
 }
 
 // finish says what each group has that the reference has not.

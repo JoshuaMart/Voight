@@ -42,6 +42,16 @@ func TestSeries(t *testing.T) {
 	}
 }
 
+func TestSeriesOfEchoes(t *testing.T) {
+	reference := answered("e2", 200)
+	got := Replay(&service.Replay{Tries: &service.Tries{Reference: &service.Replay{Sequence: reference}, Total: 2, Sent: 2, Groups: []service.TryGroup{{Same: true, Tries: []service.Tried{
+		{ID: "e3", Value: "id={}zq", Sent: "7zq", Echoed: true, Shown: []string{"the page"}}, {ID: "e4", Value: "id=8"},
+	}}}}})
+	if want := "\nsame as e2  1 try: id=8 (e4)\nsame as e2 but for the value sent, which comes back  1 try: id={}zq, sent as 7zq (e3, the value is in the page)\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("got %s", got)
+	}
+}
+
 func TestSeriesAgainst(t *testing.T) {
 	reference := answered("e2", 200)
 	reference.Exchanges[0].At = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
