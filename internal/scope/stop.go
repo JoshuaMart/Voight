@@ -50,6 +50,16 @@ func (s *Stopper) Stopped(host string) []string {
 	return nil
 }
 
+// Near returns the failures of a host that one more would stop, or nil.
+func (s *Stopper) Near(host string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if of := s.hosts[Host(host)]; len(of) > 0 && len(of) == s.after-1 {
+		return slices.Clone(of)
+	}
+	return nil
+}
+
 // Hosts returns those that are stopped, in order.
 func (s *Stopper) Hosts() (all []string) {
 	s.mu.Lock()

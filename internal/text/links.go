@@ -118,6 +118,9 @@ func (w *writer) links(l *service.Links, from int, more string) {
 	if from > 0 {
 		return
 	}
+	if l.Stopped != "" {
+		w.line("nothing leaves for this host now: %s", inline(l.Stopped))
+	}
 	if len(l.Outside) > 0 {
 		var hosts []string
 		for _, h := range l.Outside {

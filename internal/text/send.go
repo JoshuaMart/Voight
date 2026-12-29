@@ -91,6 +91,8 @@ func Send(s *service.Sequence) string {
 func (w *writer) stopped(s *service.Sequence) {
 	if s.Stopped != "" {
 		w.line("now stopped: %s", s.Stopped)
+	} else if s.Warning != "" {
+		w.line("%s", s.Warning)
 	}
 }
 

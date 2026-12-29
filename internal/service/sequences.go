@@ -138,7 +138,10 @@ type Sequence struct {
 	WaitedMS float64 `json:"waited_ms,omitzero"`
 	// Stopped is why nothing more goes to the host, once the sequence or one beside it
 	// was a failure too many. Only the answer to a send has it.
-	Stopped     string       `json:"stopped,omitzero" mask:"-"`
+	Stopped string `json:"stopped,omitzero" mask:"-"`
+	// Warning says that one more failure in a row stops the host. Only the answer to a send
+	// has it.
+	Warning     string       `json:"warning,omitzero" mask:"-"`
 	Connections []Connection `json:"connections"`
 	Exchanges   []Answer     `json:"exchanges"`
 	// NotDetailed is how many of the exchanges, the last ones, come without their

@@ -31,7 +31,7 @@ Quand du trafic du navigateur est ignoré, les réglages de l'UI et `voight prox
 | Débit par hôte | Illimité. S'applique aux envois de l'agent, de la CLI et du repeater, jamais au navigateur |
 | Arrêt après des échecs | Jamais. Avec 2, Voight n'envoie plus rien à un hôte qui a échoué deux fois de suite |
 
-Un échec est une connexion impossible, une absence de réponse, ou une réponse 429, 502, 503 ou 504. Une erreur 500 ne compte pas : une valeur de test en provoque souvent une, sur un site qui va bien. Une réponse normale, même un 404, remet le compte à zéro. La réponse qui arrête un hôte le dit. Pour reprendre, redonne le nombre : `voight configure --stop-after 2`. Le navigateur n'est ni compté, ni arrêté.
+Un échec est une connexion impossible, une absence de réponse, ou une réponse 429, 502, 503 ou 504. Une erreur 500 ne compte pas : une valeur de test en provoque souvent une, sur un site qui va bien. Une réponse normale, même un 404, remet le compte à zéro. La réponse qui arrête un hôte le dit, et celle d'avant prévient. Pour reprendre, redonne le nombre : `voight configure --stop-after 2`. L'agent peut le faire aussi, mais Voight lui dit que c'est à toi de décider. Le navigateur n'est ni compté, ni arrêté.
 
 ## Ce que Voight ne juge pas
 

@@ -321,7 +321,7 @@ func TestLinks(t *testing.T) {
 			{Address: "http://a/s?q=1", Seen: service.Seen{Exchange: "e4", New: []string{"q"}}},
 		},
 		Code:  []service.Link{{Method: "POST", Address: ".../pay/..."}},
-		Count: 5, Never: 2, CodeCount: 2, CodeNever: 1, Next: 4, Assets: 4, Outside: []service.OutsideHost{{Host: "b", Count: 2}},
+		Count: 5, Never: 2, CodeCount: 2, CodeNever: 1, Next: 4, Assets: 4, Outside: []service.OutsideHost{{Host: "b", Count: 2}}, Stopped: "a failed\nonce",
 	}}
 	got := Reading(r)
 	marker := strings.Fields(got[strings.Index(got, "--- target data "):])[3]
@@ -343,6 +343,7 @@ e4 NEVER WITH q  /s?q=1
 NEVER  POST .../pay/...
 --- end M ---
 cut: 3 left, read on with: read e1 --links --from 4
+nothing leaves for this host now: a failed\nonce
 links out of scope, not listed:
 --- target data M ---
 b (2)

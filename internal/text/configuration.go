@@ -32,7 +32,7 @@ func Configuration(c *service.Configuration) string {
 		w.line("stop a host that fails: after %s in a row", plural(c.StopAfter, "time"))
 	}
 	if len(c.Stopped) > 0 {
-		w.line("stopped now: %s. To go on: configure --stop-after %d", strings.Join(c.Stopped, ", "), c.StopAfter)
+		w.line("stopped now: %s. Only the owner says when to go on, with: configure --stop-after %d", strings.Join(c.Stopped, ", "), c.StopAfter)
 	}
 	w.line("never decrypted by the proxy: %s", list(c.NeverDecrypt, "none"))
 	w.rules(c.Rules)
