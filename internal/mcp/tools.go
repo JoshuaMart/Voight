@@ -49,7 +49,7 @@ var tools = []tool{
 	{"read", "Read an exchange (e412) or a sequence (s7). Without a view, the heads and the start of the bodies, decoded.", `{"type":"object","additionalProperties":false,"required":["id"],"properties":{
 "id":{"type":"string"},
 "side":{"enum":["request","response","interim","leftover","browser-request","browser-response","messages"],"description":"browser-*: before a proxy rule changed it; messages: of a WebSocket"},
-"view":{"enum":["head","body","links"],"description":"links: of a page or script, with forms, what nobody requested yet"},
+"view":{"enum":["head","body","links"],"description":"links: of a page or script, with its forms"},
 "from":{"type":"integer","description":"first byte, match, message or link"},
 "length":{"type":"integer","description":"with grep, around it"},
 "grep":{"type":"string","description":"places with this text"},
@@ -60,7 +60,8 @@ var tools = []tool{
 	{"sitemap", `List the routes seen, and what was not tried: routes never replayed, parameters sent with one value, identities that never called. A route has the id of any of its exchanges: give it for details. "Tried" says that another value was sent, never that it is safe.`, `{"type":"object","additionalProperties":false,"properties":{
 "id":{"type":"string"},
 "not_tried":{"enum":["route","parameter","identity"],"description":"with this left"},
-"probed":{"type":"boolean","description":"what tries made up, none is there"},
+"probed":{"type":"boolean","description":"tried, and not there"},
+"named":{"type":"boolean","description":"what pages name and nobody requested"},
 "as":{"type":"string","description":"tries of this identity"},
 "host":{"type":"string"},
 "path":{"type":"string","description":"a part: users/{id}"},
@@ -83,7 +84,7 @@ var tools = []tool{
 "op":{"enum":["set","add","remove","convert"]},
 "part":{"enum":["method","path","query","header","cookie","form","json","body"]},
 "name":{"type":"string"},
-"index":{"type":"integer","description":"which one of several, from 0"},
+"index":{"type":"integer","description":"of several, from 0"},
 "all":{"type":"boolean"},
 "find":{"type":"string","description":"only this text, in a path, header or body"},
 "value":{"description":"encoded for its place; any JSON for part json"},
@@ -128,7 +129,7 @@ var tools = []tool{
 
 	{"sequence", `Play steps over one or several connections, for races, smuggling and timing. A step has one key: {"send":{"text":"GET / HTTP/1.1\r\n...","split":[10],"gap_ms":5}}, {"read":{"responses":1,"timeout_ms":5000}}, {"sleep":100}, {"signal":"x"}, {"wait":"x"}, {"barrier":"go"}, {"close":true}. Connections run together; those at the same barrier leave it at once.
 A connection with "protocol":"h2" has {"request":{"method":"POST","path":"/pay","headers":["Name: value"],"body":"a=1","times":20,"hold":true}} (or its "raw" listing, and "ignore_window"), {"release":true}, which ends all held requests in one packet: the best way to win a race, with 20 to 30 of them, then {"read":{"responses":20}}; and {"frames":[{"type":"HEADERS","flags":["END_HEADERS"],"stream":1,"headers":["x: y"],"payload":{"base64":""},"length":9}]} for malformed ones.`, `{"type":"object","additionalProperties":false,"required":["target","connections"],"properties":{
-"target":{"type":"string","description":"https://host:port"},
+"target":{"type":"string"},
 "connections":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","steps"],"properties":{
 "id":{"type":"string"},
 "protocol":{"enum":["h2","http/1.1"]},

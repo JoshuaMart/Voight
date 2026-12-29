@@ -9,6 +9,7 @@ import (
 )
 
 const sitemapUsage = `voight sitemap [options]          list the routes, and what was not tried on them
+voight sitemap --named --host H   list what the pages of a host name, and that nobody requested
 voight sitemap ID                 show the route of an exchange, with all that is known
 voight sitemap merge ID ID        make one route of those of several exchanges
 voight sitemap split ID [--all]   give the path of an exchange its own route, or one to each
@@ -26,12 +27,13 @@ func (c *cli) sitemap(ctx context.Context, flags *flag.FlagSet, args []string) e
 	flags.StringVar(&r.NotTried, "not-tried", "", "only the routes with `something` left: route when no replay tested it, parameter\n"+
 		"when nobody sent another value for one, identity when one never called it")
 	flags.BoolVar(&r.Probed, "probed", false, "only the paths and methods that tries made up, all answered 404, 405, or a page that says so: they are apart from the others")
+	flags.BoolVar(&r.Named, "named", false, "what the pages and the scripts of the history name, and that nobody requested: forms and\nprograms first, then files by folder. Nothing is sent")
 	flags.StringVar(&r.As, "as", "", "count what was tried as this `identity` only, or as anonymous")
 	flags.StringVar(&r.Host, "host", "", "`host`, or *.lab.test for its subdomains")
 	flags.StringVar(&r.Path, "path", "", "a `part` of the path of the route, such as users/{id}")
 	flags.StringVar(&r.Method, "method", "", "`method`")
 	flags.StringVar(&r.Type, "type", "", "a `part` of the content type of the responses")
-	flags.IntVar(&r.From, "from", 0, "first `route` to show, to read on")
+	flags.IntVar(&r.From, "from", 0, "first `route` or line to show, to read on")
 	flags.IntVar(&r.Limit, "limit", 0, "`number` of routes, 30 at most by default, or of parameters for one route")
 	flags.BoolVar(&r.All, "all", false, "with split: a route for each path")
 	asJSON := jsonFlag(flags)

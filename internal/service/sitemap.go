@@ -27,6 +27,10 @@ type SitemapRequest struct {
 	NotTried string `json:"not_tried,omitzero"`
 	// Probed lists the routes set apart instead: see [Route.Probed].
 	Probed bool `json:"probed,omitzero"`
+	// Named lists instead what the pages and the scripts of the history name and that nobody
+	// requested: see [Named]. Host is then that of the pages and of the addresses, and Path
+	// a part of these.
+	Named bool `json:"named,omitzero"`
 	// As counts what was tried as this identity only, or as "anonymous".
 	As string `json:"as,omitzero"`
 	// From is the first route to show, to read on, and Limit how many. For one route, Limit
@@ -55,6 +59,8 @@ const (
 type Sitemap struct {
 	// Route is the one asked for. The rest is then empty.
 	Route *Route `json:"route,omitzero"`
+	// Named is there when it was asked for, and the rest is empty then too.
+	Named *Named `json:"named,omitzero"`
 	// Routes are in the order of their path. Count is how many match, and Next what to
 	// give as from to read on, 0 at the end.
 	Routes []Route `json:"routes"`
@@ -210,6 +216,7 @@ func (r SitemapRequest) Asks() (about, what string) {
 	w.value("type", r.Type)
 	w.value("not tried", r.NotTried)
 	w.flag("probed", r.Probed)
+	w.flag("named", r.Named)
 	w.value("as", r.As)
 	w.number("from", int64(r.From))
 	w.number("limit", int64(r.Limit))
@@ -240,7 +247,7 @@ func (r *SitemapRequest) correction() (c *correction, shown int64, err error) {
 		return nil, 0, nil
 	case given > 1:
 		return nil, 0, invalid(`give one of "merge", "split" and "undo"`)
-	case r.ID != "" || r.Host+r.Path+r.Method+r.Type+r.NotTried != "" || r.Probed:
+	case r.ID != "" || r.Host+r.Path+r.Method+r.Type+r.NotTried != "" || r.Probed || r.Named:
 		return nil, 0, invalid("a correction goes alone: it says itself which routes it changes")
 	case r.All && r.Split == "":
 		return nil, 0, invalid(`"all" goes with "split"`)
@@ -272,7 +279,7 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 		return nil, err
 	}
 	if r.ID != "" {
-		if r.Host+r.Path+r.Method+r.Type+r.NotTried != "" || r.Probed || r.From != 0 {
+		if r.Host+r.Path+r.Method+r.Type+r.NotTried != "" || r.Probed || r.Named || r.From != 0 {
 			return nil, invalid("the filters are for a list, and %s is the route of one exchange", r.ID)
 		}
 		if shown, err = parseExchangeID(r.ID); err != nil {
@@ -292,6 +299,8 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 		return nil, invalid(`"not_tried" is "route", "parameter" or "identity"`)
 	case r.Probed && r.NotTried != "":
 		return nil, invalid(`nothing is left to try on the routes of "probed": give it without "not_tried"`)
+	case r.Named && (r.Method+r.Type+r.NotTried+r.As != "" || r.Probed):
+		return nil, invalid(`"named" goes with "host", "path", "from" and "limit" only: nobody requested what it lists`)
 	case r.From < 0:
 		return nil, invalid("the first route to show is 0 or after")
 	case r.Limit < 0 || r.Limit > maxRoutes:
@@ -337,6 +346,10 @@ func (s *Service) Sitemap(ctx context.Context, actor string, r SitemapRequest) (
 			return nil, v.failure(ctx, err)
 		}
 		return answer, nil
+	}
+	if r.Named {
+		answer.Named, err = m.named(ctx, r, host)
+		return answer, v.failure(ctx, err)
 	}
 	if r.Path+r.Type == "" {
 		for _, k := range unsent {
