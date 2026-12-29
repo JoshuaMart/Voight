@@ -321,7 +321,11 @@ func (g *grouper) trouble(sent *Sequence, what string, keepGoing bool) string {
 	}
 	for i := range sent.Exchanges {
 		if e := &sent.Exchanges[i]; !keepGoing && failure(&e.Exchange) != "" {
-			return fmt.Sprintf("%s got %s, as %s", what, failure(&e.Exchange), e.ID)
+			why := fmt.Sprintf("%s got %s, as %s", what, failure(&e.Exchange), e.ID)
+			if sent.Warning != "" {
+				why += "; " + sent.Warning
+			}
+			return why
 		}
 	}
 	return ""

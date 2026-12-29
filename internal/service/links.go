@@ -47,6 +47,8 @@ type Links struct {
 	// Outside are the hosts out of scope, which are only counted.
 	Outside     []OutsideHost `json:"outside,omitempty"`
 	MoreOutside int           `json:"more_outside,omitzero"`
+	// Stopped is why nothing goes to the host of the page for now, although it is in scope.
+	Stopped string `json:"stopped,omitzero"`
 	// Unread counts the addresses that cannot be read, and Left those that are too many.
 	// CodeLeft is true when a script has too many texts.
 	Unread   int  `json:"unread,omitzero"`
@@ -167,7 +169,7 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 			r.base = base
 		}
 	}
-	v := &Links{Origin: r.page.Scheme + "://" + r.page.Host, Shown: []Link{}, Problem: problem}
+	v := &Links{Origin: r.page.Scheme + "://" + r.page.Host, Shown: []Link{}, Problem: problem, Stopped: p.stopReason(e.Host)}
 	left := length
 	if from == 0 {
 		left -= r.forms(v, doc, length/2)
@@ -210,7 +212,7 @@ type linkReader struct {
 	known      map[string]int
 
 	all, inCode []*group
-	outside     map[string]int
+	refused     map[string]int
 }
 
 // A group is the addresses of one template, shown as one.
@@ -356,7 +358,7 @@ func (r *linkReader) grouped(known map[groupKey]*group, into *[]*group, at group
 func (r *linkReader) addresses(v *Links, doc *document) {
 	known := map[groupKey]*group{}
 	seen, static := map[string]*group{}, map[string]bool{}
-	r.outside = map[string]int{}
+	r.refused = map[string]int{}
 	for i, l := range doc.links {
 		if len(seen)+len(static) >= maxAddresses {
 			v.Left = len(doc.links) - i
@@ -375,8 +377,8 @@ func (r *linkReader) addresses(v *Links, doc *document) {
 			continue // mailto:, javascript:, data:
 		}
 		host := scope.Host(u.Hostname())
-		if r.refusal(host) != "" {
-			r.outside[r.written(host, maxAddress)]++
+		if r.outside(host) {
+			r.refused[r.written(host, maxAddress)]++
 			continue
 		}
 		full := u.Scheme + "://" + u.Host + pathOf(u) + "?" + u.RawQuery
@@ -420,8 +422,8 @@ func (r *linkReader) code(v *Links, scripts []string) {
 					v.Unread++
 					continue
 				}
-				if host = scope.Host(u.Hostname()); r.refusal(host) != "" {
-					r.outside[r.written(host, maxAddress)]++
+				if host = scope.Host(u.Hostname()); r.outside(host) {
+					r.refused[r.written(host, maxAddress)]++
 					continue
 				}
 				origin, target = originOf(u), pathOf(u)
@@ -516,7 +518,7 @@ func (r *linkReader) show(v *Links, from, budget int) {
 	if from > 0 {
 		return
 	}
-	for host, count := range r.outside {
+	for host, count := range r.refused {
 		v.Outside = append(v.Outside, OutsideHost{host, count})
 	}
 	slices.SortFunc(v.Outside, func(a, b OutsideHost) int { return cmp.Or(b.Count-a.Count, strings.Compare(a.Host, b.Host)) })
@@ -565,7 +567,7 @@ func (r *linkReader) forms(v *Links, doc *document, budget int) (used int) {
 		one := Form{Method: r.written(cmp.Or(f.method, "GET"), maxFieldValue), Address: r.address(to), Encoding: r.written(f.encoding, maxFieldValue), Comment: f.comment}
 		if to.Scheme == "http" || to.Scheme == "https" {
 			one.Seen, _ = r.seen(originOf(to), pathOf(to), one.Method, nil, false)
-			one.OutOfScope = r.refusal(scope.Host(to.Hostname())) != ""
+			one.OutOfScope = r.outside(scope.Host(to.Hostname()))
 		}
 		used += len(one.Address) + 60
 		one.Fields, one.MoreFields = list(fields[i])

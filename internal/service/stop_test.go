@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"net"
@@ -105,6 +106,47 @@ func TestStopAfterFailures(t *testing.T) {
 	}
 }
 
+// A host that is stopped is still in scope: its links are listed, as before the stop. The
+// failure before the last one is told, while there is still a choice.
+func TestNearAStop(t *testing.T) {
+	s := newTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<a href="/one">1</a> <a href="http://outside.test/">2</a><form action="/two"><input name=q></form><script>fetch("//127.0.0.1/api/three")</script>`)
+	}))
+	t.Cleanup(server.Close)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}, StopAfter: new(2)})
+	if first := mustSend(t, s, SendRequest{URL: server.URL + "/"}); first.Warning != "" {
+		t.Errorf("got %q for a host that works", first.Warning)
+	}
+	before := mustLinks(t, s, agent, ReadRequest{ID: "e1"})
+	const want = "one more failure in a row stops 127.0.0.1 (so far e2: 503): send a request that worked before anything new"
+	if near := mustSend(t, s, SendRequest{URL: server.URL + "/x"}); near.Warning != want || near.Stopped != "" {
+		t.Errorf("got %q, %q", near.Warning, near.Stopped)
+	}
+	if again := mustSend(t, s, SendRequest{URL: server.URL + "/"}); again.Warning != "" {
+		t.Errorf("got %q after an answer", again.Warning)
+	}
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{{Part: "path", Values: []jsontext.Value{jsontext.Value(`"/y"`)}}}})
+	if got := r.Tries.Stopped; !strings.HasPrefix(got, "try 0 (path=/y) got 503, as e5; one more failure in a row stops 127.0.0.1") {
+		t.Errorf("got %q", got)
+	}
+	if last := mustSend(t, s, SendRequest{URL: server.URL + "/z"}); last.Warning != "" || !strings.Contains(last.Stopped, "Only the owner says when to go on") {
+		t.Errorf("got %q, %q", last.Warning, last.Stopped)
+	}
+	after := mustLinks(t, s, agent, ReadRequest{ID: "e1"})
+	if before.Stopped != "" || !strings.Contains(after.Stopped, "failed 2 times in a row") {
+		t.Errorf("got %q, then %q", before.Stopped, after.Stopped)
+	}
+	if len(after.Outside) != 1 || after.Outside[0].Host != "outside.test" || after.Count != before.Count || after.CodeCount != 1 || len(after.Forms) != 1 || after.Forms[0].OutOfScope {
+		t.Errorf("got %+v, and before the stop %+v", after, before)
+	}
+}
+
 // A connection refused is a failure. One that Voight refuses by itself is none.
 func TestStopAfterNoConnection(t *testing.T) {
 	s := newTest(t)
@@ -119,6 +161,10 @@ func TestStopAfterNoConnection(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := s.Send(t.Context(), agent, SendRequest{URL: url}); kindOf(err) != KindNotSent || !strings.Contains(err.Error(), "failed once (e1: no connection)") {
+		t.Errorf("got %v", err)
+	}
+	configure(t, s, ConfigureRequest{StopAfter: new(2)})
+	if _, err := s.Send(t.Context(), agent, SendRequest{URL: url}); err == nil || !strings.Contains(err.Error(), "; one more failure in a row stops 127.0.0.1") {
 		t.Errorf("got %v", err)
 	}
 	for _, none := range []error{fmt.Errorf("a: %w", errOwnAddress), io.EOF} {

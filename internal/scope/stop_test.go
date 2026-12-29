@@ -20,7 +20,13 @@ func TestStopper(t *testing.T) {
 	if s.Stopped("a.test") != nil {
 		t.Error("an answer does not end the row")
 	}
+	if got := s.Near("A.TEST"); !slices.Equal(got, []string{"e4: 500"}) || s.Near("c.test") != nil {
+		t.Errorf("near its end: %q", got)
+	}
 	s.Failed("a.test", "e6: no answer")
+	if s.Near("a.test") != nil {
+		t.Error("a host that is stopped is not near its end")
+	}
 	s.Failed("a.test", "e7: 500") // was on its way
 	s.Answered("a.test")
 	if got := strings.Join(s.Stopped("A.TEST"), ", "); got != "e4: 500, e6: no answer" || !slices.Equal(s.Hosts(), []string{"a.test"}) {

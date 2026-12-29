@@ -493,6 +493,8 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 			if known, ok := errors.AsType[*Error](failed); ok {
 				if reason := p.stopReason(plan.Host); reason != "" {
 					known.Message += ". Now stopped: " + reason
+				} else if warning := p.stopWarning(plan.Host); warning != "" {
+					known.Message += "; " + warning
 				}
 			}
 		}
@@ -515,7 +517,7 @@ func (s *Service) play(ctx, caller context.Context, p *reader, actor string, how
 			p.stopper.Answered(plan.Host)
 		}
 	}
-	answer.Stopped = p.stopReason(plan.Host)
+	answer.Stopped, answer.Warning = p.stopReason(plan.Host), p.stopWarning(plan.Host)
 	answer.WaitedMS = toMillis(waited)
 	return answer, nil
 }
@@ -563,9 +565,21 @@ func (p *project) stopReason(host string) string {
 	if n := len(failures); n > 1 {
 		times = fmt.Sprintf("%d times in a row", n)
 	}
-	return fmt.Sprintf("%s failed %s (%s), and the project stops a host there. To go on, set the number again: configure --stop-after %d",
+	return fmt.Sprintf("%s failed %s (%s), and the project stops a host there. Only the owner says when to go on. Then set the number again: configure --stop-after %d",
 		host, times, strings.Join(failures, ", "), len(failures))
 }
+
+// stopWarning says that one more failure stops a host, or is empty.
+func (p *project) stopWarning(host string) string {
+	failures := p.stopper.Near(host)
+	if failures == nil {
+		return ""
+	}
+	return fmt.Sprintf("one more failure in a row stops %s (so far %s): send a request that worked before anything new", host, strings.Join(failures, ", "))
+}
+
+// outside reports whether the scope refuses a host. One that is stopped is still in scope.
+func (p *project) outside(host string) bool { return !p.currentSettings().scope().Contains(host) }
 
 // refusal is why nothing goes to a host, or empty: the scope, or its failures.
 func (p *project) refusal(host string) string {
