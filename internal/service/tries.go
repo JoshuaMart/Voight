@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/JoshuaMart/voight/internal/compare"
@@ -104,8 +107,11 @@ type Tried struct {
 	Echoed bool `json:"echoed,omitzero"`
 	// Shown says where the answer has the value sent: "the page", "the header location". A
 	// short one may be there by chance, and it says so. For a value with markup or quotes, it
-	// says which of them are encoded there: "the page (< encoded, \" ' as is)".
-	Shown  []string `json:"shown,omitempty"`
+	// says which of them are encoded there: "the page (< encoded, \" ' as is)". One that lost
+	// some of its signs is given as it is there: "the page, as zqb".
+	Shown []string `json:"shown,omitempty"`
+	// Edited says the same of the values of the edits, when the tries are other paths.
+	Edited []string `json:"edited,omitempty"`
 	WaitMS *float64 `json:"wait_ms,omitzero"`
 	// Slow is true when it took far longer than the reference.
 	Slow bool `json:"slow,omitzero"`
@@ -244,7 +250,7 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 	}
 	end := started.Add(callTime)
 	until := end.Add(-max(timeout, minOpening) - timeout)
-	g := &grouper{reader: v, answer: answer, end: end}
+	g := &grouper{reader: v, answer: answer, end: end, markers: markers(r.Edits)}
 	if recorded == nil && len(r.Edits) == 0 && as == "" && r.Target == nil && reference.protocol == base.Protocol {
 		// The original is the same request, sent another day.
 		if g.before, err = g.sampleOf(kept, &Sequence{Exchanges: []Answer{{Exchange: newExchange(base)}}}, nil); err != nil {
@@ -271,7 +277,10 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 	g.learn()
 	at := r.From
 	for ; at < last && trouble == ""; at++ {
-		one, label := next[at-r.From], labelOf(&edits[at])
+		one, label, place := next[at-r.From], labelOf(&edits[at]), placeOf(&edits[at])
+		if edits[at].Part == "path" || edits[at].Part == "method" {
+			place = "" // another program, more than another value
+		}
 		what := fmt.Sprintf("try %d (%s)", at, label)
 		if at > r.From { // the first one always leaves: the next call would be no faster
 			if !time.Now().Before(until) {
@@ -290,7 +299,7 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 		answer.Sent++
 		if err == nil {
 			trouble = g.trouble(sent, what, r.KeepGoing)
-			err = g.add(kept, sent, one.placed, label, placeOf(&edits[at]))
+			err = g.add(kept, sent, one.placed, label, place)
 		}
 		if err != nil { // it is not sent again
 			trouble = what + " left, and its answer cannot be told: " + err.Error()
@@ -325,6 +334,7 @@ type grouper struct {
 	// tells it, numbers is true: nothing else than numbers is there.
 	varying *compare.Result
 	numbers bool
+	markers [][]byte // what the edits have that a page may show
 	kept    int
 	end     time.Time
 }
@@ -554,31 +564,203 @@ func (g *grouper) shows(p *sample) (all []reflection) {
 	}
 	reference := g.pages[0]
 	_, sent := p.placed.Shown()
-	size := len(sent[0])
-	if size < 2 {
-		return nil
-	}
-	look := func(place string, before, after []byte) {
-		for i, value := range sent { // the least encoded first: it is what matters
-			if i > 0 && bytes.Equal(value, sent[i-1]) {
-				continue
-			}
-			if size >= minReflected && bytes.Count(after, value) > bytes.Count(before, value) {
-				all = append(all, reflection{place: place, how: written(sent[0], value)})
-				return
-			}
-			if size < minReflected && standsAlone(after, value) && !standsAlone(before, value) {
-				all = append(all, reflection{place: place, how: written(sent[0], value), chance: true})
-				return
-			}
+	secret := p.placed.At < 0 || strings.HasPrefix(p.place, "cookie ") || strings.HasPrefix(p.place, "header ") ||
+		g.masked(p.placed.Request, false).Hides(p.placed.At, p.placed.At+len(p.placed.After))
+	look := func(place string, before, after []byte, cut bool) {
+		if r, found := g.reflected(sent, before, after, cut, secret); found {
+			r.place = place
+			all = append(all, r)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.headers)) {
 		if !slices.Contains(ownValue, name) {
-			look("the header "+name, []byte(reference.headers[name]), []byte(p.headers[name]))
+			look("the header "+name, []byte(reference.headers[name]), []byte(p.headers[name]), false)
 		}
 	}
-	look(inPage, reference.body.Content, p.body.Content)
+	look(inPage, reference.body.Content, p.body.Content, p.body.Cut)
+	return all
+}
+
+// reflected looks for a value, in any of its forms, then for what a filter left of it.
+func (g *grouper) reflected(sent [][]byte, before, after []byte, cut, secret bool) (r reflection, found bool) {
+	size := len(sent[0])
+	if size < 2 {
+		return r, false
+	}
+	for i, value := range sent { // the least encoded first: it is what matters
+		if i > 0 && bytes.Equal(value, sent[i-1]) {
+			continue
+		}
+		if size >= minReflected && bytes.Count(after, value) > bytes.Count(before, value) {
+			return reflection{how: written(sent[0], value)}, true
+		}
+		if size < minReflected && standsAlone(after, value) && !standsAlone(before, value) {
+			return reflection{how: written(sent[0], value), chance: true}, true
+		}
+	}
+	if max(len(before), len(after)) > maxNoisyBytes || time.Now().After(g.end) {
+		return r, false
+	}
+	at, letters := leftOf(sent[0], after)
+	if at == nil {
+		return r, false
+	}
+	if there, _ := leftOf(sent[0], before); there != nil {
+		return r, false
+	}
+	r = reflection{how: ", changed", chance: letters < minReflected}
+	// The mask knows a secret as it is, not without its signs.
+	if text := after[at[0]:at[1]]; !secret && len(text) <= maxChanged && !g.masked(after, cut).Hides(at[0], at[1]) {
+		core, beside := inner(string(text))
+		if r.how = ", as " + core; beside != "" {
+			r.how += " (beside " + beside + ", which may be of the page)"
+		}
+	}
+	return r, true
+}
+
+const (
+	// maxChanged bounds a value that is looked for without its signs, and leastLetters is
+	// what it has to have beside them.
+	maxChanged   = 200
+	leastLetters = 3
+)
+
+var tags = regexp.MustCompile(`<[^>]*>`)
+
+// leftOf finds what is left of a value when its signs are gone, encoded, or escaped, each
+// in its own way, or when its tags are gone. letters is how many of its other characters
+// are there.
+func leftOf(value, text []byte) (at []int, letters int) {
+	if len(value) > maxChanged || !utf8.Valid(value) {
+		return nil, 0
+	}
+	for _, one := range []string{string(value), tags.ReplaceAllString(string(value), "")} {
+		var pattern strings.Builder
+		signs := one != string(value)
+		letters = 0
+		for _, c := range one {
+			if unicode.IsLetter(c) || unicode.IsDigit(c) {
+				pattern.WriteString(regexp.QuoteMeta(string(c)))
+				letters++
+				continue
+			}
+			signs = true
+			fmt.Fprintf(&pattern, `(?:\\*(?:%s|&(?:amp;)*(?:#0*%d|#[xX]0*(?i:%x)%s);|%s|\\u(?i:%04x)))?`, regexp.QuoteMeta(string(c)), c, c, entities[c], percent(c), c)
+		}
+		if !signs || letters < leastLetters || !bytes.Contains(text, firstWord(one)) {
+			continue
+		}
+		if find, err := regexp.Compile(pattern.String()); err == nil {
+			if at = find.FindIndex(text); at != nil {
+				return at, letters
+			}
+		}
+	}
+	return nil, 0
+}
+
+// inner is what is left of a value without the plain signs at its ends, which are beside: a
+// page has some of its own there, such as the quotes of an attribute.
+func inner(text string) (core, beside string) {
+	var signs []string
+	for text != "" {
+		c, size := utf8.DecodeRuneInString(text)
+		if unicode.IsLetter(c) || unicode.IsDigit(c) || escaped.MatchString(text) {
+			break
+		}
+		signs, text = append(signs, string(c)), text[size:]
+	}
+	at := len(signs)
+	for text != "" {
+		c, size := utf8.DecodeLastRuneInString(text)
+		if unicode.IsLetter(c) || unicode.IsDigit(c) || escapedEnd.MatchString(text) {
+			break
+		}
+		signs, text = slices.Insert(signs, at, string(c)), text[:len(text)-size]
+	}
+	return text, strings.Join(signs, " ")
+}
+
+var (
+	escaped    = regexp.MustCompile(`^(?:\\|&[#\w]+;|%[0-9A-Fa-f]{2})`)
+	escapedEnd = regexp.MustCompile(`(?:\\.|&[#\w]+;)$`)
+)
+
+// firstWord is the first run of letters and digits of a text.
+func firstWord(text string) []byte {
+	sign := func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) }
+	word := strings.TrimLeftFunc(text, sign)
+	if end := strings.IndexFunc(word, sign); end >= 0 {
+		word = word[:end]
+	}
+	return []byte(word)
+}
+
+var entities = map[rune]string{'<': "|lt", '>': "|gt", '&': "|amp", '"': "|quot", '\'': "|apos", ' ': "|nbsp"}
+
+// percent is a pattern for a character as an address writes it.
+func percent(c rune) string {
+	if c == ' ' {
+		return `\+|%20`
+	}
+	var b strings.Builder
+	for _, one := range []byte(string(c)) {
+		fmt.Fprintf(&b, "%%(?i:%02x)", one)
+	}
+	return b.String()
+}
+
+// markers are the values of the edits that an answer may give back. In a series that goes
+// from one program to another, they are what is tried.
+func markers(edits []edit.Edit) (all [][]byte) {
+	add := func(text string) {
+		if text != "" && !strings.Contains(text, "{{") && !slices.ContainsFunc(all, func(one []byte) bool { return string(one) == text }) {
+			all = append(all, []byte(text))
+		}
+	}
+	for i := range edits {
+		e := &edits[i]
+		if e.Value.Kind() != '"' {
+			continue
+		}
+		text := string(jsonText(e.Value))
+		switch e.Part {
+		case "query", "form", "json":
+			add(text)
+		case "body":
+			values, err := url.ParseQuery(text)
+			if err != nil {
+				continue
+			}
+			for _, name := range slices.Sorted(maps.Keys(values)) {
+				for _, value := range values[name] {
+					add(value)
+				}
+			}
+		}
+	}
+	return slices.DeleteFunc(all, func(one []byte) bool {
+		letters := 0
+		for _, c := range string(one) {
+			if unicode.IsLetter(c) || unicode.IsDigit(c) {
+				letters++
+			}
+		}
+		return letters < leastLetters || letters == utf8.RuneCount(one) // a plain word is anywhere
+	})
+}
+
+// edited says how an answer has the values of the edits. The reference has them too, so it
+// says nothing of what is there by chance.
+func (g *grouper) edited(p *sample) (all []string) {
+	for _, value := range g.markers {
+		_, sent := (&edit.Placed{After: []byte(url.QueryEscape(string(value)))}).Shown()
+		r, found := g.reflected(sent, nil, p.body.Content, p.body.Cut, g.masked(value, false).Changed())
+		if text := inPage + r.how; found && !slices.Contains(all, text) {
+			all = append(all, text)
+		}
+	}
 	return all
 }
 
@@ -665,7 +847,8 @@ next:
 	return found
 }
 
-// add puts an answer in its group, or in a new one. place is where the value of label went.
+// add puts an answer in its group, or in a new one. place is where the value of label went,
+// or empty when the request goes to another program.
 func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, label, place string) error {
 	p, err := g.sampleOf(ctx, sent, placed)
 	if err != nil {
@@ -714,6 +897,9 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 		return nil
 	}
 	t := Tried{ID: p.exchange.ID, Value: label, Sent: g.sent(placed, label), Echoed: echoed, Shown: shown, WaitMS: p.exchange.WaitMS}
+	if place == "" {
+		t.Edited = g.edited(p)
+	}
 	if usual := g.pages[0].exchange.WaitMS; usual != nil && t.WaitMS != nil {
 		t.Slow = *t.WaitMS >= *usual+1000 && *t.WaitMS >= *usual*3
 	}
@@ -739,7 +925,7 @@ func (g *grouper) finish(ctx context.Context) error {
 	if g.answer.Recorded {
 		alone, places := 0, map[string]int{}
 		for i, p := range g.pages {
-			if tries := g.answer.Groups[i].Tries; i > 0 && p.head == reference.head && len(tries) == 1 && len(tries[0].Shown) == 0 {
+			if tries := g.answer.Groups[i].Tries; i > 0 && p.place != "" && p.head == reference.head && len(tries) == 1 && len(tries[0].Shown) == 0 {
 				alone++
 				places[p.place]++
 			}
@@ -785,11 +971,17 @@ func (g *grouper) finish(ctx context.Context) error {
 		if len(content) == 0 {
 			continue
 		}
-		from := max(0, min(offset-before/2, len(content)-groupExcerpt))
-		if p.exchange.Status != reference.exchange.Status || p.exchange.Type != reference.exchange.Type {
-			if text := firstText(content, p.exchange.Type); offset <= text {
-				from = g.message(i, content, text)
+		from, text := max(0, min(offset-before/2, len(content)-groupExcerpt)), firstText(content, p.exchange.Type)
+		nothing := offset <= text // it has of the reference
+		switch other := g.alikeUntil(i, len(g.pages), content); {
+		case p.exchange.Status != reference.exchange.Status || p.exchange.Type != reference.exchange.Type:
+			if nothing {
+				from = readFrom(content, text, other)
 			}
+		// Another group would read the same. When both leave the reference further, the first
+		// one says how.
+		case other >= from+groupExcerpt && (nothing || g.alikeUntil(i, i, content) >= from+groupExcerpt):
+			from = readFrom(content, text, other)
 		}
 		for from > 0 && !utf8.RuneStart(content[from]) {
 			from--
@@ -800,11 +992,11 @@ func (g *grouper) finish(ctx context.Context) error {
 	return nil
 }
 
-// message is where to read an answer that has nothing of the reference: at its first text,
-// or where it stops being like the other groups of its kind, when that is further.
-func (g *grouper) message(i int, content []byte, text int) int {
+// alikeUntil is how far an answer is like another group of its kind, among the first ones,
+// in what the reader sees of it.
+func (g *grouper) alikeUntil(i, among int, content []byte) int {
 	p, same := g.pages[i], 0
-	for j, other := range g.pages {
+	for j, other := range g.pages[:among] {
 		if j == 0 || j == i || other.hash == p.hash || other.exchange.Status != p.exchange.Status || other.exchange.Type != p.exchange.Type {
 			continue
 		}
@@ -815,9 +1007,15 @@ func (g *grouper) message(i int, content []byte, text int) int {
 		}
 		same = max(same, n)
 	}
-	if same > 0 {
-		same = min(g.masked(p.body.Content, p.body.Cut).Offset(same), len(content))
+	if same == 0 {
+		return 0
 	}
+	return min(g.masked(p.body.Content, p.body.Cut).Offset(same), len(content))
+}
+
+// readFrom is where to read an answer that others are like until same: at its first text, or
+// where it leaves them when that is further.
+func readFrom(content []byte, text, same int) int {
 	if same-text <= groupExcerpt-before/2 {
 		return text
 	}

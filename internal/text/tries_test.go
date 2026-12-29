@@ -30,7 +30,7 @@ func TestSeries(t *testing.T) {
 		},
 	}})
 	for _, want := range []string{
-		"the series ended: try 21 (month=x\\n) got no answer, as e24\nnot sent: 8 of the 30 tries, go on with the same call and --from 22\n",
+		"the series ended: try 21 (month=x\\n) got no answer, as e24\nnot sent: 8 of the 30 tries: once a request that worked before has answered again, go on with the same call and --from 22\n",
 		"\n22 tries sent, 2 other answers than that of the reference\n",
 		"same as e2  20 tries: site=0 (e3)  ", "site=9 (e12)  site=15 (e18, the value is in the header location, the page)  site=17 (e20, SLOW: 5200 ms)  8 more, up to e22\n",
 		"\n302  text/html  12 B  1 try: month=13 (e23)\n  headers that the reference has not:\n--- target data", "\nlocation: /login\n", "\n  without the header etag, vary\n  body, 12 bytes:\n--- target data",
@@ -45,9 +45,9 @@ func TestSeries(t *testing.T) {
 func TestSeriesOfEchoes(t *testing.T) {
 	reference := answered("e2", 200)
 	got := Replay(&service.Replay{Tries: &service.Tries{Reference: &service.Replay{Sequence: reference}, Total: 2, Sent: 2, Groups: []service.TryGroup{{Same: true, Tries: []service.Tried{
-		{ID: "e3", Value: "id={}zq", Sent: "7zq", Echoed: true, Shown: []string{"the page"}}, {ID: "e4", Value: "id=8"},
+		{ID: "e3", Value: "id={}zq", Sent: "7zq", Echoed: true, Shown: []string{"the page"}}, {ID: "e4", Value: "id=8", Edited: []string{"the page, as zqb"}},
 	}}}}})
-	if want := "\nsame as e2  1 try: id=8 (e4)\nsame as e2 but for the value sent, which comes back  1 try: id={}zq, sent as 7zq (e3, the value is in the page)\n"; !strings.HasSuffix(got, want) {
+	if want := "\nsame as e2  1 try: id=8 (e4, an edited value is in the page, as zqb)\nsame as e2 but for the value sent, which comes back  1 try: id={}zq, sent as 7zq (e3, the value is in the page)\n"; !strings.HasSuffix(got, want) {
 		t.Errorf("got %s", got)
 	}
 }

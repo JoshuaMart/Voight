@@ -23,7 +23,11 @@ func (w *writer) tries(t *service.Tries) {
 		w.line("the series ended: %s", inline(t.Stopped))
 	}
 	if t.Next != nil {
-		w.line("not sent: %d of the %s, go on with the same call and --from %d", t.Total-*t.Next, count(t.Total, "try", "tries"), *t.Next)
+		when := ", go on"
+		if t.Stopped != "" { // the next value would go to what has just failed
+			when = ": once a request that worked before has answered again, go on"
+		}
+		w.line("not sent: %d of the %s%s with the same call and --from %d", t.Total-*t.Next, count(t.Total, "try", "tries"), when, *t.Next)
 	}
 	if t.WaitedMS > 0 {
 		w.line("held back %s by the rate", millis(t.WaitedMS))
@@ -146,6 +150,9 @@ func tried(all []service.Tried, most int) string {
 		part += " (" + t.ID
 		if len(t.Shown) > 0 {
 			part += ", the value is in " + inline(strings.Join(t.Shown, ", "))
+		}
+		if len(t.Edited) > 0 {
+			part += ", an edited value is in " + inline(strings.Join(t.Edited, ", "))
 		}
 		if t.Slow && t.WaitMS != nil {
 			part += ", SLOW: " + millis(*t.WaitMS)

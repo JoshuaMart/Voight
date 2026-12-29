@@ -8,15 +8,13 @@
 2. The reference leaves: the original with the edits, as the identity asked for. An old answer would be a poor base. With `noise`, it leaves twice.
 3. The values leave one at a time, in the order given, each on its own connection and with its own hooks.
 
-With `against`, the second step sends nothing: the recorded answer of that exchange is the reference. It is for a request that does something on the target, or for a series that goes on. The answer says when it was recorded.
-
-A try is a replay of the original, so the [sitemap](sitemap.md), the rate, the scope, and the history know nothing of a series.
+With `against`, the second step sends nothing: the recorded answer of that exchange is the reference. It is for a request that does something on the target. The answer says when it was recorded.
 
 ## Where it ends
 
 | Reason | `Stopped` | Go on with |
 | --- | --- | --- |
-| No answer, or a 429, 502, 503, or 504 (`failure`, as for the [stop](scope.md#stopping-on-a-host-that-fails) of a host) | Names the try | `from`, or `keep_going` to pass over them |
+| No answer, or a 429, 502, 503, or 504 (`failure`, as for the [stop](scope.md#stopping-on-a-host-that-fails) of a host) | Names the try | `from`, once a request that worked has answered, or `keep_going` to pass over them |
 | The project stops the host, or nothing leaves | Says why, even with `keep_going` | `from`, once that is settled |
 | 100 tries, or the time: some clients give up a call after a minute, so a try only starts, or waits for the rate, while its whole timeout still fits (`callTime`) | Empty | `from` |
 
@@ -24,7 +22,7 @@ A try is a replay of the original, so the [sitemap](sitemap.md), the rate, the s
 
 ## The value that is there
 
-`{}` stands for the bytes of the request, not for what they decode to: `%2f` stays `%2f`, and what is around is encoded for its place, or left as it is in a JSON string, whose escapes may be the test. `edit.Place` finds them with a marker: it sets one in place of the value, with the lengths left alone, so that all the rest is the same. In a JSON body, `"{}zq"` is a text, and the value `{}` is an empty object. With `literal`, `{}` is a text too. The answer gives the value as it left (`Tried.Sent`), since `a{}b` reads as if the braces had gone. It does not for a cookie, a header, or a value that is hidden in the request.
+`{}` stands for the bytes of the request, not for what they decode to: `%2f` stays `%2f`, and what is around is encoded for its place, or left as it is in a JSON string. `edit.Place` finds them with a marker: it sets one in place of the value, with the lengths left alone, so that all the rest is the same. In a JSON body, `"{}zq"` is a text, and the value `{}` is an empty object. With `literal`, `{}` is a text too. The answer gives the value as it left (`Tried.Sent`), since `a{}b` reads as if the braces had gone. It does not for a cookie, a header, or a value that is hidden in the request.
 
 In a body in chunks, the place is not known. `{}` is refused there, and a value leaves without its echo being looked for.
 
@@ -34,15 +32,16 @@ Two answers are alike when they have the same status, type, headers, and body. H
 
 | Case | Rule |
 | --- | --- |
-| The page shows the value | `echoes` reads both pages side by side, and accepts a difference only where each has its own value, in the same form (`Placed.Shown`). The try joins the group, and `Echoed` has it written apart, as "same but for the value sent". Replacing the value everywhere is wrong: `-1` is also elsewhere |
+| The page shows the value | `echoes` reads both pages side by side, and accepts a difference only where each has its own value, in the same form (`Placed.Shown`). The try joins the group, and `Echoed` has it written apart, as "same but for the value sent". |
 | Where the value is | `Shown` names the page and the headers that have it more often than in the reference, whatever the group. A value of two or three characters is often there by chance: it counts where it stands alone (`standsAlone`) and the reference has none, and the answer says "maybe". One character is only told by `echoes`, and an empty value never is |
-| How it is written | `Shown` says which of `<`, `"` and `'` are encoded (`written`). A page may have the value in several forms: the least encoded one is told |
+| How it is written | `Shown` says which of `<`, `"` and `'` are encoded (`written`). A page may have the value in several forms: the least encoded one is told. When none is there, `leftOf` looks for its letters and digits in order, with its signs gone or escaped: a filter shows as "the page, as zqb". A plain sign at an end may be of the page, such as the quote of an attribute: it is told apart (`inner`) |
+| Another path or method | Each try is another program: `Edited` tells where the values of the edits come back, and no advice is given |
 | A value with a name, such as `{{oob}}` | What left is looked for, not the name: `filler.place` fills it as the request was |
 | A header that changes by itself | Two sends of the same request show which parts do: the original and the reference when nothing was edited, or the second send of `noise`. For `Location`, only `noise` does |
 | A body that was cut | It is like another cut one that starts with it, or that it starts with |
-| The page changes by itself | `noise` says what changes, and `learn` leaves it out. Pages up to 1 MB and 20 groups are compared line by line, and what is left of a line may only be the value |
-| The same, without `noise` | The original and the reference are two sends of one request when nothing was edited. The original is older, so only a number is left out, where the rest of its line is the same in both, and in the try. Anything else that changed since stays, and `Unsure` advises `noise`: a page that lost its session would else hide all. With `against` there is one answer only: `Unsure` is then said when several answers are alone in their group (`fewAlone`), do not show the value, and are not all of different parameters: an error that names its parameter is alone too |
-| Where to read an answer | From its first difference with the reference. One of another status or type may share only its first bytes: it is then read at its first text, or where it leaves the other groups of its kind (`message`) |
+| The page changes by itself | `noise` says what changes, and `learn` leaves it out. Pages up to 1 MB and 20 groups are compared line by line |
+| The same, without `noise` | The original and the reference are two sends of one request when nothing was edited. The original is older, so only a number is left out, where the rest of its line is the same in both, and in the try. Anything else that changed since stays, and `Unsure` advises `noise`: a page that lost its session would else hide all. With `against` there is one answer only: `Unsure` is then said when several answers are alone in their group (`fewAlone`), do not show the value, and are not all of different parameters |
+| Where to read an answer | From its first difference with the reference. One of another status or type may share only its first bytes: it is then read at its first text, or where it leaves the other groups of its kind (`readFrom`). So are those that would read the same |
 | Slow | A try that took three times the reference, and a second more, is marked: a blind injection often shows only there |
 
 The names of the tries are the caller's words, masked like the rest: a value put in a cookie is a secret once sent.
