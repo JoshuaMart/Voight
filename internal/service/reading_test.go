@@ -79,8 +79,15 @@ func TestGrep(t *testing.T) {
 	if v := read(ReadRequest{Grep: "<.*>", Regexp: true, Length: 1}); *v.Found != 1 || len(shownMatches(v)[0]) > maxMatched+10 {
 		t.Errorf("found %d, %q", *v.Found, shownMatches(v))
 	}
-	if v := read(ReadRequest{Grep: "/api/", Length: 700}); len(v.Matches) >= maxMatches || len(v.Matches) == 0 || v.Next != len(v.Matches) {
+	if v := read(ReadRequest{Grep: "/api/", Length: 700}); len(v.Matches) != 1 || v.Matches[0].Here+v.Matches[0].Same != 29 || v.Next != 0 {
 		t.Errorf("%d shown, next %d", len(v.Matches), v.Next)
+	}
+	mustSend(t, s, served(t, nil, []byte(strings.Repeat("/api/"+strings.Repeat("0123456789", 200), 30))))
+	if v, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e2", Side: "response", Grep: "/api/0", Length: 900}); err != nil || *v.Found != 30 || len(v.Matches) != 2 || v.Matches[1].Same != 28 {
+		t.Errorf("got %+v, %v", v, err)
+	}
+	if v, err := s.Read(t.Context(), Owner, ReadRequest{ID: "e2", Side: "response", Grep: "0123456789012", Length: 1500}); err != nil || len(v.Matches) >= maxMatches || v.Next == 0 {
+		t.Errorf("got %d, %v", len(v.Matches), err)
 	}
 }
 

@@ -38,6 +38,17 @@ type Route struct {
 	real, absent bool
 	// there is true when something answered, and missed when an answer said that nothing is.
 	there, missed bool
+	// to is the host of the redirections, and stays true when something else answered.
+	to    string
+	stays bool
+}
+
+// Leads is the other host that every answer redirects to, or empty.
+func (r *Route) Leads() string {
+	if r.stays {
+		return ""
+	}
+	return r.to
 }
 
 // Gone reports whether every answer was that nothing is there, whoever asked.
@@ -85,6 +96,10 @@ func (r *Route) add(at int32, c *Call, status int, path []string, original *comp
 		r.missed = true
 	} else if status != 0 {
 		r.there = true
+	}
+	if c.Status != 0 {
+		r.stays = r.stays || c.To == "" || r.to != "" && r.to != c.To
+		r.to = c.To
 	}
 	if absent := status == 404 || status == 405; absent && (replay || c.Written) {
 		r.absent = true

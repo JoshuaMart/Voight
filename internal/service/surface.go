@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"hash/maphash"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/JoshuaMart/voight/internal/edit"
+	"github.com/JoshuaMart/voight/internal/scope"
 	"github.com/JoshuaMart/voight/internal/sitemap"
 	"github.com/JoshuaMart/voight/internal/store"
 )
@@ -178,7 +180,11 @@ func (s *surface) add(ctx context.Context, from *store.Store, a *store.Asked) er
 		ID: a.ID, Origin: sitemap.Origin{Scheme: a.Scheme, Host: a.Host, Port: a.Port}, Method: a.Method, Target: a.Path,
 		Status: a.Status, Type: a.Type, Actor: a.Actor, As: as, Written: !a.Alone && a.Base == 0, Page: a.Page,
 	}
-	if err := s.look(ctx, from, a, c.Origin); err != nil {
+	err := s.look(ctx, from, a, c.Origin)
+	if err != nil {
+		return err
+	}
+	if c.To, err = leadsTo(ctx, from, a); err != nil {
 		return err
 	}
 	params, format := parameters(fields)
@@ -241,6 +247,30 @@ func (s *surface) look(ctx context.Context, from *store.Store, a *store.Asked, o
 		}
 	}
 	return nil
+}
+
+// leadsTo is the other host that a redirection leads to, or empty.
+func leadsTo(ctx context.Context, from *store.Store, a *store.Asked) (string, error) {
+	if a.Status < 300 || a.Status > 399 || a.Status == 304 {
+		return "", nil
+	}
+	responses, err := from.Responses(ctx, a.ID)
+	if err != nil {
+		return "", err
+	}
+	resp := final(responses)
+	if resp == nil {
+		return "", nil
+	}
+	locations := resp.Lookup("Location")
+	if len(locations) == 0 {
+		return "", nil
+	}
+	to, err := url.Parse(strings.TrimSpace(locations[0].Value.String()))
+	if err != nil || to.Hostname() == "" || scope.Host(to.Hostname()) == scope.Host(a.Host) {
+		return "", nil
+	}
+	return scope.Host(to.Hostname()), nil
 }
 
 // original reads the request at the start of a chain of replays.

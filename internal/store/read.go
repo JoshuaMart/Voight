@@ -311,15 +311,16 @@ func (s *Store) Responses(ctx context.Context, exchange int64) (all []Response, 
 const pagesBack = 5000
 
 // SamePage returns the first exchange among the last ones that got the same body as another
-// one, from the same server and with the same status, for another path. The status has to
-// be a success: an error page is the same everywhere. It is nil without one.
+// one, from the same server and with the same status. After a success, it is for another
+// path. An error of the client is the same everywhere: only one of the server is looked for.
+// It is nil without one.
 func (s *Store) SamePage(ctx context.Context, exchange, blob int64) (*Exchange, error) {
 	const path = "substr(%[1]s.path, 1, instr(%[1]s.path || '?', '?') - 1)"
 	var e Exchange
 	err := s.reads.QueryRowContext(ctx, `SELECT o.id, o.path FROM exchange e JOIN exchange o
 		ON o.id < e.id AND o.id >= e.id - ? AND o.host = e.host AND o.port = e.port AND o.scheme = e.scheme AND o.status = e.status AND o.response_size = e.response_size
 		JOIN response r ON r.exchange_id = o.id AND r.interim = 0 AND r.blob_id = ?
-		WHERE e.id = ? AND e.status BETWEEN 200 AND 299 AND `+fmt.Sprintf(path, "o")+` <> `+fmt.Sprintf(path, "e")+` ORDER BY o.id LIMIT 1`,
+		WHERE e.id = ? AND (e.status >= 500 OR e.status BETWEEN 200 AND 299 AND `+fmt.Sprintf(path, "o")+` <> `+fmt.Sprintf(path, "e")+`) ORDER BY o.id LIMIT 1`,
 		pagesBack, blob, exchange).Scan(&e.ID, &e.Path)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

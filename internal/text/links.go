@@ -154,6 +154,7 @@ func (w *writer) links(l *service.Links, from int, more string) {
 	if l.Assets > 0 {
 		w.line("not listed: %d images, styles or fonts", l.Assets)
 	}
+	w.mistaken(l.Mistaken, l.MoreMistaken)
 	if l.Unread > 0 {
 		w.line("not listed: %d malformed addresses", l.Unread)
 	}
@@ -163,6 +164,19 @@ func (w *writer) links(l *service.Links, from int, more string) {
 	if l.CodeLeft {
 		w.line("not looked at: the end of a script or of its data, which has too many texts")
 	}
+}
+
+// mistaken writes the links that lack their scheme.
+func (w *writer) mistaken(all []string, more int) {
+	if len(all) == 0 {
+		return
+	}
+	list := oneLine(strings.Join(all, ", "))
+	if more > 0 {
+		list += fmt.Sprintf(", and %d more", more)
+	}
+	w.line("links without http:// or mailto:, likely mistakes of the site, which lead to its own host:")
+	w.data([]byte(list + "\n"))
 }
 
 // named writes what the pages of the history name and that nobody requested.
@@ -274,6 +288,7 @@ func (w *writer) named(n *service.Named) {
 			w.line("%d more of them: the links of the exchange that names one list them", n.MoreOthers)
 		}
 	}
+	w.mistaken(n.Mistaken, n.MoreMistaken)
 	var left []string
 	if n.Assets > 0 {
 		left = append(left, count(n.Assets, "image, style or font", "images, styles or fonts"))

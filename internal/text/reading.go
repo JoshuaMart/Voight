@@ -102,8 +102,11 @@ func Reading(r *service.Reading) string {
 				where = fmt.Sprintf("message %d", m.Message)
 			}
 			same := ""
+			if m.Here > 0 {
+				same = fmt.Sprintf(", and %d more in this text", m.Here)
+			}
 			if m.Same > 0 {
-				same = fmt.Sprintf(", and %d more with the same text around", m.Same)
+				same += fmt.Sprintf(", and %d more with the same text around", m.Same)
 			}
 			w.line("%s at offset %d%s:", where, m.Offset, same)
 			if around, err := m.Around.Data(); err == nil {

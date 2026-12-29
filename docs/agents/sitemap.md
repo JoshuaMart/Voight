@@ -55,6 +55,8 @@ A route that only tries made up, and that answered nothing but 404 or 405, is se
 
 Styles, scripts, images and fonts are set apart too (`Route.Static`), by their extension and the type of every answer. A filter on the path or the type lists them. One with an identifier in its path, or a parameter that does not name a version, stays in the list: `/users/7.png` is a test of access. So does one that somebody replayed.
 
+A route whose every answer redirects to one other host says which (`Route.Leads`), and the coverage counts them. It is a login, or a site that moved: nothing tells one from the other, so they stay in the list.
+
 An array counts as one parameter, `items[].id`. The output says "tried", never "safe".
 
 An exchange belongs to the identities whose values its bytes have, past ones included, whoever sent it (`surface.accounts`):

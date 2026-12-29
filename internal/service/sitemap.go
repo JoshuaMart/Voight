@@ -95,6 +95,8 @@ type Coverage struct {
 	NotCalled   int `json:"not_called"`
 	Parameters  int `json:"parameters"`
 	NotTried    int `json:"not_tried"`
+	// Elsewhere are the routes whose every answer redirects to another host.
+	Elsewhere int `json:"elsewhere,omitzero"`
 }
 
 // A Route is one method on the paths that look alike.
@@ -118,6 +120,9 @@ type Route struct {
 	// declares.
 	Called    []Called `json:"called" mask:"-"`
 	NotCalled []string `json:"not_called,omitempty" mask:"-"`
+	// Leads is the other host that every answer redirects to, if one does: that of a login,
+	// or of a site that moved.
+	Leads string `json:"leads,omitzero"`
 	// Replays is how many replays it has, as the identity asked for if there is one.
 	Replays int `json:"replays"`
 	// Parameters has those not tried first in a list, where only some are shown.

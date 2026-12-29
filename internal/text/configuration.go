@@ -33,6 +33,8 @@ func Configuration(c *service.Configuration) string {
 	}
 	if len(c.Stopped) > 0 {
 		w.line("stopped now: %s. Only the owner says when to go on, with: configure --stop-after %d", strings.Join(c.Stopped, ", "), c.StopAfter)
+	} else if c.StopAfter > 0 {
+		w.line("stopped now: none")
 	}
 	w.line("never decrypted by the proxy: %s", list(c.NeverDecrypt, "none"))
 	w.rules(c.Rules)

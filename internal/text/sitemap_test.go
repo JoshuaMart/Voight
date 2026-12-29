@@ -29,6 +29,7 @@ not counted: 1 request that did not leave
 		answer service.Sitemap
 		want   string
 	}{
+		"elsewhere":    {service.Sitemap{Count: 1, Coverage: service.Coverage{Routes: 1, Elsewhere: 1}, Routes: []service.Route{{Example: "e1", Scheme: "http", Host: "a", Port: 80, Method: "GET", Path: "/x", Leads: "b"}}}, "1 of them only redirect to another host: a login, or a site that moved\ne1  GET http://a/x    always redirects to b  NOT REPLAYED\n"},
 		"apart":        {service.Sitemap{Coverage: service.Coverage{Probed: 2}}, "no route matches\nset apart: 2 requested only by hand or by a replay, all answered 404, 405, or a page that says so. List them with: sitemap --probed\n"},
 		"past the end": {service.Sitemap{Count: 3, From: 5}, "3 routes match, none from 5\n"},
 		"listed":       {service.Sitemap{Routes: []service.Route{probed}, Count: 1, Coverage: service.Coverage{Probed: 1}}, "e9  PUT https://lab.test/a  bob 1 x 405\n"},

@@ -70,6 +70,8 @@ type Call struct {
 	Written bool
 	// Page tells the pages of an origin apart, and is 0 when nothing does.
 	Page int64
+	// To is the host that a redirection leads to, when it is another one.
+	To string
 }
 
 type pageKey struct {
@@ -130,7 +132,7 @@ func find(calls []Call, id int64) (at int, known bool) {
 func (c *Call) same(other *Call) bool {
 	return c.Origin == other.Origin && c.Method == other.Method && c.Target == other.Target && c.Status == other.Status &&
 		c.Type == other.Type && c.Format == other.Format && c.Actor == other.Actor && slices.Equal(c.As, other.As) &&
-		c.Fields == other.Fields && slices.Equal(c.Values, other.Values) && slices.Equal(c.Changed, other.Changed) && c.Written == other.Written && c.Page == other.Page &&
+		c.Fields == other.Fields && slices.Equal(c.Values, other.Values) && slices.Equal(c.Changed, other.Changed) && c.Written == other.Written && c.Page == other.Page && c.To == other.To &&
 		(c.Original == nil) == (other.Original == nil) && (c.Original == nil || *c.Original == *other.Original)
 }
 

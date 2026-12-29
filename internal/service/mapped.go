@@ -67,6 +67,9 @@ func (m *mapped) list(ctx context.Context, answer *Sitemap, r SitemapRequest, ho
 			continue
 		} else {
 			c.Routes++
+			if route.Leads() != "" {
+				c.Elsewhere++
+			}
 			c.Parameters += len(route.Params)
 			c.NotTried += len(untried)
 			if replays == 0 {
@@ -209,6 +212,9 @@ func (m *mapped) route(ctx context.Context, r *sitemap.Route, accounts []string,
 		Example: exchangeID(r.Example), Scheme: r.Origin.Scheme, Host: r.Origin.Host, Port: r.Origin.Port, Method: r.Method,
 		Path: strings.Join(path, "/"), Corrected: r.Fix != 0, Exchanges: r.Exchanges(), NotCalled: r.Uncalled(accounts),
 		Replays: m.replays(r), Called: []Called{}, Parameters: []Parameter{}, ParameterCount: len(r.Params), NotTried: len(r.Untried(m.as)),
+	}
+	if to := r.Leads(); to != "" {
+		line.Leads = within(string(m.text([]byte(to), false)), maxHeaderShown)
 	}
 	if line.Probed = r.Probed(); line.Probed {
 		line.NotCalled = nil

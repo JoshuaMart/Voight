@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,8 @@ type Answer struct {
 	Empty bool `json:"empty,omitzero"`
 	// Twin is an exchange that got the same page for another path.
 	Twin *Twin `json:"twin,omitzero"`
+	// Like is an earlier page that starts like this one, when Body goes on from there.
+	Like *Like `json:"like,omitzero"`
 	// Location is where a redirection leads: it is never followed. SetCookies are
 	// the names of the cookies that the response sets.
 	Location   string   `json:"location,omitzero"`
@@ -50,11 +53,21 @@ type Answer struct {
 	ReflectionsCut string `json:"reflections_cut,omitzero"`
 }
 
-// A Twin is an earlier exchange of the same server that got the same bytes, with a success,
-// for another path. One page may then be the answer to any path.
+// A Twin is an earlier exchange of the same server that got the same bytes: with a success,
+// for another path, or with an error of the server, which it may have ready.
 type Twin struct {
 	ID   string `json:"id" mask:"-"`
 	Path string `json:"path"`
+	// Any is true when one page may be the answer to any path. It is not for an image, for
+	// two files with their own dates, for a folder and its index, or for the same query.
+	Any bool `json:"any,omitzero"`
+}
+
+// Like is an earlier page of the same server that starts with the same bytes, up to Until in
+// the content of the body.
+type Like struct {
+	ID    string `json:"id" mask:"-"`
+	Until int    `json:"until"`
 }
 
 // A Reflection is a value of the request found in the body of the response. The
@@ -62,6 +75,9 @@ type Twin struct {
 type Reflection struct {
 	Value  string `json:"value"`
 	Offset int    `json:"offset"` // in the content of the body
+	// Chance is why it may be of the page itself, and not what was sent: "a common word". It
+	// has no Around then.
+	Chance string `json:"chance,omitzero"`
 	Around *Bytes `json:"around,omitzero"`
 }
 
@@ -94,7 +110,7 @@ func (v *reader) leftoverExcerpt(l *store.Leftover, from, length int) *Excerpt {
 // detail adds the notices and a part of the body: all of it when it is short, else
 // from an offset.
 func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from int) error {
-	a.Reflections, a.ReflectionsCut, a.Headers, a.Twin = nil, "", nil, nil
+	a.Reflections, a.ReflectionsCut, a.Headers, a.Twin, a.Like = nil, "", nil, nil, nil
 	responses, err := p.store.Responses(ctx, id)
 	if err != nil {
 		return err
@@ -144,8 +160,16 @@ func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from i
 		a.Empty = problem == "" && resp.Complete && a.Status != 204 && a.Status != 304 && a.Method != "HEAD"
 		return nil
 	}
-	if a.Twin, err = p.twin(ctx, id, responses); err != nil {
+	if a.Twin, err = p.twin(ctx, a, id, responses); err != nil {
 		return err
+	}
+	if from == 0 && a.Base == "" && a.Twin == nil && len(content) > budget {
+		if a.Like, err = p.like(ctx, a, id, content, budget); err != nil {
+			return err
+		}
+		if a.Like != nil {
+			from = a.Like.Until
+		}
 	}
 	if from > len(content)-budget {
 		from = max(0, len(content)-budget) // nothing is gained by showing less
@@ -166,7 +190,7 @@ func (p *reader) detail(ctx context.Context, a *Answer, id int64, budget, from i
 const minTwin = 100
 
 // twin looks for the page of an exchange among the earlier ones of its server.
-func (p *reader) twin(ctx context.Context, id int64, responses []store.Response) (*Twin, error) {
+func (p *reader) twin(ctx context.Context, a *Answer, id int64, responses []store.Response) (*Twin, error) {
 	last := &responses[len(responses)-1]
 	if last.Interim || last.Blob == 0 || last.BodySize < minTwin {
 		return nil, nil
@@ -175,7 +199,86 @@ func (p *reader) twin(ctx context.Context, id int64, responses []store.Response)
 	if err != nil || found == nil {
 		return nil, err
 	}
-	return &Twin{ID: exchangeID(found.ID), Path: within(string(p.text([]byte(found.Path), false)), maxHeaderShown)}, nil
+	t := &Twin{ID: exchangeID(found.ID), Path: within(string(p.text([]byte(found.Path), false)), maxHeaderShown)}
+	if a.Status > 299 || strings.HasPrefix(a.Type, "image/") || samePlace(found.Path, a.Path) {
+		return t, nil
+	}
+	others, err := p.store.Responses(ctx, found.ID)
+	if err != nil {
+		return nil, err
+	}
+	other, mine := final(others), final(responses)
+	t.Any = other != nil && mine != nil && !slices.ContainsFunc([]string{"ETag", "Last-Modified"}, func(name string) bool {
+		one, two := other.Lookup(name), mine.Lookup(name)
+		return len(one) > 0 && len(two) > 0 && one[0].Value.String() != two[0].Value.String()
+	})
+	return t, nil
+}
+
+// samePlace reports whether two targets have the same page for a plain reason: they are a
+// folder and its index, or two programs that got the same query.
+func samePlace(a, b string) bool {
+	one, first, _ := strings.Cut(a, "?")
+	two, second, _ := strings.Cut(b, "?")
+	folder := func(target string) string {
+		at := strings.LastIndexByte(target, '/') + 1
+		if name := strings.ToLower(target[at:]); strings.HasPrefix(name, "index.") || strings.HasPrefix(name, "default.") {
+			return target[:at]
+		}
+		return target
+	}
+	return first != "" && first == second || folder(one) == folder(two)
+}
+
+const (
+	// pagesLike is how many of the last pages of a server are compared with a new one.
+	pagesLike = 3
+	// maxLike bounds the pages that are.
+	maxLike = 1 << 20
+)
+
+// like finds the page, among the last ones of the server, that starts like this one for
+// more than what an answer shows: the pages of a site have the same menu. It reads what the
+// reader may see.
+func (p *reader) like(ctx context.Context, a *Answer, id int64, content []byte, budget int) (*Like, error) {
+	if !strings.Contains(a.Type, "html") || a.Status < 200 || a.Status > 299 || len(content) > maxLike {
+		return nil, nil
+	}
+	last, err := p.store.Search(ctx, store.Filter{Host: a.Host, Type: "html", Status: []store.Range{{Min: 200, Max: 299}}, Size: &store.Range{Min: int64(budget), Max: maxLike}, Before: id}, pagesLike)
+	if err != nil {
+		return nil, err
+	}
+	var best *Like
+	for _, e := range last {
+		if e.Port != a.Port || e.Scheme != a.Scheme {
+			continue
+		}
+		responses, err := p.store.Responses(ctx, e.ID)
+		if err != nil {
+			return nil, err
+		}
+		resp := final(responses)
+		if resp == nil {
+			continue
+		}
+		other, _, _ := p.body(resp)
+		same := 0
+		for same < len(content) && same < len(other) && content[same] == other[same] {
+			same++
+		}
+		if same == len(content) { // the same page: its start is worth more than nothing
+			return nil, nil
+		}
+		// From the start of the line, or of the element, where they part.
+		at := bytes.LastIndexAny(content[max(0, same-groupExcerpt):same], "\n>")
+		if at >= 0 {
+			same = max(0, same-groupExcerpt) + at + 1
+		}
+		if same > budget && (best == nil || same > best.Until) {
+			best = &Like{ID: exchangeID(e.ID), Until: same}
+		}
+	}
+	return best, nil
 }
 
 const (
@@ -200,7 +303,7 @@ func reflections(values []string, content []byte, start, end int) (all []Reflect
 		problems = append(problems, fmt.Sprintf("%d of the values sent were not looked for", n))
 		values = values[:maxValues]
 	}
-	more := 0
+	more, detailed := 0, 0
 	for _, value := range values {
 		if bytes.Contains(content[start:end], []byte(value)) {
 			continue
@@ -214,7 +317,9 @@ func reflections(values []string, content []byte, start, end int) (all []Reflect
 			continue
 		}
 		r := Reflection{Value: value, Offset: at}
-		if len(all) < maxAround {
+		if at, r.Chance = notByChance(value, content, at); r.Chance == "" && detailed < maxAround {
+			r.Offset = at
+			detailed++
 			end := min(at+len(value), at+4*around)
 			part := NewBytes(content[max(at-around, 0):min(end+around, len(content))])
 			r.Around = &part
@@ -226,6 +331,38 @@ func reflections(values []string, content []byte, start, end int) (all []Reflect
 	}
 	return all, strings.Join(problems, "; ")
 }
+
+// commonWords are values that any script or data has.
+var commonWords = []string{"true", "false", "null", "none", "undefined"}
+
+// notByChance returns the first place of a value, from at, that is not only the name of an
+// element, or why the value may be of the page itself.
+func notByChance(value string, content []byte, at int) (int, string) {
+	if slices.Contains(commonWords, strings.ToLower(value)) {
+		return at, "a common word"
+	}
+	if !plainWord.MatchString(value) {
+		return at, ""
+	}
+	for from := at; ; {
+		if !tagBefore.Match(content[max(0, from-maxPrefix):from]) {
+			return from, ""
+		}
+		next := bytes.Index(content[from+len(value):], []byte(value))
+		if next < 0 {
+			return at, "the name of an element"
+		}
+		from += len(value) + next
+	}
+}
+
+// maxPrefix is what is read before a name to find that of its namespace.
+const maxPrefix = 40
+
+var (
+	plainWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
+	tagBefore = regexp.MustCompile(`</?(?:[A-Za-z_][\w.-]*:)?$`)
+)
 
 // minReflected is the length from which a value found in a page means something.
 const minReflected = 4
