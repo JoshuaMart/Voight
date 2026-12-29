@@ -18,6 +18,8 @@ type Placed struct {
 	Before, After []byte
 	// Known is false when the two could not be told from what is around them.
 	Known bool
+	// Kept is true when [Kept] stood for what was there.
+	Kept bool
 	// Request is the whole, and At where After is in it, or -1.
 	Request []byte
 	At      int
@@ -43,11 +45,11 @@ func Place(request []byte, listing bool, e Edit, framed, literal bool, hide Hide
 			if e, err = e.keeping([]byte(e.Find)); err != nil {
 				return nil, nil, err
 			}
-			keeps = false
 		}
 	}
-	placed, after := &Placed{At: -1}, -1 // after is how many bytes follow the value
+	placed, after := &Placed{At: -1, Kept: keeps}, -1 // after is how many bytes follow the value
 	if e.Find != "" {
+		keeps = false // done
 		placed.Before, placed.Known = []byte(e.Find), true
 		if placed.After, err = e.Text(); err != nil {
 			return nil, nil, err

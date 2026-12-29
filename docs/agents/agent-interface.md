@@ -52,6 +52,8 @@ The excerpt of a response is chosen: the whole body when it is short, else the p
 
 An answer says when a page is the same, byte for byte, as an earlier one of the same server for another path (`Store.SamePage`): many sites give one page with a 200 for any path, and `/.git/HEAD` then looks like a leak. Only successes of 100 bytes or more are compared, with the last 5,000 exchanges. A page with a value that changes is not found.
 
+An address is cut at 200 characters. The line of a replay then ends with what its query changed (`changedQuery`), or a list of tries would read as the same line many times.
+
 A comparison leaves out the `Date` of two answers, which is the clock of the server. That of two HTML pages gives the text, then the markup: tags, comments, scripts and styles, by their line in the source. A value in an attribute would else hide behind a date that changed in the footer. The body of a replay is not written when the differences have it whole.
 
 `search` and `read` are the only tools marked read-only, so a client may call them together. The others may send or change something, `compare` included.

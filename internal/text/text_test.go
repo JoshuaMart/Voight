@@ -1,6 +1,7 @@
 package text
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -372,5 +373,33 @@ func TestReplayWithoutRepeat(t *testing.T) {
 	}
 	if got := replay(9); strings.Count(got, "no B") != 2 {
 		t.Errorf("a cut body stays: got\n%s", got)
+	}
+}
+
+// Two replays with a long address differ by what they changed, not by its size alone.
+func TestLongAddress(t *testing.T) {
+	long := "/list?" + strings.Repeat("filler=1&", 30)
+	e := service.Exchange{ID: "e2", Base: "e1", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: long + "sort=zzq", Status: 200, Outcome: "complete", BasePath: long + "sort=asc"}
+	if got := Exchange(&e); !strings.Contains(got, "  replays e1 with sort=zzq") {
+		t.Errorf("got %s", got)
+	}
+	e.Path, e.BasePath = long+"a="+strings.Repeat("x", 200)+"&b=\n&d&e", long+"c=1"
+	if got := Exchange(&e); !strings.Contains(got, "xx...(202 bytes), b=\\n, d, 2 more") || len(got) > 500 {
+		t.Errorf("got %s", got)
+	}
+	e.Path = "/list?sort=zzq"
+	if got := Exchange(&e); strings.Contains(got, " with ") {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestChangedQuery(t *testing.T) {
+	for _, test := range []struct{ before, after, want string }{
+		{"/a?x=1&y=2", "/a?x=1&y=2", "[]"}, {"/a?x=1&y=2", "/a?x=1&y=3", "[y=3]"}, {"/a?x=1&y=2", "/a?y=2", "[without x]"},
+		{"/a", "/b?x=%3C", "[x=%3C]"}, {"/a?x=1&x=1", "/a?x=1&x=2", "[x=2]"}, {"/a?x=1&x=1", "/a?x=1", "[without x]"}, {"/a?x", "/a?x=1&z", "[x=1 z]"},
+	} {
+		if got := fmt.Sprint(changedQuery(test.before, test.after)); got != test.want {
+			t.Errorf("%s and %s: got %s, want %s", test.before, test.after, got, test.want)
+		}
 	}
 }
