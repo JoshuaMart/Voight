@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
 )
 
 func same(b Body) View {
@@ -206,5 +207,67 @@ func TestHunks(t *testing.T) {
 	}
 	if all := hunks(a, b); len(all) != 1 {
 		t.Errorf("got %d", len(all))
+	}
+}
+
+// A script that a tool wrote on one line is compared by its parts, with where they are.
+func TestLongLines(t *testing.T) {
+	var parts strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&parts, "a%d=%d;", i, i)
+	}
+	script := parts.String()
+	change := func(pairs ...string) string { return strings.NewReplacer(pairs...).Replace(script) }
+	at := func(part string) int { return strings.Index(script, part) + 1 }
+	bodies := func(kind, a, b string) Result {
+		return Bodies(Body{Content: []byte(a), Type: kind}, Body{Content: []byte(b), Type: kind}, same)
+	}
+	two := fmt.Sprintf("line 1, byte %d: -a7=7; +a7=8;|before line 1, byte %d: +x();|line 1, byte %d: -a300=300;", at("a7=7;"), at("a100=100;"), at("a300=300;"))
+	changed := change("a7=7;", "a7=8;", "a100=100;", "x();a100=100;", "a300=300;", "")
+	page := func(script string) string { return "<p>a</p>\n<script>\n" + script + "\n</script>" }
+	for _, test := range []struct{ kind, a, b, want string }{
+		{"", script, changed, "lines|" + two},
+		{"text/html", page(script), page(changed), "markup|" + strings.NewReplacer("before line 1", "before markup line 3", "line 1", "markup line 3").Replace(two)},
+		{"", "one\n" + script + "\ntwo", "ONE\n" + change("a7=7;", "a7=8;") + "\ntwo\nthree", fmt.Sprintf("lines|line 1: -one +ONE|line 2, byte %d: -a7=7; +a7=8;|before line 4: +three", at("a7=7;"))},
+		{"", script + "\nend", script + "\nmore\nend", "lines|before line 2: +more"},
+	} {
+		if got := describe(bodies(test.kind, test.a, test.b)); got != test.want {
+			t.Errorf("got  %s\nwant %s", got, test.want)
+		}
+	}
+	// Two that have nothing in common are shown from their start, as short ones are.
+	if got := bodies("", script, strings.ReplaceAll(strings.ToUpper(script), "=", ":")); len(got.Differences) != 1 || got.Differences[0].Where != "line 1" {
+		t.Errorf("got %s", describe(got))
+	}
+
+	// What changes by itself leaves out its part, and not the line.
+	noise := bodies("", script, change("a7=7;", "a7=token;"))
+	left, masked := bodies("", script, change("a7=7;", "a7=other;", "a9=9;", "a9=0;")).Without(noise)
+	if got, want := describe(left), fmt.Sprintf("lines|line 1, byte %d: -a9=9; +a9=0;", at("a9=9;")); got != want || len(masked) != 1 {
+		t.Errorf("got %s and %v, not %s", got, masked, want)
+	}
+	// The parts are put back together as they were.
+	d := bodies("", script, change("a7=7;a8=8;", "a7=(1,2);")).Differences[0]
+	if before, after := d.Sides(); before != "a7=7;a8=8;" || after != "a7=(1,2);" {
+		t.Errorf("got %q and %q", before, after)
+	}
+}
+
+// Two large bodies on one line are compared in a time that nobody notices.
+func TestLargeLines(t *testing.T) {
+	for name, pair := range map[string][2]string{
+		"signs":   {strings.Repeat(";", 5_000_000), strings.Repeat(",", 5_000_000)},
+		"moved":   {strings.Repeat("a,b;", 1_000_000), strings.Repeat("b;a,", 1_000_000)},
+		"unlike":  {strings.Repeat("a1,b2;c3{", 500_000), strings.Repeat("d4,e5;f6}", 500_000)},
+		"no sign": {strings.Repeat("a", 5_000_000), strings.Repeat("a", 4_999_999) + "b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			Bodies(Body{Content: []byte(pair[0])}, Body{Content: []byte(pair[1])}, same)
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("it took %s", took)
+			}
+		})
 	}
 }

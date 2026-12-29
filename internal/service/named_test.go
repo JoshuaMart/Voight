@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -326,7 +327,7 @@ func TestReadHostileTexts(t *testing.T) {
 		as   textKind
 	}{
 		"opened": {strings.Repeat("](", 2_000_000), isMarkdown}, "parentheses": {"](a" + strings.Repeat("(b", 2_000_000), isMarkdown}, "references": {strings.Repeat("[a", 2_000_000), isMarkdown},
-		"links": {strings.Repeat("[a](/b)\n", 500_000), isMarkdown}, "tags": {strings.Repeat("<a><Title/>", 400_000), isXML}, "sections": {strings.Repeat("<![CDATA[", 500_000), isXML},
+		"links": {strings.Repeat("[a](/b)\n", 500_000), isMarkdown}, "tags": {strings.Repeat("<a><Title/>", 400_000), isXML}, "data": {strings.Repeat(`{"a":"/a/b"},`, 400_000), isJSON}, "names": {strings.Repeat(`"a":`, 1_000_000), isJSON}, "holes": {`"/a` + strings.Repeat("{", 1_900) + `"` + strings.Repeat(`"/a{{{{{{{{{{{{{{{{"`, 200_000), isJSON}, "sections": {strings.Repeat("<![CDATA[", 500_000), isXML},
 	} {
 		start := time.Now()
 		d := readLinks([]byte(one.text), one.as)
@@ -393,5 +394,59 @@ func TestNamedOnOtherHosts(t *testing.T) {
 	n = mustNamed(t, s, agent, SitemapRequest{})
 	if got := namedOf(n, server.URL); strings.Contains(got, "localhost") || len(n.Others) != 1 || !strings.Contains(n.Others[0].Address, "/admin/list") {
 		t.Errorf("got %+v and %s", n.Others, got)
+	}
+}
+
+func TestReadJSON(t *testing.T) {
+	for content, want := range map[string]string{
+		`{"next":"/v2/items?page=2","self":{"href":"http:\/\/a.test\/x"},"image/x":"image/jpeg","title":"North/South","at":"/Date(12)/","s":"see /a/b","tmp":"/tmp/x"}`: "link /v2/items?page=2 | link http://a.test/x",
+		`{"paths":{"/users/{id}/orders":{"get":{}},"/login":{}},"servers":[{"url":"/api/v1"}]}`:                                                                         "text /users/${id}/orders | link /login | link /api/v1",
+		`{"tiles":["https://a.test/t/{z}/{x}.png","https://a.test/t"],"apiUrl":"api/v3","path":"save.php","name":"a/b","load":"data/list.json","v":"1.2/3"}`:            "text https://a.test/t/${z}/${x}.png | link https://a.test/t | text api/v3 | text save.php | text data/list.json",
+		"{\"href\":\"/one\"}\n{\"href\":\"/two\"}\n{\"href\":\"/one\"}\n{\"href\":\"/thr":                                                                               "link /one | link /two",
+		`)]}',["/a/b","\ud800/x","//cdn","https://","/a b/c"]`:                                                                                                          "link /a/b",
+	} {
+		d := readJSON(content)
+		var got []string
+		for _, l := range d.links {
+			got = append(got, "link "+l.address)
+		}
+		for _, m := range d.texts {
+			got = append(got, "text "+m.text)
+		}
+		wanted := strings.Split(want, " | ")
+		slices.Sort(got)
+		slices.Sort(wanted)
+		if !slices.Equal(got, wanted) {
+			t.Errorf("%s\ngot %q\nnot %q", content, got, wanted)
+		}
+	}
+}
+
+// The data of an application names what it calls.
+func TestNamedInData(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}})
+	const secret = "k3v9x2q8w7r5t1y6"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/hal+json; charset=utf-8")
+		if r.URL.Path == "/config.json" {
+			fmt.Fprintf(w, `{"service":"http://%s/api/snap?size=1","inner":"http://localhost:3002/api/x","out":"https://out.test/x","paths":{"/users/{id}/orders":{},"/users/{id}/keys":{}},"t":"/k/%s/x.php","icon":"/a.png"}`, r.Host, secret)
+		}
+	}))
+	t.Cleanup(server.Close)
+	for _, path := range []string{"/config.json", "/users/12/orders"} {
+		mustSend(t, s, SendRequest{URL: server.URL + path, Headers: []Field{{"Cookie", "session=" + secret}}})
+	}
+	got := namedOf(mustNamed(t, s, agent, SitemapRequest{}), server.URL)
+	for _, want := range []string{"/api/snap?size=1 e1", "http://localhost:3002/api/x e1", "/users/${id}/keys e1", "/k/[secret:"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s is not there: %s", want, got)
+		}
+	}
+	if strings.Contains(got, secret) || strings.Contains(got, "out.test") || strings.Contains(got, "a.png") || strings.Contains(got, "/orders") {
+		t.Errorf("got %s", got)
+	}
+	if l := mustLinks(t, s, agent, ReadRequest{ID: "e1"}); l.Count != 3 || l.CodeCount != 2 || l.CodeNever != 1 || l.Assets != 1 || len(l.Outside) != 1 {
+		t.Errorf("got %+v", l)
 	}
 }

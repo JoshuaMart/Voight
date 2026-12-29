@@ -128,7 +128,7 @@ func (w *writer) links(l *service.Links, from int, more string) {
 		links(l.Shown)
 	}
 	if l.CodeCount > 0 {
-		w.line("%s in scripts, only likely, NEVER for the %d that nobody requested, ... for what the script adds:", plural(l.CodeCount, "text"), l.CodeNever)
+		w.line("%s in its scripts or its data, only likely, NEVER for the %d that nobody requested, ... for what a script adds:", plural(l.CodeCount, "text"), l.CodeNever)
 		links(l.Code)
 	}
 	if l.Next > 0 {
@@ -161,7 +161,7 @@ func (w *writer) links(l *service.Links, from int, more string) {
 		w.line("not looked at: %d more addresses, the page has too many", l.Left)
 	}
 	if l.CodeLeft {
-		w.line("not looked at: the end of a script, which has too many texts")
+		w.line("not looked at: the end of a script or of its data, which has too many texts")
 	}
 }
 
@@ -190,7 +190,7 @@ func (w *writer) named(n *service.Named) {
 		service.NamedForm:    "forms that nobody sent",
 		service.NamedProgram: "addresses with a query, or of a program, that nobody requested",
 		service.NamedGone:    "named, and not there: a program may have been",
-		service.NamedText:    "texts of scripts, only likely, ... for what the script adds",
+		service.NamedText:    "texts of scripts and data, only likely, ... for what a script adds",
 		service.NamedFiles:   "other addresses that nobody requested, by folder",
 	}
 	for _, kind := range service.NamedKinds {

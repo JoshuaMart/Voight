@@ -491,6 +491,45 @@ func TestSearchFilters(t *testing.T) {
 	}
 }
 
+// A search says how many exchanges match, and not only those that it gives.
+func TestSearchCounts(t *testing.T) {
+	s := newTest(t)
+	const secret = "k3v9x2q8w7r5t1y6"
+	page := newLab(t, response("Content-Type: text/html\r\n", "hello"))
+	for i := range 7 {
+		mustSend(t, s, SendRequest{URL: page.url(fmt.Sprintf("/a/%d", i)), Headers: []Field{{"Cookie", "session=" + secret}}})
+	}
+	mustSend(t, s, SendRequest{URL: page.url("/b/" + secret)})
+	for _, test := range []struct {
+		actor   string
+		request SearchRequest
+		shown   int
+		total   int
+	}{
+		{Owner, SearchRequest{}, 8, 8},
+		{Owner, SearchRequest{Limit: 3}, 3, 8},
+		{Owner, SearchRequest{Limit: 3, Before: "e3"}, 2, 8},
+		{Owner, SearchRequest{Path: "/a/", Limit: 1}, 1, 7},
+		{agent, SearchRequest{Path: "/a/", Limit: 1}, 1, 7},
+		{Owner, SearchRequest{Path: secret}, 1, 1},
+		{agent, SearchRequest{Path: secret}, 0, 0},
+		{agent, SearchRequest{Path: secret, Before: "e9"}, 0, 0}, // a count tells no secret
+		{Owner, SearchRequest{Route: "e1", Limit: 2}, 2, 7},
+		{Owner, SearchRequest{As: "anonymous", Limit: 1}, 1, 1},
+		{Owner, SearchRequest{Text: "hello", Limit: 2}, 2, 0},
+		{Owner, SearchRequest{Text: "hello"}, 8, 8},
+		{Owner, SearchRequest{Host: "none.test"}, 0, 0},
+	} {
+		r, err := s.Search(t.Context(), test.actor, test.request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Exchanges) != test.shown || r.Total != test.total {
+			t.Errorf("%s, %+v: got %d of %d, want %d of %d", test.actor, test.request, len(r.Exchanges), r.Total, test.shown, test.total)
+		}
+	}
+}
+
 func TestRead(t *testing.T) {
 	s := newTest(t)
 	body := `{"user": {"roles": ["admin", "dev"], "id": 9007199254740993, "a.b": null}, "twice": 1, "twice": 2, "text": "` + strings.Repeat("é", 5000) + `end"}`

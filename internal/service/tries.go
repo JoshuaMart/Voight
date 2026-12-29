@@ -371,9 +371,10 @@ func (g *grouper) trouble(sent *Sequence, what string, keepGoing bool) string {
 var (
 	// unsteady are headers whose presence says nothing of the request.
 	unsteady = []string{":status", "age", "connection", "content-length", "date", "keep-alive", "transfer-encoding"}
-	// ownValue are those with a value for each answer, or for each moment.
+	// ownValue are those with a value for each answer, or for each moment. An ETag says no more
+	// than the body, which is compared.
 	ownValue = []string{
-		"cf-ray", "expires", "last-modified", "nel", "report-to", "server-timing", "via", "x-amz-apigw-id", "x-amz-cf-id", "x-amz-id-2", "x-amz-request-id",
+		"cf-ray", "etag", "expires", "last-modified", "nel", "report-to", "server-timing", "via", "x-amz-apigw-id", "x-amz-cf-id", "x-amz-id-2", "x-amz-request-id",
 		"x-amzn-remapped-date", "x-amzn-remapped-x-amzn-requestid", "x-amzn-remapped-x-forwarded-for", "x-amzn-requestid", "x-amzn-trace-id",
 		"x-correlation-id", "x-request-id", "x-runtime", "x-timer", "x-trace-id", "x-varnish",
 	}

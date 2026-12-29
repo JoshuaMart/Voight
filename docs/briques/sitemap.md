@@ -62,7 +62,7 @@ Voight cherche aussi dans le JavaScript, celui de la page ou un fichier à part.
 
 Une adresse interne, comme `http://localhost:3002/api/images`, est listée même hors du scope : son auteur l'a oubliée, et le même chemin existe souvent sur le site. Hors du scope, rien ne part vers elle.
 
-Les liens d'une réponse XML, comme un `sitemap.xml` ou la description d'un service de cartes, et ceux d'un texte Markdown sont lus aussi.
+Les liens d'une réponse XML, comme un `sitemap.xml` ou la description d'un service de cartes, et ceux d'un texte Markdown sont lus aussi. Dans une réponse JSON, Voight lit les adresses qu'elle contient : une configuration ou la description d'une API en a souvent.
 
 Voight n'envoie rien pour ça : il lit les réponses déjà enregistrées.
 

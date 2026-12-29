@@ -47,6 +47,8 @@ export interface SearchRequest {
 
 export interface SearchResult {
 	exchanges: Exchange[];
+	/** How many match in all. Absent when only reading more would tell it. */
+	total?: number;
 	before?: string;
 	unwritten?: string[];
 	recording?: { failing?: string; missed?: number };

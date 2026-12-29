@@ -260,6 +260,8 @@ func TestCuts(t *testing.T) {
 			`cut: 5 places left, read on with: read e3 --request --grep 'it'\''s' --regexp --length 9 --from 25` + "\n",
 			"read on with: read e3 --request --json-path 'a[0]' --from 3\n",
 		}},
+		{Search(&service.SearchResult{Total: 132, Before: "e12"}), []string{"132 exchanges in all, more: add --before e12"}},
+		{Search(&service.SearchResult{Total: 1}), []string{"1 exchange in all"}},
 		{Search(&service.SearchResult{Unwritten: []string{"s4"}}), []string{"not here: the exchanges of s4"}},
 		{Project(&service.Project{Name: "a", Warnings: []string{"careful"}, RecoveredBrowser: 2}), []string{"warning: careful\n", "a crash cut: 2\n"}},
 	} {
@@ -339,7 +341,7 @@ NEVER  /users/1  and 2 more like /users/{id}
 NEVER  http://a.test/x  in a comment
 e4 NEVER WITH q  /s?q=1
 --- end M ---
-2 texts in scripts, only likely, NEVER for the 1 that nobody requested, ... for what the script adds:
+2 texts in its scripts or its data, only likely, NEVER for the 1 that nobody requested, ... for what a script adds:
 --- target data M ---
 NEVER  POST .../pay/...
 --- end M ---

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"path"
 	"regexp"
 	"strings"
@@ -18,6 +19,7 @@ const (
 	isScript
 	isXML // a feed, the capabilities of a service, a list of pages
 	isMarkdown
+	isJSON
 )
 
 // textKindOf tells what to read the links of a response as, by its type and its path.
@@ -29,6 +31,8 @@ func textKindOf(contentType, target string) textKind {
 		return isHTML
 	case strings.Contains(kind, "javascript"), strings.Contains(kind, "ecmascript"):
 		return isScript
+	case strings.Contains(kind, "json"):
+		return isJSON
 	case strings.Contains(kind, "xml"):
 		return isXML
 	case strings.Contains(kind, "markdown"), strings.Contains(kind, "text/plain") && (extension == ".md" || extension == ".markdown"):
@@ -48,6 +52,8 @@ func readLinks(content []byte, kind textKind) *document {
 		return d
 	case isMarkdown:
 		return readMarkdown(content)
+	case isJSON:
+		return readJSON(string(content))
 	}
 	return readPage(content)
 }
@@ -115,4 +121,94 @@ func readMarkdown(content []byte) *document {
 		add(strings.TrimRight(string(found), ".,;:!?*_"))
 	}
 	return d
+}
+
+var (
+	// addressed is the name of a value that is an address, even a relative one.
+	addressed = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:url|uri|href|link|src|endpoint|action|path)s?$|(?:Url|URL|Uri|URI|Href|Link|Src|Endpoint|Path)s?$`)
+	// filled is what a program puts a value in: /users/{id}.
+	filled = regexp.MustCompile(`\$?\{([^{}]*)\}`)
+)
+
+// maxJSONText bounds a text that may be an address.
+const maxJSONText = 2000
+
+// readJSON takes the texts that are addresses, and the names that are paths, as in the
+// description of an API. The texts are read one by one: several documents one after the
+// other, or one without its end, have theirs too.
+func readJSON(content string) *document {
+	d := &document{}
+	name := "" // of the value, or of the list that has it
+	known := map[string]bool{}
+	for i := 0; i < len(content); i++ {
+		if content[i] != '"' {
+			continue
+		}
+		end, escaped := i+1, false
+		for end < len(content) && content[end] != '"' {
+			if content[end] == '\\' {
+				escaped = true
+				end++
+			}
+			end++
+		}
+		if end >= len(content) {
+			break
+		}
+		text := content[i+1 : end]
+		i = end
+		if len(text) > maxJSONText {
+			text = ""
+		} else if escaped {
+			var plain string
+			if json.Unmarshal([]byte(`"`+text+`"`), &plain) != nil {
+				plain = ""
+			}
+			text = plain
+		}
+		next := skipBlank(content, end+1)
+		isName := next < len(content) && content[next] == ':'
+		if isName {
+			name = text
+		}
+		if text == "" || known[text] || isName && text[0] != '/' {
+			continue
+		}
+		link, found := jsonAddress(text, name)
+		if !found {
+			continue
+		}
+		if len(known) == maxAddresses {
+			d.left = true
+			break
+		}
+		known[text] = true
+		if link {
+			d.links = append(d.links, docLink{address: text})
+		} else {
+			d.texts = append(d.texts, mention{text: filled.ReplaceAllString(text, "${$1}")})
+		}
+	}
+	return d
+}
+
+// jsonAddress tells an address from another text. One that has a place for a value, or that
+// is relative to something not known, is only a likely one, and no link.
+func jsonAddress(text, name string) (link, ok bool) {
+	bare := text
+	if strings.Contains(text, "{") {
+		bare = filled.ReplaceAllString(text, "0")
+	}
+	if endOfAddress(bare) >= 0 {
+		return false, false
+	}
+	switch {
+	case strings.HasPrefix(text, "http://"), strings.HasPrefix(text, "https://"):
+		return bare == text, len(text) > len("https://")
+	case strings.HasPrefix(text, "/"):
+		return bare == text, rooted.MatchString(text) && !system.MatchString(text) && !strings.ContainsAny(bare, "()*")
+	case media.MatchString(text), strings.ContainsAny(strings.SplitN(bare, "?", 2)[0], ":,()*@;[]"), strings.HasPrefix(text, "."), !letters.MatchString(bare):
+		return false, false
+	}
+	return false, dynamic.MatchString(bare) || queried.MatchString(bare) || exposed.MatchString(bare) && strings.Contains(bare, "/") || strings.Contains(bare, "/") && addressed.MatchString(name)
 }
