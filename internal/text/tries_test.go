@@ -61,7 +61,7 @@ func TestSeriesAgainst(t *testing.T) {
 		Varying: []string{"line 4", "markup line 2"}, Unsure: true,
 	}})
 	for _, want := range []string{
-		"the reference, recorded on 2026-01-02 03:04 and not sent again:\ne2  ", "\nleft out of the groups, since it changes between two sends: line 4, markup line 2\n", "--noise makes better groups\n",
+		"the reference, recorded on 2026-01-02 03:04 and not sent again:\ne2  ", "\nleft out of the groups, since it changes between two sends: line 4, markup line 2\n", "\nmany answers are alone: if the page changes at each send, --noise in place of --against makes better groups",
 	} {
 		if !strings.Contains(got, want) || strings.Contains(got, "sent first") {
 			t.Errorf("no %q in\n%s", want, got)

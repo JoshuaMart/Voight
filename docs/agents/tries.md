@@ -40,7 +40,7 @@ Two answers are alike when they have the same status, type, headers, and body. H
 | A header that changes by itself | Two sends of the same request show which parts do: the original and the reference when nothing was edited, or the second send of `noise`. For `Location`, only `noise` does: an old original may have led elsewhere |
 | A body that was cut | It is like another cut one that starts with it, or that it starts with |
 | The page changes by itself | `noise` says what changes, and `learn` leaves it out. Pages up to 1 MB and 20 groups are compared line by line, and what is left of a line may only be the value |
-| The same, without `noise` | The original and the reference are two sends of one request when nothing was edited. The original is older, so only a number is left out, where the rest of its line is the same in both, and in the try. Anything else that changed since stays, and `Unsure` advises `noise`: a page that lost its session would else hide all |
+| The same, without `noise` | The original and the reference are two sends of one request when nothing was edited. The original is older, so only a number is left out, where the rest of its line is the same in both, and in the try. Anything else that changed since stays, and `Unsure` advises `noise`: a page that lost its session would else hide all. With `against` there is one answer only: `Unsure` is then said when several answers are alone in their group (`fewAlone`) |
 | Slow | A try that took three times the reference, and a second more, is marked: a blind injection often shows only there |
 
 The names of the tries are the caller's words, masked like the rest: a value put in a cookie is a secret once sent.

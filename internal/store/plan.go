@@ -18,6 +18,8 @@ type Plan struct {
 	Base int64
 	// As is the identity that the replay was asked as, or empty.
 	As string
+	// Changed is what the replay changed outside of its address, or empty.
+	Changed string
 	// Call is the call of an agent that made it, or 0.
 	Call int64
 	// Templates are the bytes of the sends before the names of secrets were

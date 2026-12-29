@@ -55,6 +55,7 @@ func (w *writer) links(l *service.Links, from int, more string) {
 	}
 	if len(l.Forms) > 0 {
 		var b strings.Builder
+		alike := 0
 		for i := range l.Forms {
 			f := &l.Forms[i]
 			fmt.Fprintf(&b, "%s  %s %s", seen(&f.Seen), one(f.Method), here(f.Address))
@@ -67,10 +68,14 @@ func (w *writer) links(l *service.Links, from int, more string) {
 			if f.Comment {
 				b.WriteString("  in a comment")
 			}
+			if f.Alike > 0 {
+				fmt.Fprintf(&b, "  and %d more with the same fields", f.Alike)
+				alike += f.Alike
+			}
 			b.WriteByte('\n')
 			fields(&b, f.Fields, f.MoreFields)
 		}
-		w.line("%s, NEVER for one that nobody sent:", plural(len(l.Forms)+l.MoreForms, "form"))
+		w.line("%s, NEVER for one that nobody sent:", plural(len(l.Forms)+alike+l.MoreForms, "form"))
 		w.data([]byte(b.String()))
 	}
 	if l.MoreForms > 0 {

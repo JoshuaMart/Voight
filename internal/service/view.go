@@ -42,16 +42,18 @@ type Exchange struct {
 	Sequence string `json:"sequence,omitzero" mask:"-"`
 	Base     string `json:"base,omitzero" mask:"-"` // the exchange it replays
 	// BasePath is the path of that one, when it is not the same.
-	BasePath string    `json:"base_path,omitzero"`
-	Actor    string    `json:"actor" mask:"-"`
-	At       time.Time `json:"at"`
-	Scheme   string    `json:"scheme" mask:"-"`
-	Host     string    `json:"host" mask:"-"`
-	Port     int       `json:"port"`
-	Method   string    `json:"method"`
-	Path     string    `json:"path"`
-	Status   int       `json:"status,omitzero"`
-	Type     string    `json:"type,omitzero"`
+	BasePath string `json:"base_path,omitzero"`
+	// Changed is what the replay changed outside of its address: "form a=1, without header b".
+	Changed string    `json:"changed,omitzero"`
+	Actor   string    `json:"actor" mask:"-"`
+	At      time.Time `json:"at"`
+	Scheme  string    `json:"scheme" mask:"-"`
+	Host    string    `json:"host" mask:"-"`
+	Port    int       `json:"port"`
+	Method  string    `json:"method"`
+	Path    string    `json:"path"`
+	Status  int       `json:"status,omitzero"`
+	Type    string    `json:"type,omitzero"`
 	// Outcome is "complete" for a whole response, else how it ended. It is
 	// "client-closed" when the browser left before the end, even if the target
 	// answered. Open is true while nothing ended it.
@@ -94,6 +96,7 @@ func newExchange(e store.Exchange) Exchange {
 		if v.Base = exchangeID(e.Base); e.BasePath != e.Path {
 			v.BasePath = e.BasePath
 		}
+		v.Changed = e.Changed
 	}
 	if e.Wait >= 0 {
 		wait := toMillis(e.Wait)

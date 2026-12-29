@@ -67,7 +67,8 @@ type Tries struct {
 	Stopped string `json:"stopped,omitzero"`
 	// Varying are the places left out of the groups, since they change between two sends of
 	// the reference. Unsure is true when the reference is not like the original in another
-	// way, and nothing says if that comes back at each send.
+	// way, and nothing says if that comes back at each send. With a recorded reference, it is
+	// true when several answers in a row are each alone in their group.
 	Varying []string `json:"varying,omitempty"`
 	Unsure  bool     `json:"unsure,omitzero"`
 	// WaitedMS is what the rate took.
@@ -482,6 +483,9 @@ func (g *grouper) alike(first, p *sample) (same bool, shown []string) {
 	return true, shown
 }
 
+// fewAlone are the groups of one try from which the page may change by itself.
+const fewAlone = 3
+
 const inPage = "the page"
 
 // changes reports whether two values of a header only differ where it changes by itself, as
@@ -679,6 +683,15 @@ func (g *grouper) sent(placed *edit.Placed, label string) string {
 // finish says what each group has that the reference has not.
 func (g *grouper) finish(ctx context.Context) error {
 	reference := g.pages[0]
+	if g.answer.Recorded {
+		alone := 0
+		for i, p := range g.pages {
+			if i > 0 && p.head == reference.head && len(g.answer.Groups[i].Tries) == 1 {
+				alone++
+			}
+		}
+		g.answer.Unsure = alone >= fewAlone
+	}
 	first, err := parseExchangeID(reference.exchange.ID)
 	if err != nil {
 		return nil // it was no request

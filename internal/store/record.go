@@ -74,7 +74,7 @@ func (r *Recording) ID() int64 { return r.sequence }
 
 func (r *Recording) begin(tx *sql.Tx) (err error) {
 	p, now := r.plan, r.clock.at(r.clock.base)
-	r.sequence, err = insert(tx, "INSERT INTO sequence (actor, at, scheme, host, port, base_id, call_id, sent_as) VALUES (?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?)", p.Actor, now, p.Scheme, p.Host, p.Port, p.Base, p.Call, p.As)
+	r.sequence, err = insert(tx, "INSERT INTO sequence (actor, at, scheme, host, port, base_id, call_id, sent_as, changed) VALUES (?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?, ?)", p.Actor, now, p.Scheme, p.Host, p.Port, p.Base, p.Call, p.As, p.Changed)
 	if err != nil {
 		return err
 	}
@@ -376,8 +376,8 @@ func (s *Store) Refuse(plan Plan, reason string) (int64, error) {
 	v := plan.saver()
 	err := s.update(func(tx *sql.Tx) (err error) {
 		now := v.clock.at(v.clock.base)
-		v.sequence, err = insert(tx, "INSERT INTO sequence (actor, at, ended_at, scheme, host, port, outcome, error, base_id, call_id, sent_as) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?)",
-			plan.Actor, now, now, plan.Scheme, plan.Host, plan.Port, OutcomeRefused, reason, plan.Base, plan.Call, plan.As)
+		v.sequence, err = insert(tx, "INSERT INTO sequence (actor, at, ended_at, scheme, host, port, outcome, error, base_id, call_id, sent_as, changed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0), nullif(?, 0), ?, ?)",
+			plan.Actor, now, now, plan.Scheme, plan.Host, plan.Port, OutcomeRefused, reason, plan.Base, plan.Call, plan.As, plan.Changed)
 		for _, c := range plan.Connections {
 			if err == nil {
 				err = v.saveUnsent(tx, nil, c, reason)

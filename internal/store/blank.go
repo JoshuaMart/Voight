@@ -90,6 +90,7 @@ var blanked = []struct{ table, key, column, cut string }{
 	{"exchange", "id", "unsent", "0"},
 	{"exchange", "id", "rules", "0"},
 	{"sequence", "id", "error", "0"},
+	{"sequence", "id", "changed", "0"},
 	{"exchange", "id", "reset", "0"},
 	{"connection", "id", "name", "0"},
 	{"connection", "id", "error", "0"},

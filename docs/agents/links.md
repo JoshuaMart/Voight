@@ -55,6 +55,8 @@ What the call sends is not read. A syntax tree gives it, at the cost of seconds 
 
 ## Fields
 
+The value of an option that is a path or a URL is a link too: a menu often goes somewhere through a script. Forms to the same place with the same fields are one, with their number.
+
 A form shows the value that a browser would send: the selected option, the text of an area. An unchecked box is listed and marked. A field that names its form by `form="id"` is listed there. Fields outside a form come apart, with the `<meta>` tags that hold a token against forged requests.
 
 `{{e412.field.NAME}}` puts such a value in a request: see [Identities](identities.md#placeholders). It leaves out what a browser would not send, comments included.
