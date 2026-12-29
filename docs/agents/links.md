@@ -40,7 +40,7 @@ The links to the host of the page come first, then those to other hosts in scope
 
 ## Scripts
 
-A script is searched, not understood: `readScript` keeps the texts that look like an address, by their form and by the call around them. They are a list apart, only likely.
+A script is searched, not understood: `readScript` keeps the texts that look like an address, by their form and by the call around them. They are a list apart, only likely. A folder, a name and a query with a value is an address without any call (`queried`).
 
 | Case | What is done |
 | --- | --- |

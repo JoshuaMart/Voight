@@ -23,6 +23,9 @@ type Asked struct {
 	// empty without one.
 	Request []byte
 	Listing bool // of HTTP/2
+	// Page is the number of the bytes of a short HTML page that a success gave, or 0: two
+	// exchanges with the same one got the same page.
+	Page int64
 }
 
 // paged is the end of a query on the exchanges e after one, in their order, at most limit,
@@ -53,7 +56,9 @@ func (s *Store) EachAsked(ctx context.Context, after int64, limit int, only []in
 		e.sequence_id IS NULL, coalesce(s.sent_as, ''), e.outcome IS NULL AND e.unsent = '',
 		e.unsent = '' AND (e.status <> 0 OR coalesce(q.complete AND q.ended_at IS NOT NULL, 0)), e.protocol = 'h2', coalesce(q.size, 0),
 		CASE WHEN q.start IS NOT NULL THEN `+sentOf("q.size")+`
-			ELSE (SELECT data FROM blob WHERE id = coalesce(q.listing_id, q.blob_id)) END
+			ELSE (SELECT data FROM blob WHERE id = coalesce(q.listing_id, q.blob_id)) END,
+		CASE WHEN e.status BETWEEN 200 AND 299 AND e.type LIKE '%html%' AND e.response_size BETWEEN 100 AND 65536
+			THEN coalesce((SELECT r.blob_id FROM response r WHERE r.exchange_id = e.id AND r.interim = 0), 0) ELSE 0 END
 		FROM exchange e LEFT JOIN request q ON q.exchange_id = e.id LEFT JOIN sequence s ON s.id = e.sequence_id WHERE `+where, args...)
 	if err != nil {
 		return 0, err
@@ -63,7 +68,7 @@ func (s *Store) EachAsked(ctx context.Context, after int64, limit int, only []in
 		var a Asked
 		var size int64
 		if err := rows.Scan(&a.ID, &a.Base, &a.Actor, &a.Scheme, &a.Host, &a.Port, &a.Method, &a.Path, &a.Status, &a.Type,
-			&a.Alone, &a.As, &a.Open, &a.Left, &a.Listing, &size, &a.Request); err != nil {
+			&a.Alone, &a.As, &a.Open, &a.Left, &a.Listing, &size, &a.Request, &a.Page); err != nil {
 			return count, err
 		}
 		if int64(len(a.Request)) < size {

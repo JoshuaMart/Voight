@@ -257,6 +257,11 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 			return nil, err
 		}
 	}
+	if recorded != nil {
+		if g.before, err = g.twinOf(kept, base, recorded); err != nil {
+			return nil, err
+		}
+	}
 	trouble := ""
 	if recorded == nil {
 		trouble = g.trouble(answer.Reference.Sequence, "the reference", r.KeepGoing)
@@ -362,8 +367,9 @@ var (
 	unsteady = []string{":status", "age", "connection", "content-length", "date", "keep-alive", "transfer-encoding"}
 	// ownValue are those with a value for each answer, or for each moment.
 	ownValue = []string{
-		"cf-ray", "expires", "last-modified", "nel", "report-to", "server-timing", "x-amz-cf-id", "x-amzn-requestid", "x-amzn-trace-id",
-		"x-correlation-id", "x-request-id", "x-runtime", "x-trace-id", "x-varnish",
+		"cf-ray", "expires", "last-modified", "nel", "report-to", "server-timing", "via", "x-amz-apigw-id", "x-amz-cf-id", "x-amz-id-2", "x-amz-request-id",
+		"x-amzn-remapped-date", "x-amzn-remapped-x-amzn-requestid", "x-amzn-remapped-x-forwarded-for", "x-amzn-requestid", "x-amzn-trace-id",
+		"x-correlation-id", "x-request-id", "x-runtime", "x-timer", "x-trace-id", "x-varnish",
 	}
 )
 
@@ -398,6 +404,43 @@ func (v *reader) recorded(ctx context.Context, name string) (*Sequence, error) {
 		return nil, invalid("not sent: %s has no response to compare with", name)
 	}
 	return &Sequence{Exchanges: []Answer{{Exchange: a.exchange}}}, nil
+}
+
+// twinOf is another answer to the very request of a recorded reference, or nil: the original,
+// or what one of the two replays. Both together say what changes by itself.
+func (g *grouper) twinOf(ctx context.Context, base store.Exchange, recorded *Sequence) (*sample, error) {
+	id, err := parseExchangeID(recorded.Exchanges[0].ID)
+	if err != nil {
+		return nil, err
+	}
+	e, err := g.store.Exchange(ctx, id)
+	if err != nil {
+		return nil, wrap(err, recorded.Exchanges[0].ID)
+	}
+	mine, err := g.whole(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range []int64{base.ID, e.Base, base.Base} {
+		if other == 0 || other == id {
+			continue
+		}
+		o, err := g.store.Exchange(ctx, other)
+		if err != nil {
+			return nil, wrap(err, exchangeID(other))
+		}
+		if o.Status == 0 || o.Scheme != e.Scheme || o.Host != e.Host || o.Port != e.Port || o.Protocol != e.Protocol {
+			continue
+		}
+		request, err := g.whole(ctx, other)
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(request.Bytes, mine.Bytes) {
+			return g.sampleOf(ctx, &Sequence{Exchanges: []Answer{{Exchange: newExchange(o)}}}, nil)
+		}
+	}
+	return nil, nil
 }
 
 // learn finds what changes by itself in the page of the reference. The second send of noise

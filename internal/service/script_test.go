@@ -46,6 +46,8 @@ func TestReadScript(t *testing.T) {
 		`t.match("/usr/share/gdal/x.csv","/dev/null","/tmp","/g","/","//","/*")`:                    "",
 		`["application/json","text/csv;charset=utf-8","image/svg+xml","DD/MM/YYYY","LAYERS/ADD"]`:   "",
 		`x="http://www.w3.org/2000/svg"; y="and/or"; z="menu.action"; w="a.b.c"; v="mailto:a@b.do"`: "",
+		"t.test(h)?\"mock/short.json\":`service/link/shorten${n}?url=${encodeURIComponent(t)}`":     "mock/short.json | service/link/shorten${n}?url=${encodeURIComponent(t)}",
+		`x="api/v2/list?page=2"; y="is it a/b?no"; z="either/or?"; w="a/b?c:d"; v="n/m?x==y"`:       "api/v2/list?page=2",
 		`"unfinished /a/b`:   "",
 		"`${a}${b}`+`${c}/`": "",
 	} {

@@ -34,6 +34,8 @@ var (
 	// query to be told from a name with a dot, such as "menu.action".
 	dynamic = regexp.MustCompile(`(?i)^[^?#]*[^?#/.]\.(?:php[0-9]?|cgi|jspx?|do|aspx?|asmx|ashx|cfm)(?:[?#;/]|$)`)
 	exposed = regexp.MustCompile(`(?i)^[^?#]*[^?#/.]\.(?:action|py|pl|rb|svc|json|xml|html?|txt|csv)(?:[?#;]|$)`)
+	// queried is a folder, a name, and a query with a value: code has no text like it.
+	queried = regexp.MustCompile(`^[A-Za-z0-9_.~%-]+(?:/[A-Za-z0-9_.~%-]+)+/?\?[A-Za-z_][A-Za-z0-9_.%\[\]-]*=`)
 	media   = regexp.MustCompile(`^(?:application|audio|font|image|message|model|multipart|text|video)/[a-z0-9.+-]+(?:[;,]|$)`)
 	letters = regexp.MustCompile(`[A-Za-z]{2}`)
 	small   = regexp.MustCompile(`[a-z]`)
@@ -180,7 +182,7 @@ func mentioned(text, before, after string) (m mention, ok bool) {
 		return m, false
 	case strings.Contains(strings.SplitN(bare, "?", 2)[0], ":"):
 		return m, false // another scheme
-	case dynamic.MatchString(bare):
+	case dynamic.MatchString(bare), queried.MatchString(bare):
 		return m, true
 	case exposed.MatchString(bare):
 		return m, call || strings.ContainsAny(bare, "/?")

@@ -720,6 +720,50 @@ func TestSitemapSetsProbesApart(t *testing.T) {
 	}
 }
 
+// A server may say with a 200 that nothing is there. Its page is known once two paths got
+// it, by its title: a page that asks to log in is the same everywhere too, and stays.
+func TestSitemapSetsApartPagesThatAreNotThere(t *testing.T) {
+	s := newTest(t)
+	filler := strings.Repeat("<p>some text</p>", 10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/account"):
+			fmt.Fprint(w, "<title>Log in</title>", filler)
+		case strings.HasPrefix(r.URL.Path, "/plot"):
+			fmt.Fprint(w, "<h1>Your plot</h1><p>image not found, error 404</p>", filler)
+		case r.URL.Path == "/real" && r.URL.Query().Get("id") == "1":
+			fmt.Fprint(w, "<title>Item 1</title>", filler)
+		default:
+			fmt.Fprint(w, "<title>Page not found - Lab</title><h1>Page not found</h1>", filler)
+		}
+	}))
+	t.Cleanup(server.Close)
+	apart := func(want string) {
+		t.Helper()
+		var all []string
+		for _, r := range mustMap(t, s, agent, SitemapRequest{Probed: true}).Routes {
+			all = append(all, fmt.Sprintf("%s %v", r.Path, r.Called[0].Statuses))
+		}
+		if got := strings.Join(all, ", "); got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
+	for _, path := range []string{"/account/a", "/account/b", "/plot/a", "/plot/b", "/real?id=1", "/real?id=2", "/real?id=3"} {
+		mustSend(t, s, SendRequest{URL: server.URL + path})
+	}
+	apart("")
+	mustSend(t, s, SendRequest{URL: server.URL + "/one"})
+	apart("/one map[200:1]")
+	mustSend(t, s, SendRequest{URL: server.URL + "/two?x=1"})
+	mustReplay(t, s, ReplayRequest{ID: "e5", Edits: edits(t, `{"op":"set","part":"path","value":"/three"}`)})
+	apart("/one map[200:1], /three map[200:1], /two map[200:1]")
+	m := mustMap(t, s, agent, SitemapRequest{})
+	if m.Coverage.Probed != 3 || m.Coverage.Routes != 5 {
+		t.Errorf("got %+v", m.Coverage)
+	}
+}
+
 // Who made a request goes by what tells an identity best, and is said when it is not known.
 func TestWhoMadeARequest(t *testing.T) {
 	s := newTest(t)

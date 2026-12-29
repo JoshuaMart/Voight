@@ -60,7 +60,7 @@ var tools = []tool{
 	{"sitemap", `List the routes seen, and what was not tried: routes never replayed, parameters sent with one value, identities that never called. A route has the id of any of its exchanges: give it for details. "Tried" says that another value was sent, never that it is safe.`, `{"type":"object","additionalProperties":false,"properties":{
 "id":{"type":"string"},
 "not_tried":{"enum":["route","parameter","identity"],"description":"with this left"},
-"probed":{"type":"boolean","description":"what tries made up, all 404 or 405"},
+"probed":{"type":"boolean","description":"what tries made up, none is there"},
 "as":{"type":"string","description":"tries of this identity"},
 "host":{"type":"string"},
 "path":{"type":"string","description":"a part: users/{id}"},

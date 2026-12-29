@@ -384,6 +384,45 @@ func TestTriesAgainstAPageThatChanges(t *testing.T) {
 	}
 }
 
+// The original of a recorded reference tells what changes by itself, when it is the same
+// request. A header that only numbers the answers does not count in any case.
+func TestTriesAgainstASecondSend(t *testing.T) {
+	s := newTest(t)
+	visits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visits++
+		w.Header().Set("X-Amz-Apigw-Id", fmt.Sprintf("JJZ9%dx", visits))
+		w.Header().Set("Via", fmt.Sprintf("1.1 node%d (cache)", visits))
+		if r.URL.Path == "/own" {
+			w.Header().Set("X-Node", fmt.Sprintf("n%d", visits))
+			fmt.Fprintf(w, "visit %d\n", visits)
+		}
+		if r.URL.Query().Get("q") == "7" {
+			fmt.Fprint(w, "seven")
+		} else {
+			fmt.Fprint(w, "nothing")
+		}
+	}))
+	t.Cleanup(server.Close)
+	first := mustSend(t, s, SendRequest{URL: server.URL + "/own?q=1"}).Exchanges[0].ID
+	again := mustReplay(t, s, ReplayRequest{ID: first}).Exchanges[0].ID
+	other := mustReplay(t, s, ReplayRequest{ID: first, Edits: edits(t, `{"op":"set","part":"query","name":"q","value":"55"}`)}).Exchanges[0].ID
+	plain := mustSend(t, s, SendRequest{URL: server.URL + "/plain?q=1"}).Exchanges[0].ID
+	for _, test := range []struct{ id, against, want string }{
+		{first, again, "same q=2 q=3 q=4 | 200 q=7"},
+		{again, first, "same q=2 q=3 q=4 | 200 q=7"},
+		{again, again, "same q=2 q=3 q=4 | 200 q=7"},
+		{first, other, "same | 200 q=2 | 200 q=3 | 200 q=4 | 200 q=7"}, // another request: nothing tells
+		{plain, plain, "same q=2 q=3 q=4 | 200 q=7"},
+	} {
+		sent := visits
+		r := mustReplay(t, s, ReplayRequest{ID: test.id, Against: test.against, Tries: []Try{values("query", "q", "2", "3", "4", "7")}})
+		if got := groupsOf(r.Tries); got != test.want || visits-sent != 4 {
+			t.Errorf("%s against %s: got %s, with %d sent", test.id, test.against, got, visits-sent)
+		}
+	}
+}
+
 // What names its own parameter makes no page that changes: no advice for one value each.
 func TestTriesThatNameTheirPlace(t *testing.T) {
 	s := newTest(t)

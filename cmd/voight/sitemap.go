@@ -25,7 +25,7 @@ func (c *cli) sitemap(ctx context.Context, flags *flag.FlagSet, args []string) e
 	var r service.SitemapRequest
 	flags.StringVar(&r.NotTried, "not-tried", "", "only the routes with `something` left: route when no replay tested it, parameter\n"+
 		"when nobody sent another value for one, identity when one never called it")
-	flags.BoolVar(&r.Probed, "probed", false, "only the paths and methods that tries made up, all answered 404 or 405: they are apart from the others")
+	flags.BoolVar(&r.Probed, "probed", false, "only the paths and methods that tries made up, all answered 404, 405, or a page that says so: they are apart from the others")
 	flags.StringVar(&r.As, "as", "", "count what was tried as this `identity` only, or as anonymous")
 	flags.StringVar(&r.Host, "host", "", "`host`, or *.lab.test for its subdomains")
 	flags.StringVar(&r.Path, "path", "", "a `part` of the path of the route, such as users/{id}")

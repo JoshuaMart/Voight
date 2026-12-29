@@ -72,11 +72,11 @@ type Changed struct {
 	Seen  int64
 }
 
-// add counts a call.
-func (r *Route) add(at int32, c *Call, path []string, original *compared) {
+// add counts a call. status is what its answer means: see [builder.status].
+func (r *Route) add(at int32, c *Call, status int, path []string, original *compared) {
 	r.calls = append(r.calls, at)
 	replay := c.Original != nil
-	if absent := c.Status == 404 || c.Status == 405; absent && (replay || c.Written) {
+	if absent := status == 404 || status == 405; absent && (replay || c.Written) {
 		r.absent = true
 	} else if absent || c.Status != 0 || !replay && !c.Written {
 		r.real = true
