@@ -171,7 +171,7 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 
 func newLinkReader(p *reader, view *sitemap.View) *linkReader {
 	return &linkReader{
-		reader: p, find: view.Finder(valueWord), known: map[string]int{}, refused: map[string]int{}, elsewhere: map[string]int{},
+		reader: p, view: view, calls: map[*sitemap.Route][]call{}, find: view.Finder(valueWord), known: map[string]int{}, refused: map[string]int{}, elsewhere: map[string]int{},
 		links: map[groupKey]*group{}, texts: map[groupKey]*group{}, seenLinks: map[string]*group{}, seenTexts: map[string]bool{}, static: map[string]bool{},
 	}
 }
@@ -240,6 +240,11 @@ type linkReader struct {
 	seenLinks    map[string]*group
 	seenTexts    map[string]bool
 	static       map[string]bool
+	view         *sitemap.View
+	calls        map[*sitemap.Route][]call // the last ones of some routes
+	// bases are the variables that hold an address in what was read last. Before a script is
+	// read, given are those of a page that has it.
+	bases, given map[string]string
 	by           string // the exchange that is read
 	// wanted keeps the addresses of some hosts, or of all when it is nil. The others in
 	// scope are counted in elsewhere.
@@ -267,6 +272,8 @@ type group struct {
 	by  string
 	// path is the one of the first address, and query the first address that has one.
 	path, query string
+	// completed is true for an address that a script puts together from two known parts.
+	completed bool
 }
 
 type groupKey struct {
@@ -461,10 +468,23 @@ func isAsset(name string) bool { return slices.Contains(assets, strings.ToLower(
 // after a value, is compared with the end of the routes: its start is not known.
 func (r *linkReader) code(v *Links, scripts []string) {
 	seen := r.seenTexts
+	var added []addition
+	r.bases = map[string]string{}
+	for name, address := range r.given {
+		r.bases[name] = address
+	}
 	for _, script := range scripts {
-		found, left := readScript(script)
-		v.CodeLeft = v.CodeLeft || left
-		for _, m := range found {
+		read := readScript(script)
+		v.CodeLeft = v.CodeLeft || read.left
+		added = append(added, read.added...)
+		for name, address := range read.bases {
+			if former, known := r.bases[name]; address == "" && known && former != "" {
+				r.bases[name] = ""
+			} else {
+				keepBase(r.bases, name, address)
+			}
+		}
+		for _, m := range read.found {
 			text := clean(m.text)
 			shown, host := text, scope.Host(r.page.Hostname())
 			target, query, _ := strings.Cut(inserted.ReplaceAllString(text, valueWord), "?")
@@ -519,6 +539,7 @@ func (r *linkReader) code(v *Links, scripts []string) {
 			}, host == scope.Host(r.page.Hostname()))
 		}
 	}
+	r.additions(v, added)
 }
 
 // show puts in an answer the groups that it has room for, the links first.

@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -10,8 +11,7 @@ import (
 
 func mentionsOf(script string) string {
 	var all []string
-	found, _ := readScript(script)
-	for _, m := range found {
+	for _, m := range readScript(script).found {
 		text := m.text
 		if m.before {
 			text = "+" + text
@@ -52,6 +52,41 @@ func TestReadScript(t *testing.T) {
 		"`${a}${b}`+`${c}/`": "",
 	} {
 		if got := mentionsOf(script); got != want {
+			t.Errorf("%s\ngot %s\nnot %s", script, got, want)
+		}
+	}
+}
+
+// What a script adds to a variable is told apart, with the variables that hold an address.
+func TestReadScriptAdditions(t *testing.T) {
+	for script, want := range map[string]string{
+		`var PAGE = "/cgi/show?doc=1"; get (PAGE + "&c=list&d=" + d, "")`:          "PAGE &c=list&d=+ called | PAGE=/cgi/show?doc=1",
+		`u = API + "?c=a"; p = p + "&mode=IR"; q("x" + f(1) + "&y=2")`:             "API ?c=a | p &mode=IR |  &y=2",
+		`get(app.page + '&c=list')`:                                                " &c=list called",
+		`a="/x/y"; a="/x/y"; b="/x/z"; b="/x/w"; c="/x/"+d; o.e="/x/v"`:            "a=/x/y b=",
+		`"&nbsp;" + "&copy=" ; x("?q=1"); y(z + "a&b=1"); w(z + "& c=1")`:          "",
+		`if (a == "/x/y") {} if (a != "/x/y") {} a >= "/x/y"; "/x/y" = 3; a: "/v"`: "",
+	} {
+		r := readScript(script)
+		var all []string
+		for _, a := range r.added {
+			text := a.name + " " + a.text
+			if a.after {
+				text += "+"
+			}
+			if a.called {
+				text += " called"
+			}
+			all = append(all, text)
+		}
+		var bases []string
+		for _, name := range slices.Sorted(maps.Keys(r.bases)) {
+			bases = append(bases, name+"="+r.bases[name])
+		}
+		if len(bases) > 0 {
+			all = append(all, strings.Join(bases, " "))
+		}
+		if got := strings.Join(all, " | "); got != want {
 			t.Errorf("%s\ngot %s\nnot %s", script, got, want)
 		}
 	}
@@ -122,7 +157,7 @@ func TestReadHostileScript(t *testing.T) {
 		"slashes": strings.Repeat(`"\/`, 1_500_000), "concat": strings.Repeat(".concat(", 600_000) + `"/a/b"`, "inserted": "`/a" + strings.Repeat("${a}", 1_000_000) + "`",
 	} {
 		start := time.Now()
-		_, left := readScript(script)
+		left := readScript(script).left
 		if took := time.Since(start); took > 10*time.Second {
 			t.Errorf("%s: %s", name, took)
 		}

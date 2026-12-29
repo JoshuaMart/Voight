@@ -645,6 +645,71 @@ func TestTriesReadEachGroupElsewhere(t *testing.T) {
 	}
 }
 
+// An answer may be the start of another one, to its last byte.
+func TestTriesOfAnAnswerThatStopsShort(t *testing.T) {
+	s := newTest(t)
+	start := "<p>the report</p>\n" + strings.Repeat("<div>an entry of it</div>\n", 60)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Query().Get("q") {
+		case "1":
+			fmt.Fprint(w, "<h1>nothing</h1>")
+		case "2":
+			fmt.Fprint(w, start)
+		case "3":
+			fmt.Fprint(w, start, "<p>and its end</p>")
+		case "4":
+			fmt.Fprint(w, start, " \n")
+		}
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/?q=1"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{values("query", "q", "2", "3", "4")}})
+	if len(r.Tries.Groups) != 4 || r.Tries.Late {
+		t.Fatalf("got %s", groupsOf(r.Tries))
+	}
+	for i, want := range []string{"an entry of it", "and its end", "an entry of it"} {
+		if body := r.Tries.Groups[i+1].Body; body == nil || !strings.Contains(*body.Content.Text, want) {
+			t.Errorf("group %d does not show %s: %+v", i+1, want, body)
+		}
+	}
+}
+
+// A long timeout leaves no time for a second try, and the answer says so.
+func TestTriesThatAreLate(t *testing.T) {
+	s := newTest(t)
+	url, _ := newProgram(t)
+	mustSend(t, s, SendRequest{URL: url + "/?month=12"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", TimeoutMS: 60_000, Tries: []Try{values("query", "month", "13", "14")}})
+	if r.Tries.Sent != 1 || !r.Tries.Late || r.Tries.Next == nil || *r.Tries.Next != 1 {
+		t.Errorf("got %+v", r.Tries)
+	}
+}
+
+// A program that writes its first bytes at once may still be slow.
+func TestTimeOfAWholeAnswer(t *testing.T) {
+	s := newTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "one ")
+		w.(http.Flusher).Flush()
+		if r.URL.Query().Get("q") == "2" {
+			time.Sleep(1300 * time.Millisecond)
+		}
+		fmt.Fprint(w, "two")
+	}))
+	t.Cleanup(server.Close)
+	if first := mustSend(t, s, SendRequest{URL: server.URL + "/?q=1"}).Exchanges[0]; first.WholeMS != nil {
+		t.Errorf("got %v and %v", *first.WaitMS, *first.WholeMS)
+	}
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{values("query", "q", "2", "3")}})
+	if got := groupsOf(r.Tries); got != "same q=2! q=3" {
+		t.Errorf("got %s", got)
+	}
+	if one := r.Tries.Groups[0].Tries[0]; one.WholeMS == nil || *one.WholeMS < 1300 || *one.WaitMS > 1000 {
+		t.Errorf("got %+v", one)
+	}
+}
+
 // With an exchange to compare with, only the values leave.
 func TestTriesAgainst(t *testing.T) {
 	s := newTest(t)

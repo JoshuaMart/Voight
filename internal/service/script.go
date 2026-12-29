@@ -14,7 +14,27 @@ type mention struct {
 	before, after bool
 }
 
+// An addition is a query that a script puts after a variable: PAGE + "&c=list".
+type addition struct {
+	name   string // of the variable, or empty when it is no plain one
+	text   string
+	after  bool // as for a mention
+	called bool // it starts an argument of a call
+}
+
+// scriptRead is what a script has.
+type scriptRead struct {
+	found []mention
+	added []addition
+	// bases are the variables that hold an address, each with it, or with nothing when it
+	// is not always the same.
+	bases map[string]string
+	left  bool // there was too much to read
+}
+
 const (
+	// maxAdded bounds the additions of a script, and its bases.
+	maxAdded = 500
 	// maxStrings bounds the texts of a script that are looked at, and maxString their length.
 	maxStrings = 200_000
 	maxString  = 300
@@ -48,6 +68,12 @@ var (
 	joined    = regexp.MustCompile(`(?:\+|\.concat\([^()]*,)\s*$`)
 	joins     = regexp.MustCompile(`^\s*(?:\+[^+]|\.concat\()`)
 	inserted  = regexp.MustCompile(`\$\{[^{}]*\}`)
+
+	queryPart = regexp.MustCompile(`^[?&][A-Za-z_][\w.\[\]%-]*=`)
+	addedTo   = regexp.MustCompile(`([\w$.\])]+)\s*\+$`)
+	argument  = regexp.MustCompile(`\(\s*[\w$.]+\s*\+$`)
+	plainName = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
+	assigned  = regexp.MustCompile(`(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*=$`)
 )
 
 // base is what may stand between a call and its address: base + "/users", or
@@ -57,32 +83,51 @@ const base = `(?:(?:[\w$.]+\s*\+|["']{2}\.concat\([\w$.]+,)\s*)?$`
 var unescapeScript = strings.NewReplacer(`\/`, `/`, `\u002F`, `/`, `\u002f`, `/`, `\u0026`, `&`, `\u003D`, `=`, `\u003d`, `=`)
 
 // readScript finds the addresses that a script has as texts, each one once for a method. It
-// does not run nor understand the script: these are likely ones. left is true when there
-// was too much to read.
-func readScript(script string) (found []mention, left bool) {
-	known, seen := map[mention]bool{}, 0
+// does not run nor understand the script: these are likely ones.
+func readScript(script string) (r scriptRead) {
+	known, adds, seen := map[mention]bool{}, map[addition]bool{}, 0
+	r.bases = map[string]string{}
 	for i := 0; i < len(script); i++ {
 		if !isQuote(script[i]) {
 			continue
 		}
 		text, end := stringAt(script, i+1)
-		if end < 0 || !strings.ContainsAny(text, "/?.") {
+		if end < 0 || !strings.ContainsAny(text, "/?.") && !strings.HasPrefix(text, "&") {
 			continue
 		}
 		if seen++; seen > maxStrings {
-			return found, true
+			r.left = true
+			return r
 		}
 		if strings.Contains(text, `\`) {
 			text = unescapeScript.Replace(text)
 		}
-		m, ok := mentioned(text, script[max(0, i-aroundCall):i], script[end:min(len(script), end+aroundOptions)])
-		if ok && !known[m] {
+		before, after := script[max(0, i-aroundCall):i], script[end:min(len(script), end+aroundOptions)]
+		if queryPart.MatchString(text) {
+			if a, ok := added(text, before, after); ok && !adds[a] && len(adds) < maxAdded {
+				adds[a] = true
+				r.added = append(r.added, a)
+			}
+			continue
+		}
+		m, ok := mentioned(text, before, after)
+		if !ok {
+			continue
+		}
+		if !m.before && !m.after {
+			if before = strings.TrimRight(before, " \t\r\n"); strings.HasSuffix(before, "=") {
+				if name := assigned.FindStringSubmatch(before); name != nil {
+					keepBase(r.bases, name[1], text)
+				}
+			}
+		}
+		if !known[m] {
 			known[m] = true
-			found = append(found, m)
+			r.found = append(r.found, m)
 		}
 	}
 	// One that a call has says more than the same one alone.
-	return slices.DeleteFunc(found, func(m mention) bool {
+	r.found = slices.DeleteFunc(r.found, func(m mention) bool {
 		if m.method != "" {
 			return false
 		}
@@ -93,7 +138,34 @@ func readScript(script string) (found []mention, left bool) {
 			}
 		}
 		return false
-	}), false
+	})
+	return r
+}
+
+// keepBase keeps the address of a variable, or that it has several.
+func keepBase(bases map[string]string, name, address string) {
+	if former, known := bases[name]; known && former != address {
+		bases[name] = ""
+	} else if known || len(bases) < maxAdded {
+		bases[name] = address
+	}
+}
+
+// added tells a query that is added to something.
+func added(text, before, after string) (a addition, ok bool) {
+	before = strings.TrimRight(before, " \t\r\n")
+	if !strings.HasSuffix(before, "+") {
+		return a, false
+	}
+	to := addedTo.FindStringSubmatch(before)
+	if to == nil {
+		return a, false
+	}
+	a = addition{text: text, after: joins.MatchString(after), called: argument.MatchString(before)}
+	if plainName.MatchString(to[1]) {
+		a.name = to[1]
+	}
+	return a, true
 }
 
 func isQuote(c byte) bool { return c == '"' || c == '\'' || c == '`' }

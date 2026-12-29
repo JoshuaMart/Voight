@@ -36,7 +36,7 @@ The links to the host of the page come first, then those to other hosts in scope
 | Kind, in this order | What it has |
 | --- | --- |
 | `form` | A form that nobody sent, or a `GET` one with a field that no request had |
-| `program` | An address with a query, an identifier, or the name of what a server runs (`program`) |
+| `program` | An address that a script puts together from a known variable, first. Then an address with a query, an identifier, or the name of what a server runs (`program`) |
 | `gone` | A link whose route only answered 404: a guess would not be there. `NOT THERE` says it in the links of a page too |
 | `text` | A text of a script, when no link has it |
 | `files` | The rest, by folder and extension. Scripts first: nobody read them |
@@ -68,6 +68,14 @@ A script is searched, not understood: `readScript` keeps the texts that look lik
 | A value stands for a segment | Only a parameter of a route takes it, so a route seen once may still read `NEVER` |
 | `'<a href="/x?id=' + id` | A text ends at any quote. The parts between two strings are tried too, since a quote in a regular expression would shift all that follows |
 | `./module`, `/usr/share/...`, `text/css`, `LAYERS/ADD`, XML namespaces | Left out: in a large bundle, most texts with a slash are one of these |
+
+### An address in two parts
+
+Many programs have one address and do something else for each value of a parameter: `PAGE + "&c=list"` (`added.go`). The route is then known, and says nothing.
+
+- The variable is that of the page, or, in `sitemap --named`, that of a page that has the script. One with two addresses is not known.
+- The address is compared by its values, with the queries and the forms of the last requests of the route (`closest`): `e12 NEVER WITH c=list`. A replay is compared by its query only.
+- When the variable is not known, the query is listed as `...&c=list`, and only when it starts an argument of a call. The other ones are most often the fields of one form, added one by one.
 
 What the call sends is not read. A syntax tree gives it, at the cost of seconds and gigabytes on a large bundle: for that, save the body with `--body --out` and give it to a tool made for it.
 

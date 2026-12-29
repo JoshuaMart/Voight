@@ -23,6 +23,8 @@ export interface Exchange {
 	request_size: number;
 	response_size: number;
 	wait_ms?: number;
+	/** To the end of the response, when it is far from `wait_ms`. */
+	whole_ms?: number;
 	tags?: string[];
 	rules?: string[];
 	callbacks?: Record<string, number>;

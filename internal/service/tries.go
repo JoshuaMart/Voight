@@ -70,6 +70,9 @@ type Tries struct {
 	// that is its length or its time.
 	Next    *int   `json:"next,omitzero"`
 	Stopped string `json:"stopped,omitzero"`
+	// Late is true when the time of the call ended it: a try only starts while its whole
+	// timeout still fits.
+	Late bool `json:"late,omitzero"`
 	// Varying are the places left out of the groups, since they change between two sends of
 	// the reference. Unsure is true when the reference is not like the original in another
 	// way, and nothing says if that comes back at each send. With a recorded reference, it is
@@ -112,7 +115,9 @@ type Tried struct {
 	Shown []string `json:"shown,omitempty"`
 	// Edited says the same of the values of the edits, when the tries are other paths.
 	Edited []string `json:"edited,omitempty"`
-	WaitMS *float64 `json:"wait_ms,omitzero"`
+	// WaitMS and WholeMS are as in an [Exchange].
+	WaitMS  *float64 `json:"wait_ms,omitzero"`
+	WholeMS *float64 `json:"whole_ms,omitzero"`
 	// Slow is true when it took far longer than the reference.
 	Slow bool `json:"slow,omitzero"`
 }
@@ -288,13 +293,14 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 		}
 		what := fmt.Sprintf("try %d (%s)", at, label)
 		if at > r.From { // the first one always leaves: the next call would be no faster
-			if !time.Now().Before(until) {
+			if answer.Late = !time.Now().Before(until); answer.Late {
 				break
 			}
 			one.how.until = until
 		}
 		sent, err := send(one)
 		if errors.Is(err, errLate) {
+			answer.Late = true
 			break
 		}
 		if known, ok := errors.AsType[*Error](err); err != nil && !(ok && known.left) {
@@ -939,12 +945,12 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 	if label == "" {
 		return nil
 	}
-	t := Tried{ID: p.exchange.ID, Value: label, Sent: g.sent(placed, label), Echoed: echoed, Shown: shown, WaitMS: p.exchange.WaitMS}
+	t := Tried{ID: p.exchange.ID, Value: label, Sent: g.sent(placed, label), Echoed: echoed, Shown: shown, WaitMS: p.exchange.WaitMS, WholeMS: p.exchange.WholeMS}
 	if place == "" {
 		t.Edited = g.edited(p)
 	}
-	if usual := g.pages[0].exchange.WaitMS; usual != nil && t.WaitMS != nil {
-		t.Slow = *t.WaitMS >= *usual+1000 && *t.WaitMS >= *usual*3
+	if usual, took := g.pages[0].exchange.took(), p.exchange.took(); usual != nil && took != nil {
+		t.Slow = *took >= *usual+1000 && *took >= *usual*3
 	}
 	g.answer.Groups[at].Tries = append(g.answer.Groups[at].Tries, t)
 	return nil
@@ -1061,6 +1067,9 @@ func (g *grouper) alikeUntil(i, among int, content []byte) int {
 func readFrom(content []byte, text, same int) int {
 	if same-text <= groupExcerpt-before/2 {
 		return text
+	}
+	if len(bytes.TrimSpace(content[same:])) == 0 { // it ends where the other goes on
+		return max(text, len(content)-groupExcerpt)
 	}
 	// From the start of its line, or of its element.
 	near := max(0, same-groupExcerpt/2)

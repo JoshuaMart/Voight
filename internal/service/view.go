@@ -72,7 +72,10 @@ type Exchange struct {
 	ResponseSize int64  `json:"response_size"` // of the body, as received
 	// WaitMS is from the last byte sent to the first received.
 	WaitMS *float64 `json:"wait_ms,omitzero"`
-	Tags   []string `json:"tags,omitempty"`
+	// WholeMS is from the last byte sent to the end of the response, when it is far from
+	// WaitMS: a program may write its first bytes long before it is done.
+	WholeMS *float64 `json:"whole_ms,omitzero"`
+	Tags    []string `json:"tags,omitempty"`
 	// Rules is what those of the proxy did, one sentence each.
 	Rules []string `json:"rules,omitempty"`
 	// Callbacks counts by type what the hooks of the request received so far.
@@ -101,8 +104,19 @@ func newExchange(e store.Exchange) Exchange {
 	if e.Wait >= 0 {
 		wait := toMillis(e.Wait)
 		v.WaitMS = &wait
+		if whole := toMillis(e.Whole); whole >= wait+500 && whole >= wait*1.5 {
+			v.WholeMS = &whole
+		}
 	}
 	return v
+}
+
+// took is how long the answer of an exchange took, to its last byte.
+func (e *Exchange) took() *float64 {
+	if e.WholeMS != nil {
+		return e.WholeMS
+	}
+	return e.WaitMS
 }
 
 // A Notice is an anomaly in a message.
