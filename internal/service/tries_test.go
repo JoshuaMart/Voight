@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JoshuaMart/voight/internal/edit"
 	"github.com/JoshuaMart/voight/internal/hookd/hookdtest"
 )
 
@@ -82,7 +83,7 @@ func values(part, name string, all ...string) Try {
 }
 
 // groupsOf writes the groups in short: the status, then the values, with * for one that
-// the answer shows and ! for a slow one.
+// the answer shows, ~ for one that it may show by chance, and ! for a slow one.
 func groupsOf(t *Tries) string {
 	var all []string
 	for _, g := range t.Groups {
@@ -92,7 +93,9 @@ func groupsOf(t *Tries) string {
 		}
 		for _, one := range g.Tries {
 			text += " " + one.Value
-			if len(one.Shown) > 0 {
+			if len(one.Shown) > 0 && strings.HasSuffix(one.Shown[len(one.Shown)-1], byChance) {
+				text += "~"
+			} else if len(one.Shown) > 0 {
 				text += "*"
 			}
 			if one.Slow {
@@ -117,7 +120,7 @@ func TestTries(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	found := r.Tries
-	if got, want := groupsOf(found), "same month={}zq month=slow! site={}zq* site=<b>* site=..* | 200 month=13 month=14* | 500 month=99 | 302 month=away | 200 month=split"; got != want {
+	if got, want := groupsOf(found), "same month={}zq month=slow! site={}zq* site=<b>* site=..* | 200 month=13~ month=14* | 500 month=99 | 302 month=away | 200 month=split"; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	if found.Total != 10 || found.Sent != 10 || found.Next != nil || found.Stopped != "" || r.Sequence != nil || found.Reference.Exchanges[0].ID != "e2" {
@@ -155,7 +158,7 @@ func TestTriesEnd(t *testing.T) {
 	}
 	asked()
 	r = mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try, KeepGoing: true})
-	if got := groupsOf(r.Tries); got != "same | 200 month=13 month=13 | 0 month=cut | 500 month=99 | 503 month=busy" || r.Tries.Next != nil {
+	if got := groupsOf(r.Tries); got != "same | 200 month=13~ month=13~ | 0 month=cut | 500 month=99 | 503 month=busy" || r.Tries.Next != nil {
 		t.Errorf("got %s", got)
 	}
 	// The host that the project stops ends it, whatever the caller said.
@@ -207,6 +210,9 @@ func TestTriesErrors(t *testing.T) {
 		{ReplayRequest{Tries: good, From: 1}, "from goes from 0 to 0"},
 		{ReplayRequest{Tries: good, From: -1}, "0 or after"},
 		{ReplayRequest{From: 1}, `go with "tries"`},
+		{ReplayRequest{Against: "e1"}, `go with "tries"`},
+		{ReplayRequest{Tries: good, Against: "e1", Noise: true}, "give one"},
+		{ReplayRequest{Tries: good, Against: "x"}, "x"},
 		{ReplayRequest{Tries: good, As: []string{"bob", "anonymous"}}, "one identity"},
 		{ReplayRequest{Tries: good, Raw: &raw}, "raw bytes"},
 		{ReplayRequest{Tries: good, Responses: 2}, "one response"},
@@ -231,11 +237,91 @@ func TestTriesWithNoise(t *testing.T) {
 	url, _ := newProgram(t)
 	mustSend(t, s, SendRequest{URL: url + "/?month=12&site=a&changing=1"})
 	try := []Try{values("query", "changing", "2", "3"), values("query", "month", "13")}
-	if got := groupsOf(mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try}).Tries); strings.Count(got, "|") != 3 {
+	if got := groupsOf(mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try, Noise: true}).Tries); got != "same changing=2 changing=3 | 200 month=13~" {
 		t.Errorf("got %s", got)
 	}
-	if got := groupsOf(mustReplay(t, s, ReplayRequest{ID: "e1", Tries: try, Noise: true}).Tries); got != "same changing=2 changing=3 | 200 month=13" {
-		t.Errorf("got %s", got)
+}
+
+// A number that is not the one of the original does not make a group of each try. Anything
+// else that changed since is shown, and never left out.
+func TestTriesKnowTheOriginal(t *testing.T) {
+	s := newTest(t)
+	visits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visits++
+		w.Header().Set("Content-Type", "text/html")
+		q := r.URL.Query().Get("q")
+		state := "closed"
+		if visits == 1 || q == "open" {
+			state = "open"
+		}
+		role := "user"
+		if q == "admin" {
+			role = "admin"
+		}
+		fmt.Fprintf(w, "<p>visit %d</p>\n<p>level %s 1</p>\n<i title=%q>x</i>\n", visits, role, q)
+		if r.URL.Path == "/door" {
+			fmt.Fprintf(w, "<p>the door is %s</p>\n", state)
+		}
+		if r.URL.Path == "/form" {
+			fmt.Fprintf(w, "<input name=csrf value=%x>\n", visits*7919+1000003)
+		}
+	}))
+	t.Cleanup(server.Close)
+	series := func(path string) *Tries {
+		visits = 0
+		id := mustSend(t, s, SendRequest{URL: server.URL + path + "?q=first"}).Exchanges[0].ID
+		return mustReplay(t, s, ReplayRequest{ID: id, Tries: []Try{values("query", "q", "second", "third", "admin", "open")}}).Tries
+	}
+	for path, want := range map[string]string{
+		"/":     "same q=second* q=third* q=open* | 200 q=admin* [line 1] false",
+		"/door": "same q=second* q=third* | 200 q=admin* | 200 q=open* [line 1] true",
+		"/form": "same | 200 q=second* | 200 q=third* | 200 q=admin* | 200 q=open* [] true",
+	} {
+		found := series(path)
+		if got := fmt.Sprintf("%s %v %v", groupsOf(found), found.Varying, found.Unsure); got != want {
+			t.Errorf("%s:\ngot  %s\nwant %s", path, got, want)
+		}
+	}
+}
+
+// With an exchange to compare with, only the values leave.
+func TestTriesAgainst(t *testing.T) {
+	s := newTest(t)
+	url, asked := newProgram(t)
+	mustSend(t, s, SendRequest{URL: url + "/?month=12&site=GSFC"})
+	mustSend(t, s, SendRequest{URL: url + "/?month=13&site=GSFC"})
+	asked()
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Against: "e2", Tries: []Try{values("query", "month", "13", "14", "{}zq")}})
+	if got, want := asked(), "month=13&site=GSFC month=14&site=GSFC month=12zq&site=GSFC"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	found := r.Tries
+	if got := groupsOf(found); got != "same month=13 | 200 month=14~ | 200 month={}zq" || !found.Recorded || found.Reference.Exchanges[0].ID != "e2" || found.Sent != 3 {
+		t.Errorf("got %s, %+v", got, found)
+	}
+	// An exchange without an answer is no base, and nothing leaves.
+	if _, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", Edits: []edit.Edit{{Op: "set", Part: "query", Name: "month", Value: jsontext.Value(`"cut"`)}}}); err != nil {
+		t.Fatal(err)
+	}
+	asked()
+	_, err := s.Replay(t.Context(), agent, ReplayRequest{ID: "e1", Against: "e6", Tries: []Try{values("query", "month", "13")}})
+	if kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "e6 has no response") || asked() != "" {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestStandsAlone(t *testing.T) {
+	for _, test := range []struct {
+		text, value string
+		want        bool
+	}{
+		{"month 13, bad", "13", true}, {"13", "13", true}, {"2013 130 a13", "13", false}, {"2013 13", "13", true},
+		{"<a href=../x>", "..", true}, {"wait...", "..", false}, {"é13", "13", false}, {"x=-1;", "-1", true}, {"", "13", false},
+	} {
+		if got := standsAlone([]byte(test.text), []byte(test.value)); got != test.want {
+			t.Errorf("%q in %q: %v", test.value, test.text, got)
+		}
 	}
 }
 

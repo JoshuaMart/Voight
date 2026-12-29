@@ -111,8 +111,9 @@ the original was sent again as e3, and what changes by itself is left out: a, b,
 		", same body\n": {SameBody: true, How: compare.ByByte},
 		"\nthe bodies differ, and are not text\n": {How: compare.ByByte},
 		"\nthe bodies have nothing in common\n":   {How: compare.Unlike},
-		"\nnothing else differs than what changes by itself\nthe original was sent again as e3, and nothing was left out\n": {How: compare.ByPath, NoiseFrom: "e3"},
-		"\nnothing else differs than what changes by itself\nno second answer\n":                                            {How: compare.ByPath, NoNoise: "no second answer"},
+		"\nthe markup of the page differs too, in 8 places\ncut: 9 of 9 differences left, read on with: compare e1 e2 --from 0\n": {How: compare.ByText, Count: 9, Markup: 8},
+		"\nnothing else differs than what changes by itself\nthe original was sent again as e3, and nothing was left out\n":       {How: compare.ByPath, NoiseFrom: "e3"},
+		"\nnothing else differs than what changes by itself\nno second answer\n":                                                  {How: compare.ByPath, NoNoise: "no second answer"},
 	} {
 		c.Before, c.After = before, twin
 		same(t, Comparison(&c), lines+want)

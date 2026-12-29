@@ -53,7 +53,9 @@ var callTime = 58 * time.Second
 // Tries are what a series found: the answers in groups, and not one by one.
 type Tries struct {
 	// Reference is the request with the edits, sent first: the others are compared with it.
+	// When Recorded is true, it is the exchange that the call named, and nothing was sent.
 	Reference *Replay `json:"reference"`
+	Recorded  bool    `json:"recorded,omitzero"`
 	// Total counts the values given, and Sent the tries that left in this call.
 	Total int `json:"total"`
 	Sent  int `json:"sent"`
@@ -63,6 +65,11 @@ type Tries struct {
 	// that is its length or its time.
 	Next    *int   `json:"next,omitzero"`
 	Stopped string `json:"stopped,omitzero"`
+	// Varying are the places left out of the groups, since they change between two sends of
+	// the reference. Unsure is true when the reference is not like the original in another
+	// way, and nothing says if that comes back at each send.
+	Varying []string `json:"varying,omitempty"`
+	Unsure  bool     `json:"unsure,omitzero"`
 	// WaitedMS is what the rate took.
 	WaitedMS float64 `json:"waited_ms,omitzero"`
 }
@@ -86,7 +93,8 @@ type TryGroup struct {
 type Tried struct {
 	ID    string `json:"id" mask:"-"`
 	Value string `json:"value"` // with its place: "month=13", "header X-Role=admin"
-	// Shown says where the answer has the value sent: "the page", "the header location".
+	// Shown says where the answer has the value sent: "the page", "the header location". A
+	// short one may be there by chance, and it says so.
 	Shown  []string `json:"shown,omitempty"`
 	WaitMS *float64 `json:"wait_ms,omitzero"`
 	// Slow is true when it took far longer than the reference.
@@ -98,8 +106,8 @@ func (r *ReplayRequest) checkTries() error {
 	switch {
 	case r.From < 0:
 		return invalid("the first try is 0 or after")
-	case len(r.Tries) == 0 && (r.KeepGoing || r.From > 0):
-		return invalid(`"keep_going" and "from" go with "tries"`)
+	case len(r.Tries) == 0 && (r.KeepGoing || r.From > 0 || r.Against != ""):
+		return invalid(`"keep_going", "from" and "against" go with "tries"`)
 	case len(r.Tries) == 0:
 		return nil
 	case r.Raw != nil:
@@ -108,6 +116,8 @@ func (r *ReplayRequest) checkTries() error {
 		return invalid("a series is sent as one identity: make a call for each")
 	case r.Responses > 1:
 		return invalid("a try has one response")
+	case r.Against != "" && r.Noise:
+		return invalid(`"noise" sends the reference twice, and "against" does not send it: give one`)
 	}
 	return nil
 }
@@ -175,6 +185,12 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 	if err != nil {
 		return nil, err
 	}
+	var recorded *Sequence
+	if r.Against != "" {
+		if recorded, err = v.recorded(ctx, r.Against); err != nil {
+			return nil, err
+		}
+	}
 	next := make([]*prepared, 0, last-r.From)
 	for i := r.From; i < last; i++ {
 		one, err := ready(&edits[i])
@@ -196,12 +212,16 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 		return sent, err
 	}
 	answer.Reference = &Replay{As: reference.applied, Lost: reference.lost}
-	if answer.Reference.Sequence, err = send(reference); err != nil {
-		return nil, err
-	}
 	kept := context.WithoutCancel(caller) // what was sent is told, even to a caller that left
-	if err := v.explain(kept, answer.Reference, base, "", 1); err != nil {
-		return nil, err
+	if recorded != nil {
+		answer.Reference.Sequence, answer.Recorded = recorded, true
+	} else {
+		if answer.Reference.Sequence, err = send(reference); err != nil {
+			return nil, err
+		}
+		if err := v.explain(kept, answer.Reference, base, "", 1); err != nil {
+			return nil, err
+		}
 	}
 	timeout := defaultReadTimeout
 	if r.TimeoutMS > 0 {
@@ -210,13 +230,16 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 	end := started.Add(callTime)
 	until := end.Add(-max(timeout, minOpening) - timeout)
 	g := &grouper{reader: v, answer: answer, end: end}
-	if len(r.Edits) == 0 && as == "" && r.Target == nil && reference.protocol == base.Protocol {
+	if recorded == nil && len(r.Edits) == 0 && as == "" && r.Target == nil && reference.protocol == base.Protocol {
 		// The original is the same request, sent another day.
-		if g.before, err = v.headersOf(kept, base.ID); err != nil {
+		if g.before, err = g.sampleOf(kept, &Sequence{Exchanges: []Answer{{Exchange: newExchange(base)}}}, nil); err != nil {
 			return nil, err
 		}
 	}
-	trouble := g.trouble(answer.Reference.Sequence, "the reference", r.KeepGoing)
+	trouble := ""
+	if recorded == nil {
+		trouble = g.trouble(answer.Reference.Sequence, "the reference", r.KeepGoing)
+	}
 	if trouble == "" && r.Noise {
 		const what = "the second send of the reference"
 		if second, err := send(reference); err != nil {
@@ -230,6 +253,7 @@ func (s *Service) tries(ctx, caller context.Context, v *reader, actor string, r 
 	if err := g.add(kept, answer.Reference.Sequence, nil, ""); err != nil {
 		return nil, err
 	}
+	g.learn()
 	at := r.From
 	for ; at < last && trouble == ""; at++ {
 		one, label := next[at-r.From], labelOf(&edits[at])
@@ -280,9 +304,13 @@ type grouper struct {
 	answer *Tries
 	pages  []*sample // one for each group, its first one
 	noise  *sample   // the reference sent again, if asked
-	before map[string]string
-	kept   int
-	end    time.Time
+	before *sample   // the original, when the reference is the same request
+	// varying is what changes by itself in the body of the reference. When only the original
+	// tells it, numbers is true: nothing else than numbers is there.
+	varying *compare.Result
+	numbers bool
+	kept    int
+	end     time.Time
 }
 
 // trouble says why the series ends after an answer, or is empty. A host that the project
@@ -326,13 +354,42 @@ func steadyHeaders(m *message) map[string]string {
 	return all
 }
 
-// headersOf are those of a recorded answer, or nil without one.
-func (v *reader) headersOf(ctx context.Context, id int64) (map[string]string, error) {
-	a, err := v.answered(ctx, id)
-	if err != nil || a == nil {
+// recorded is an exchange in place of a reference that was sent.
+func (v *reader) recorded(ctx context.Context, name string) (*Sequence, error) {
+	id, err := parseExchangeID(name)
+	if err != nil {
 		return nil, err
 	}
-	return steadyHeaders(a.message), nil
+	a, err := v.answered(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if a == nil {
+		return nil, invalid("not sent: %s has no response to compare with", name)
+	}
+	return &Sequence{Exchanges: []Answer{{Exchange: a.exchange}}}, nil
+}
+
+// learn finds what changes by itself in the page of the reference. The second send of noise
+// tells it whole. The original is older, and the page may have changed for good since: only
+// a number is then left out, where the rest of its line is the same.
+func (g *grouper) learn() {
+	first, again := g.pages[0], g.noise
+	if again == nil {
+		again, g.numbers = g.before, true
+	}
+	if again == nil || again.head != first.head || again.hash == first.hash || max(len(first.body.Content), len(again.body.Content)) > maxNoisyBytes {
+		return
+	}
+	all := compare.Bodies(first.body, again.body, g.compared)
+	if g.numbers {
+		var rest compare.Result
+		all, rest = all.Numbers()
+		g.answer.Unsure = len(rest.Differences) > 0 || len(all.Differences) == 0
+	}
+	if len(all.Differences) > 0 {
+		g.varying = &all
+	}
 }
 
 func (g *grouper) sampleOf(ctx context.Context, sent *Sequence, placed *edit.Placed) (*sample, error) {
@@ -388,12 +445,31 @@ func (g *grouper) alike(first, p *sample) (same bool, shown []string) {
 		return true, shown
 	case echoes(a, b, other, sent):
 		return true, append(shown, inPage)
-	case g.noise == nil || len(a) > maxNoisyBytes || len(b) > maxNoisyBytes || time.Now().After(g.end):
+	case g.varying == nil || len(a) > maxNoisyBytes || len(b) > maxNoisyBytes || time.Now().After(g.end):
 		return false, nil
 	}
-	noise := compare.Bodies(g.pages[0].body, g.noise.body, g.compared)
-	left, masked := compare.Bodies(first.body, p.body, g.compared).Without(noise)
-	return len(masked) > 0 && len(left.Differences) == 0, shown
+	all, rest := compare.Bodies(first.body, p.body, g.compared), compare.Result{}
+	if g.numbers {
+		all, rest = all.Numbers()
+	}
+	left, masked := all.Without(*g.varying)
+	if len(masked) == 0 {
+		return false, nil
+	}
+	for _, d := range slices.Concat(left.Differences, rest.Differences) {
+		if one, two := d.Sides(); !echoes([]byte(one), []byte(two), other, sent) {
+			return false, nil
+		}
+		if !slices.Contains(shown, inPage) {
+			shown = append(shown, inPage)
+		}
+	}
+	if len(g.answer.Varying) == 0 {
+		for _, d := range g.varying.Differences {
+			g.answer.Varying = append(g.answer.Varying, d.Where)
+		}
+	}
+	return true, shown
 }
 
 const inPage = "the page"
@@ -402,11 +478,14 @@ const inPage = "the page"
 // two sends of the same request show. The original may be old: it says nothing of where a
 // redirection leads.
 func (g *grouper) changes(name, a, b string) bool {
-	like := func(again map[string]string) bool {
-		one, two := g.pages[0].headers[name], again[name]
+	like := func(again *sample) bool {
+		if again == nil {
+			return false
+		}
+		one, two := g.pages[0].headers[name], again.headers[name]
 		return one != two && two != "" && steadyParts(one, two, a, name) && steadyParts(one, two, b, name)
 	}
-	return g.noise != nil && like(g.noise.headers) || name != locationHeader && like(g.before)
+	return like(g.noise) || name != locationHeader && like(g.before)
 }
 
 // steadyParts reports whether a value has the parts that two others have both. When these
@@ -443,27 +522,59 @@ func (g *grouper) values(first, p *sample) (sent, other [][]byte) {
 	return sent, other
 }
 
-// shows says where an answer has the value sent, more often than that of the reference.
+// shows says where an answer has the value sent, more often than that of the reference. A
+// short value is often there by chance: it counts where it stands alone, and the reference
+// has none.
 func (g *grouper) shows(p *sample) (all []string) {
 	if p.placed == nil || !p.placed.Known {
 		return nil
 	}
 	reference := g.pages[0]
 	_, sent := p.placed.Shown()
-	more := func(before, after []byte) bool {
-		return slices.ContainsFunc(sent, func(value []byte) bool {
-			return len(value) >= minReflected && bytes.Count(after, value) > bytes.Count(before, value)
-		})
-	}
-	for _, name := range slices.Sorted(maps.Keys(p.headers)) {
-		if more([]byte(reference.headers[name]), []byte(p.headers[name])) {
-			all = append(all, "the header "+name)
+	look := func(place string, before, after []byte) {
+		short := false
+		for _, value := range sent {
+			switch {
+			case len(value) >= minReflected && bytes.Count(after, value) > bytes.Count(before, value):
+				all = append(all, place)
+				return
+			case len(value) > 1 && len(value) < minReflected:
+				short = short || standsAlone(after, value) && !standsAlone(before, value)
+			}
+		}
+		if short {
+			all = append(all, place+byChance)
 		}
 	}
-	if more(reference.body.Content, p.body.Content) {
-		all = append(all, inPage)
+	for _, name := range slices.Sorted(maps.Keys(p.headers)) {
+		if !slices.Contains(ownValue, name) {
+			look("the header "+name, []byte(reference.headers[name]), []byte(p.headers[name]))
+		}
 	}
+	look(inPage, reference.body.Content, p.body.Content)
 	return all
+}
+
+const byChance = " (short, so maybe by chance)"
+
+// standsAlone reports whether a text has a value that is no part of a longer word or
+// number, nor of a longer run of the same sign.
+func standsAlone(text, value []byte) bool {
+	word := func(c byte) bool {
+		return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= utf8.RuneSelf
+	}
+	joined := func(edge, beside byte) bool { return edge == beside || word(edge) && word(beside) }
+	for from := 0; ; {
+		at := bytes.Index(text[from:], value)
+		if at < 0 {
+			return false
+		}
+		start, end := from+at, from+at+len(value)
+		if (start == 0 || !joined(value[0], text[start-1])) && (end == len(text) || !joined(value[len(value)-1], text[end])) {
+			return true
+		}
+		from = start + 1
+	}
 }
 
 // echoes reports whether two texts are the same but for a value, which each one shows in
@@ -503,7 +614,7 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 	}
 	at, shown := -1, []string(nil)
 	for i, first := range g.pages {
-		if g.noise != nil && i >= maxNoisyGroups && first.hash != p.hash {
+		if g.varying != nil && i >= maxNoisyGroups && first.hash != p.hash {
 			continue
 		}
 		var same bool
@@ -517,7 +628,7 @@ func (g *grouper) add(ctx context.Context, sent *Sequence, placed *edit.Placed, 
 	}
 	if label != "" {
 		for _, place := range g.shows(p) {
-			if !slices.Contains(shown, place) {
+			if !slices.Contains(shown, strings.TrimSuffix(place, byChance)) {
 				shown = append(shown, place)
 			}
 		}

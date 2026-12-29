@@ -121,6 +121,7 @@ func (c *cli) replay(ctx context.Context, flags *flag.FlagSet, args []string) er
 	flags.Var(tried{&r.Tries}, "try", "`part:name=value` to try alone, may be repeated")
 	flags.IntVar(&r.From, "from", 0, "first `try` to send, from 0, to go on with a series")
 	flags.BoolVar(&r.KeepGoing, "keep-going", false, "do not end a series at no answer or a 429, 502, 503 or 504")
+	flags.StringVar(&r.Against, "against", "", "`exchange` to compare a series with, in place of a new send of the original")
 	raw := flags.String("raw", "", "`file` sent byte for byte in place of the request, - for the input")
 	to := flags.String("to", "", "another `target` to connect to, such as https://lab.test:8443")
 	flags.StringVar(&r.Protocol, "protocol", "", "`version` to send in: h2 or http/1.1; that of the original by default, and the other one converts the request")

@@ -8,6 +8,8 @@
 2. The reference leaves: the original with the edits, as the identity asked for. An old answer would be a poor base, since the session or the page may have changed. With `noise`, it leaves twice.
 3. The values leave one at a time, in the order given, each on its own connection and with its own hooks.
 
+With `against`, the second step sends nothing: the recorded answer of that exchange is the reference. It is for a request that does something on the target, or for a series that goes on. The answer says when it was recorded, since it may be too old to compare with.
+
 A try is a replay of the original, so the [sitemap](sitemap.md), the rate, the scope, and the history know nothing of a series.
 
 ## Where it ends
@@ -18,7 +20,7 @@ A try is a replay of the original, so the [sitemap](sitemap.md), the rate, the s
 | The project stops the host, or nothing leaves | Says why, even with `keep_going` | `from`, once that is settled |
 | 100 tries, or the time: some clients give up a call after a minute, so a try only starts, or waits for the rate, while its whole timeout still fits (`callTime`) | Empty | `from` |
 
-`Next` is the first try that did not leave. One whose answer cannot be written did (`Error.left`), and is not sent again. A call sends one try at least, however slow the host is: the next call would be no faster. The same call with `from` sends a new reference, and its groups start afresh. A 500 ends nothing: it makes a group.
+`Next` is the first try that did not leave. One whose answer cannot be written did (`Error.left`), and is not sent again. A call sends one try at least, however slow the host is: the next call would be no faster. The same call with `from` sends a new reference, unless `against` names the first one, and its groups start afresh. A 500 ends nothing: it makes a group.
 
 ## The value that is there
 
@@ -33,11 +35,12 @@ Two answers are alike when they have the same status, type, headers, and body. H
 | Case | Rule |
 | --- | --- |
 | The page shows the value | `echoes` reads both pages side by side, and accepts a difference only where each has its own value: as sent, decoded, or escaped for HTML. The try joins the group. Replacing the value everywhere first is wrong: `99` or `-1` is also elsewhere in a page |
-| Where the value is | `Shown` names the page and the headers that have it more often than in the reference, whatever the group. A value of less than four characters is only told by `echoes` |
+| Where the value is | `Shown` names the page and the headers that have it more often than in the reference, whatever the group. A value of two or three characters is often there by chance: it counts where it stands alone (`standsAlone`) and the reference has none, and the answer says "maybe". One character is only told by `echoes` |
 | A value with a name, such as `{{oob}}` | What left is looked for, not the name: `filler.place` fills it as the request was |
 | A header that changes by itself | Two sends of the same request show which parts do: the original and the reference when nothing was edited, or the second send of `noise`. For `Location`, only `noise` does: an old original may have led elsewhere |
 | A body that was cut | It is like another cut one that starts with it, or that it starts with |
-| The page changes by itself | Each try makes a group, unless `noise` says what changes. Pages up to 1 MB and 20 groups are then compared line by line |
+| The page changes by itself | `noise` says what changes, and `learn` leaves it out. Pages up to 1 MB and 20 groups are compared line by line, and what is left of a line may only be the value |
+| The same, without `noise` | The original and the reference are two sends of one request when nothing was edited. The original is older, so only a number is left out, where the rest of its line is the same in both, and in the try. Anything else that changed since stays, and `Unsure` advises `noise`: a page that lost its session would else hide all |
 | Slow | A try that took three times the reference, and a second more, is marked: a blind injection often shows only there |
 
 The names of the tries are the caller's words, masked like the rest: a value put in a cookie is a secret once sent.

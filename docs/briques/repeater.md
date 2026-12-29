@@ -33,7 +33,8 @@ same as e413  1 try: month={}zq (e415)
 - Une valeur qui revient dans la page ou un en-tête, et une réponse très lente, sont signalées.
 - La série s'arrête dès que l'hôte ne répond pas, ou répond 429, 502, 503 ou 504. `--keep-going` la fait continuer.
 - Un appel envoie 100 essais au plus, vise moins d'une minute, et dit comment reprendre avec `--from`.
-- Si la page change toute seule, `--noise` évite un groupe par essai.
+- Un nombre qui a changé depuis l'original ne sépare pas les réponses. Si autre chose change tout seul, `--noise` évite un groupe par essai.
+- `--against e413` compare à un échange déjà enregistré et ne renvoie pas l'original. C'est utile quand la requête agit sur le serveur.
 
 ## Dans l'interface {#dans-l-interface}
 
@@ -59,6 +60,8 @@ L'agent écrit `{{e412.cookie}}` ou `{{e412.authorization}}` pour la valeur d'un
 ## Comparer
 
 La comparaison ignore ce qui change à chaque fois, comme la date ou un jeton. Elle s'appuie pour ça sur un deuxième envoi de l'original, quand tu le demandes.
+
+Pour une page HTML, elle montre le texte qui change, puis les balises et les scripts.
 
 ## Garde-fous
 

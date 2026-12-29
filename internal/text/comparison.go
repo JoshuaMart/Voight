@@ -60,6 +60,8 @@ func (w *writer) comparison(c *service.Comparison, alone bool) {
 		w.line("the bodies have nothing in common")
 	case c.How == compare.ByMarkup:
 		w.line("the text of the page is the same, its markup is not")
+	case c.Markup > 0:
+		w.line("the markup of the page differs too, in %s", count(c.Markup, "place", "places"))
 	}
 	if len(c.Headers)+len(c.Body) > 0 {
 		var b strings.Builder
@@ -89,18 +91,22 @@ func (w *writer) comparison(c *service.Comparison, alone bool) {
 }
 
 func noise(c *service.Comparison) string {
-	const most = 10
 	if len(c.Noise) == 0 {
 		return "nothing was left out"
 	}
+	return "what changes by itself is left out: " + places(c.Noise)
+}
+
+func places(all []string) string {
+	const most = 10
 	var names []string
-	for _, n := range c.Noise[:min(len(c.Noise), most)] {
+	for _, n := range all[:min(len(all), most)] {
 		names = append(names, inline(n))
 	}
-	if more := len(c.Noise) - most; more > 0 {
+	if more := len(all) - most; more > 0 {
 		names = append(names, fmt.Sprintf("%d more", more))
 	}
-	return "what changes by itself is left out: " + strings.Join(names, ", ")
+	return strings.Join(names, ", ")
 }
 
 func difference(d *compare.Difference) string {

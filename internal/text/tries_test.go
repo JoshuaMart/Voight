@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JoshuaMart/voight/internal/service"
 )
@@ -36,6 +37,23 @@ func TestSeries(t *testing.T) {
 		"\nno response, timeout  1 try: month=x\\n (e24)\n",
 	} {
 		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
+
+func TestSeriesAgainst(t *testing.T) {
+	reference := answered("e2", 200)
+	reference.Exchanges[0].At = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	other := service.TryGroup{First: service.Exchange{ID: "e3", Status: 200, Outcome: "complete"}, Tries: []service.Tried{{ID: "e3", Value: "a=1"}}}
+	got := Replay(&service.Replay{Tries: &service.Tries{
+		Reference: &service.Replay{Sequence: reference}, Recorded: true, Total: 2, Sent: 2, Groups: []service.TryGroup{other, other},
+		Varying: []string{"line 4", "markup line 2"}, Unsure: true,
+	}})
+	for _, want := range []string{
+		"the reference, recorded on 2026-01-02 03:04 and not sent again:\ne2  ", "\nleft out of the groups, since it changes between two sends: line 4, markup line 2\n", "--noise makes better groups\n",
+	} {
+		if !strings.Contains(got, want) || strings.Contains(got, "sent first") {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}

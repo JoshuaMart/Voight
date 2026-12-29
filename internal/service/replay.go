@@ -41,10 +41,12 @@ type ReplayRequest struct {
 
 	// Tries are values to send one at a time after the edits, each in a request of its own.
 	// From is the first one of this call, from 0. KeepGoing does not end the series at an
-	// answer that shows a host in trouble.
-	Tries     []Try `json:"tries,omitempty"`
-	From      int   `json:"from,omitzero"`
-	KeepGoing bool  `json:"keep_going,omitzero"`
+	// answer that shows a host in trouble. Against is an exchange to compare the answers
+	// with: the original does not leave.
+	Tries     []Try  `json:"tries,omitempty"`
+	From      int    `json:"from,omitzero"`
+	KeepGoing bool   `json:"keep_going,omitzero"`
+	Against   string `json:"against,omitzero"`
 
 	Responses int   `json:"responses,omitzero"`
 	TimeoutMS int64 `json:"timeout_ms,omitzero"`
@@ -59,6 +61,7 @@ func (r ReplayRequest) Asks() (about, what string) {
 	w.tries(r.Tries)
 	w.number("from", int64(r.From))
 	w.flag("keep going", r.KeepGoing)
+	w.value("against", r.Against)
 	if r.Raw != nil {
 		raw, err := r.Raw.plain(r.Base64)
 		if err != nil {
@@ -136,7 +139,7 @@ type Comparison struct {
 	// Headers are those of the responses, by name.
 	Headers []compare.Difference `json:"headers"`
 	// How tells what the bodies were compared by: "json" for the paths, "text" for
-	// that of a page, "markup" when only its tags differ, "lines", "unlike" when
+	// that of a page and then its markup, "markup" when only that differs, "lines", "unlike" when
 	// they have nothing in common, or "bytes" when nothing more can be said. SameBody is true when nothing differs.
 	How      string               `json:"how" mask:"-"`
 	SameBody bool                 `json:"same_body,omitzero"`
@@ -145,6 +148,8 @@ type Comparison struct {
 	// of the first one shown.
 	Count int `json:"count"`
 	From  int `json:"from,omitzero"`
+	// Markup is how many of them are in what the text of a page does not show.
+	Markup int `json:"markup,omitzero"`
 	// Noise is what was left out, since it changes between two sends of the
 	// original. NoiseFrom is the second one. NoNoise says why nothing was.
 	Noise     []string `json:"noise,omitempty"`
@@ -589,7 +594,7 @@ func (v *reader) compare(ctx context.Context, first, second int64, noise string,
 				return same
 			})
 			other := compare.Bodies(a.body(), again.body(), v.compared)
-			if other.Offset >= 0 && bodies.Offset >= 0 && other.How != bodies.How {
+			if other.Offset >= 0 && bodies.Offset >= 0 && !bodies.SameKind(other) {
 				c.NoNoise = "the body of the second send is not of the same kind: nothing says what changes by itself in it"
 			}
 			var masked []string
@@ -598,6 +603,11 @@ func (v *reader) compare(ctx context.Context, first, second int64, noise string,
 		}
 	}
 	c.Count = len(headers) + len(bodies.Differences)
+	for i := range bodies.Differences {
+		if bodies.Differences[i].InMarkup() {
+			c.Markup++
+		}
+	}
 	c.Headers, c.Body = []compare.Difference{}, []compare.Difference{}
 	for i, d := range slices.Concat(headers, bodies.Differences) {
 		if i < from {
