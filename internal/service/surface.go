@@ -34,6 +34,7 @@ type surface struct {
 	tells map[string]int
 	// stale is true when the exchanges have to be read again.
 	stale bool
+	pages map[gotPage]string // the first path that got each one, or empty once it was read
 
 	fixes   []sitemap.Fix
 	lastFix int // the number of the last one made
@@ -117,6 +118,7 @@ func (s *surface) refresh(ctx context.Context, from *store.Store) error {
 			s.tells[c.Identity] = max(s.tells[c.Identity], telling(c))
 		}
 		s.index, s.last, s.stale = sitemap.Index{}, 0, false
+		s.pages = map[gotPage]string{}
 		s.open, s.first, s.recent, s.kept = map[int64]bool{}, map[int64]int64{}, map[int64]*original{}, map[int64]kept{}
 	}
 	put := func(a *store.Asked) error { return s.put(ctx, from, a) }
@@ -174,7 +176,10 @@ func (s *surface) add(ctx context.Context, from *store.Store, a *store.Asked) er
 	}
 	c := sitemap.Call{
 		ID: a.ID, Origin: sitemap.Origin{Scheme: a.Scheme, Host: a.Host, Port: a.Port}, Method: a.Method, Target: a.Path,
-		Status: a.Status, Type: a.Type, Actor: a.Actor, As: as, Written: !a.Alone && a.Base == 0,
+		Status: a.Status, Type: a.Type, Actor: a.Actor, As: as, Written: !a.Alone && a.Base == 0, Page: a.Page,
+	}
+	if err := s.look(ctx, from, a, c.Origin); err != nil {
+		return err
 	}
 	params, format := parameters(fields)
 	if c.Fields = s.index.Share(a.ID, params); len(format) > 0 {
@@ -197,6 +202,44 @@ func (s *surface) add(ctx context.Context, from *store.Store, a *store.Asked) er
 	}
 	delete(s.kept, a.ID)
 	s.index.Put(c)
+	return nil
+}
+
+// A gotPage is one of a server, by the number of its bytes.
+type gotPage struct {
+	origin sitemap.Origin
+	number int64
+}
+
+// nowhere is a page that says in a title that it is not there. The same words in its text
+// may be about something else: an image, or an item of a list.
+var nowhere = regexp.MustCompile(`(?is)<(?:title|h[12])\b[^>]*>[^<]{0,200}?(?:\b404\b|\bpage (?:(?:was|is|could|can) ?)?not (?:be )?found|\bpage introuvable)`)
+
+// look tells a page that a server gives for any path, with a success: two paths got it, and
+// it says that nothing is there. Two that only got the same page may be real, such as those
+// that ask to log in.
+func (s *surface) look(ctx context.Context, from *store.Store, a *store.Asked, origin sitemap.Origin) error {
+	if a.Page == 0 {
+		return nil
+	}
+	at := gotPage{origin, a.Page}
+	path, _, _ := strings.Cut(a.Path, "?")
+	if first, known := s.pages[at]; !known {
+		s.pages[at] = path
+		return nil
+	} else if first == "" || first == path {
+		return nil
+	}
+	responses, err := from.Responses(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	s.pages[at] = ""
+	if resp := final(responses); resp != nil {
+		if content, _, _ := resp.content(); nowhere.Match(content) {
+			s.index.Gone(origin, a.Page)
+		}
+	}
 	return nil
 }
 

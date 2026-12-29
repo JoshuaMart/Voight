@@ -30,7 +30,7 @@ Un paramètre est essayé quand un rejeu a envoyé une autre valeur que l'origin
 
 Une requête qui n'est pas partie ne compte pas : refusée par le scope, ou cible injoignable. Une requête écrite à la main non plus, puisqu'elle n'a pas d'original. Elle est signalée à part.
 
-Un chemin ou une méthode que seuls des essais ont inventés, et qui n'a répondu que 404 ou 405, est mis à part : il ne compte pas dans ce qui reste à tester. Il revient dans la liste dès que quelque chose y répond.
+Un chemin ou une méthode que seuls des essais ont inventés, et qui n'a répondu que 404 ou 405, est mis à part, tout comme une page « introuvable » qui répond 200 : il ne compte pas dans ce qui reste à tester. Il revient dans la liste dès que quelque chose y répond.
 
 Les styles, scripts, images et polices sont aussi mis à part, sauf si on filtre par chemin ou par type.
 

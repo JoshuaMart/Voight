@@ -37,10 +37,11 @@ type builder struct {
 	places    map[placeKey]*place
 	fixes     []Fix
 	threshold int
+	gone      map[pageKey]bool
 }
 
-func newView(calls []Call, fixes []Fix, threshold int) *View {
-	b := &builder{places: map[placeKey]*place{}, fixes: slices.Clone(fixes), threshold: threshold}
+func newView(calls []Call, fixes []Fix, threshold int, gone map[pageKey]bool) *View {
+	b := &builder{places: map[placeKey]*place{}, fixes: slices.Clone(fixes), threshold: threshold, gone: gone}
 	// The most precise fix first, then the last one made.
 	slices.SortStableFunc(b.fixes, func(a, b Fix) int { return cmp.Or(b.literals()-a.literals(), b.ID-a.ID) })
 	of := make([]*place, len(calls))
@@ -84,10 +85,18 @@ func newView(calls []Call, fixes []Fix, threshold int) *View {
 			})
 		}
 		v.of[i] = at
-		v.Routes[at].add(int32(i), c, p.path, original)
+		v.Routes[at].add(int32(i), c, b.status(c), p.path, original)
 	}
 	v.sort()
 	return v
+}
+
+// status is that of a call, and 404 for a success whose page says that nothing is there.
+func (b *builder) status(c *Call) int {
+	if c.Page != 0 && b.gone[pageKey{c.Origin, c.Page}] {
+		return 404
+	}
+	return c.Status
 }
 
 // see returns the place of a call, with what its answer says of it.
@@ -109,7 +118,7 @@ func (b *builder) see(c *Call) *place {
 		return p
 	}
 	// A 304 has no type, and says that the answer was another one.
-	if one := (answer{c.Status, c.Type}); c.Status != 0 && c.Status != 304 && !slices.Contains(a.seen, one) {
+	if one := (answer{b.status(c), c.Type}); c.Status != 0 && c.Status != 304 && !slices.Contains(a.seen, one) {
 		a.seen = append(a.seen, one)
 	}
 	return p
@@ -299,7 +308,7 @@ func (b *builder) original(c *Call) *compared {
 // discover finds the routes that a replay found: words in place of identifiers, answered
 // with a success, such as /users/me after /users/12.
 func (b *builder) discover(c *Call, p *place) {
-	if p.own || c.Original == nil || c.Status < 200 || c.Status > 299 || c.Origin != c.Original.Origin {
+	if p.own || c.Original == nil || b.status(c) < 200 || b.status(c) > 299 || c.Origin != c.Original.Origin {
 		return
 	}
 	o := b.original(c)

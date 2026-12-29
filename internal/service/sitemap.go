@@ -102,7 +102,8 @@ type Route struct {
 	Path    string `json:"path"` // /users/{id}
 	// Corrected is true when its path was given by hand.
 	Corrected bool `json:"corrected,omitzero"`
-	// Probed is true when only tries made it up, and every answer was a 404 or a 405.
+	// Probed is true when only tries made it up, and every answer was a 404, a 405, or a page that
+	// says so.
 	// Nothing is left to test there, and it has no NotCalled.
 	Probed    bool `json:"probed,omitzero"`
 	Exchanges int  `json:"exchanges"`

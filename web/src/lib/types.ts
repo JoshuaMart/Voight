@@ -432,7 +432,7 @@ export interface Route {
 	method: string;
 	path: string;
 	corrected?: boolean;
-	/** Only tries made it up, and every answer was a 404 or a 405. */
+	/** Only tries made it up, and every answer was a 404, a 405, or a page that says so. */
 	probed?: boolean;
 	exchanges: number;
 	called: { as: string; statuses: Record<string, number> }[];

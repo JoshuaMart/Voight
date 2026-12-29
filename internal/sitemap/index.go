@@ -68,6 +68,13 @@ type Call struct {
 	// Written is true for a request that somebody made up: neither a replay, nor one of
 	// the browser.
 	Written bool
+	// Page tells the pages of an origin apart, and is 0 when nothing does.
+	Page int64
+}
+
+type pageKey struct {
+	origin Origin
+	page   int64
 }
 
 // An Original is the first exchange of a chain of replays.
@@ -92,6 +99,7 @@ type Index struct {
 	shared map[string]*Fields
 	view   *View // of the calls there are, nil after a change
 	lent   bool  // a view reads the array of the calls
+	gone   map[pageKey]bool
 }
 
 // Put adds a call, or replaces the one of the same exchange.
@@ -122,7 +130,7 @@ func find(calls []Call, id int64) (at int, known bool) {
 func (c *Call) same(other *Call) bool {
 	return c.Origin == other.Origin && c.Method == other.Method && c.Target == other.Target && c.Status == other.Status &&
 		c.Type == other.Type && c.Format == other.Format && c.Actor == other.Actor && slices.Equal(c.As, other.As) &&
-		c.Fields == other.Fields && slices.Equal(c.Values, other.Values) && slices.Equal(c.Changed, other.Changed) && c.Written == other.Written &&
+		c.Fields == other.Fields && slices.Equal(c.Values, other.Values) && slices.Equal(c.Changed, other.Changed) && c.Written == other.Written && c.Page == other.Page &&
 		(c.Original == nil) == (other.Original == nil) && (c.Original == nil || *c.Original == *other.Original)
 }
 
@@ -157,13 +165,21 @@ func (x *Index) From(account string) []int64 {
 	return all
 }
 
+// Gone says that a page of an origin only tells that nothing is there, whatever its status.
+func (x *Index) Gone(origin Origin, page int64) {
+	if x.gone == nil {
+		x.gone = map[pageKey]bool{}
+	}
+	x.gone[pageKey{origin, page}], x.view = true, nil
+}
+
 // Forget makes the next view a new one, for fixes that changed.
 func (x *Index) Forget() { x.view = nil }
 
 // View returns the routes as they are now.
 func (x *Index) View(fixes []Fix) *View {
 	if x.view == nil {
-		x.view, x.lent = newView(x.calls, fixes, Threshold), true
+		x.view, x.lent = newView(x.calls, fixes, Threshold, x.gone), true
 	}
 	return x.view
 }
