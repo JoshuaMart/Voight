@@ -171,7 +171,7 @@ func TestNamedInHTTP(t *testing.T) {
 	r := newLinkReader(p, x.View(nil))
 	r.wanted = func(string) bool { return true }
 	doc := r.open(store.Exchange{ID: 1, Scheme: "https", Host: "lab.test", Port: 443, Path: "/a.html"},
-		[]byte(`<a href="http://lab.test/a.html"></a><a href="http://lab.test/b.html"></a><a href="http://lab.test:8080/a.html"></a>`), false)
+		[]byte(`<a href="http://lab.test/a.html"></a><a href="http://lab.test/b.html"></a><a href="http://lab.test:8080/a.html"></a>`), isHTML)
 	r.addresses(&Links{}, doc)
 	compareText(t, "the addresses", namedOf(&Named{Shown: r.unasked()}, ""), "files  http://lab.test/b.html e1 1.html in /\nfiles  http://lab.test:8080/a.html e1 1.html in /\n")
 }
@@ -230,5 +230,108 @@ func TestNamedPutTogetherHostile(t *testing.T) {
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("it took %s", took)
+	}
+}
+
+// An application keeps the start of its addresses in short names, and puts the values in
+// the middle.
+func TestNamedInParts(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}})
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript")
+		fmt.Fprintf(w, strings.ReplaceAll(`var E="%s/",_="store-1.0/api/",G="log/api/",x="one/",O=BT${window.origin}/dynBT;x="two/";
+g.get(E+_+"find/item/"+e+"/"+t+"?kinds="+a);console.log("Query",E+G+"summary?from="+C+" "+v+"&to="+w);g.get(E+G+"summary?from="+C+" "+v+"&to="+w);
+g.post(E+x+"other/list?id="+i);g.get(q+G+"first/one");g.get(O+"/safety?a=1&"+z)`, "BT", "`"), server.URL)
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/app.js"})
+	compareText(t, "what is named", namedOf(mustNamed(t, s, agent, SitemapRequest{}), server.URL), `text GET /store-1.0/api/find/item/.../...?kinds=... e1
+text GET /log/api/summary?from=...&to=... e1
+text POST ...other/list?id=... e1
+text GET ...log/api/first/one e1
+text GET .../dyn/safety?a=1&... e1
+text  .../dyn e1
+`)
+	mustSend(t, s, SendRequest{URL: server.URL + "/log/api/summary?from=1&to=2"})
+	if got := namedOf(mustNamed(t, s, agent, SitemapRequest{}), server.URL); strings.Contains(got, "summary") {
+		t.Errorf("got %s", got)
+	}
+}
+
+// The answers of a service and the texts of a documentation have links too.
+func TestNamedInOtherTexts(t *testing.T) {
+	s := newTest(t)
+	configure(t, s, ConfigureRequest{Allowed: &[]string{"127.0.0.1"}})
+	const secret = "k3v9x2q8w7r5t1y6"
+	types := map[string]string{"/ows": "application/vnd.ogc.wms+xml", "/sitemap.xml": "text/xml", "/docs/README.md": "text/markdown", "/docs/notes.md": "text/plain", "/notes.txt": "text/plain"}
+	pages := map[string]string{
+		"/ows": `<?xml version="1.0"?><Caps xmlns="http://127.0.0.1/ns" xsi:schemaLocation="http://127.0.0.1/a http://127.0.0.1/b.xsd"><Title/><Name>x</Name>
+<Online xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="/ows?request=GetLegend&amp;layer=a"/><Online xlink:href="/wcs?"/><use xlink:href="#here"/><!-- <a href="/old.php"/> --></Caps>`,
+		"/sitemap.xml":    `<urlset><url><loc> http://HOST/one.php </loc></url><url><loc><![CDATA[http://HOST/two.php]]></loc></url><note>see http://HOST/not.php or not</note></urlset>`,
+		"/docs/README.md": "# Docs\n[RD](products/RD.md) and [IFF](<products/IFF.md> \"IFF\"), [a](x_(y).md#z), [k](/k/" + secret + "/x.php)\n\n[ref]: ../api/list?page=2 'List'\nSee http://HOST/v1/run.cgi. <a href=\"/h.php\">h</a> [no] (/no.php)\n",
+		"/docs/notes.md":  "[more](more.jsp)",
+		"/notes.txt":      "[not](not.jsp)",
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", types[r.URL.Path])
+		if r.URL.Query().Get("as") == "0" {
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, `<a href="/page.php">p</a>`)
+			return
+		} else if r.URL.Path == "/both" {
+			w.Header().Set("Content-Type", "text/xml")
+			io.WriteString(w, `<a href="/answer.php"/>`)
+			return
+		}
+		io.WriteString(w, strings.ReplaceAll(pages[r.URL.Path], "HOST", r.Host))
+	}))
+	t.Cleanup(server.Close)
+	for _, path := range []string{"/ows", "/sitemap.xml", "/docs/README.md", "/docs/notes.md", "/notes.txt"} {
+		mustSend(t, s, SendRequest{URL: server.URL + path, Headers: []Field{{"Cookie", "session=" + secret}}})
+	}
+	n := mustNamed(t, s, agent, SitemapRequest{})
+	got := namedOf(n, server.URL)
+	if strings.Contains(got, secret) || strings.Contains(got, "not.") || strings.Contains(got, "no.php") || strings.Contains(got, "ns") || n.Pages != 4 {
+		t.Errorf("got %d pages and %s", n.Pages, got)
+	}
+	for _, want := range []string{
+		"/ows?request=GetLegend&layer=a e1 =e1 new[request layer]", "/old.php e1", "/wcs? e1", "/one.php e2", "/two.php e2", "/v1/run.cgi e3", "/h.php e3",
+		"/api/list?page=2 e3", "/docs/products/RD.md e3 2.md in /docs/products/", "/docs/x_(y).md", "/docs/more.jsp e4", "/k/[secret:",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s is not there: %s", want, got)
+		}
+	}
+	// A program that answers in both kinds is read in both.
+	for i := range pagesOfRoute + 1 {
+		mustSend(t, s, SendRequest{URL: fmt.Sprintf("%s/both?as=%d", server.URL, i)})
+	}
+	if got := namedOf(mustNamed(t, s, agent, SitemapRequest{}), server.URL); !strings.Contains(got, "/page.php e6") || !strings.Contains(got, "/answer.php") {
+		t.Errorf("got %s", got)
+	}
+	if _, err := s.Read(t.Context(), agent, ReadRequest{ID: "e5", View: viewLinks}); kindOf(err) != KindInvalid || !strings.Contains(err.Error(), "XML and Markdown") {
+		t.Errorf("got %v", err)
+	}
+	if l := mustLinks(t, s, agent, ReadRequest{ID: "e1"}); l.Count != 3 {
+		t.Errorf("got %+v", l)
+	}
+}
+
+// These texts may be made to cost a lot too.
+func TestReadHostileTexts(t *testing.T) {
+	for name, one := range map[string]struct {
+		text string
+		as   textKind
+	}{
+		"opened": {strings.Repeat("](", 2_000_000), isMarkdown}, "parentheses": {"](a" + strings.Repeat("(b", 2_000_000), isMarkdown}, "references": {strings.Repeat("[a", 2_000_000), isMarkdown},
+		"links": {strings.Repeat("[a](/b)\n", 500_000), isMarkdown}, "tags": {strings.Repeat("<a><Title/>", 400_000), isXML}, "sections": {strings.Repeat("<![CDATA[", 500_000), isXML},
+	} {
+		start := time.Now()
+		d := readLinks([]byte(one.text), one.as)
+		if took := time.Since(start); took > 10*time.Second || len(d.links) > maxAddresses {
+			t.Errorf("%s: %s, %d links", name, took, len(d.links))
+		}
 	}
 }

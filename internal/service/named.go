@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"maps"
 	"net/url"
 	"path"
 	"regexp"
@@ -70,7 +71,7 @@ const (
 var NamedKinds = []string{NamedForm, NamedProgram, NamedGone, NamedText, NamedFiles}
 
 const (
-	// pagesOfRoute bounds the pages read of one route: the next ones name the same.
+	// pagesOfRoute bounds the pages of a kind that are read of one route: the next ones name the same.
 	pagesOfRoute = 5
 	// maxNamedPages bounds those read at all, and namedTime how long it takes.
 	maxNamedPages = 2000
@@ -127,13 +128,14 @@ func (m *mapped) named(ctx context.Context, r SitemapRequest, host string) (*Nam
 			continue
 		}
 		content, _, _ := m.body(resp)
-		script := !isPage(e.Type)
+		as := textKindOf(e.Type, e.Path)
+		script := as == isScript
 		if script {
 			v.Scripts++
 		} else {
 			v.Pages++
 		}
-		doc := reader.open(e, content, script)
+		doc := reader.open(e, content, as)
 		page := &Links{}
 		reader.forms(page, doc, 1<<30)
 		for i := range page.Forms {
@@ -173,8 +175,6 @@ func (m *mapped) named(ctx context.Context, r SitemapRequest, host string) (*Nam
 	return v, nil
 }
 
-func isPage(kind string) bool { return strings.Contains(strings.ToLower(kind), "html") }
-
 // pages are the exchanges to read, the pages before the scripts: the last successes of each
 // route. A replay is left out, since a value that it sent may be in its page.
 func (m *mapped) pages(host string) []int64 {
@@ -183,26 +183,25 @@ func (m *mapped) pages(host string) []int64 {
 		if host != "" && !scope.Match(host, route.Origin.Host) || route.Probed() {
 			continue
 		}
-		last := map[string]int64{}
-		script := false
+		// A program may answer in several kinds: one does not take the place of another.
+		last := map[textKind]map[string]int64{}
 		for c := range m.view.Calls(route) {
-			kind := strings.ToLower(c.Type)
-			code := strings.Contains(kind, "javascript") || strings.Contains(kind, "ecmascript")
-			if c.Original != nil || c.Status < 200 || c.Status > 299 || !code && !isPage(kind) {
+			as := textKindOf(c.Type, c.Target)
+			if c.Original != nil || c.Status < 200 || c.Status > 299 || as == noLinks {
 				continue
 			}
-			last[c.Target], script = c.ID, code
+			if last[as] == nil {
+				last[as] = map[string]int64{}
+			}
+			last[as][c.Target] = c.ID
 		}
-		ids := make([]int64, 0, len(last))
-		for _, id := range last {
-			ids = append(ids, id)
-		}
-		slices.SortFunc(ids, func(a, b int64) int { return cmp.Compare(b, a) })
-		ids = ids[:min(len(ids), pagesOfRoute)]
-		if script {
-			scripts = append(scripts, ids...)
-		} else {
-			pages = append(pages, ids...)
+		for _, as := range []textKind{isHTML, isXML, isMarkdown, isScript} {
+			ids := slices.SortedFunc(maps.Values(last[as]), func(a, b int64) int { return cmp.Compare(b, a) })
+			if ids = ids[:min(len(ids), pagesOfRoute)]; as == isScript {
+				scripts = append(scripts, ids...)
+			} else {
+				pages = append(pages, ids...)
+			}
 		}
 	}
 	return append(pages, scripts...)

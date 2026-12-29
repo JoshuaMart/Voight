@@ -32,7 +32,7 @@ func (r *linkReader) pairs(query string, after bool) (known []pair, names []stri
 	parts := strings.Split(query, "&")
 	for i, part := range parts {
 		name, value, _ := strings.Cut(part, "=")
-		if name = unescape(name); name == "" || len(known)+len(names) == maxNames {
+		if name = unescape(name); name == "" || strings.Contains(name, valueWord) || len(known)+len(names) == maxNames {
 			continue
 		}
 		if value == "" || strings.Contains(value, valueWord) || strings.Contains(part, labelStart) || after && i == len(parts)-1 {
@@ -130,7 +130,7 @@ func (r *linkReader) additions(v *Links, all []addition) {
 			v.CodeLeft = true
 			return
 		}
-		own, shown := originOf(r.page), "..."+a.text
+		own, shown := originOf(r.page), "..."+strings.ReplaceAll(a.text, aValue, "...")
 		var routes []*sitemap.Route
 		state, template, path, origin := Seen{}, "...", "", own
 		if completed {
@@ -142,7 +142,7 @@ func (r *linkReader) additions(v *Links, all []addition) {
 			if r.passed(scope.Host(u.Hostname())) {
 				continue
 			}
-			origin, path, shown = originOf(u), u.Path, base+a.text
+			origin, path, shown = originOf(u), u.Path, strings.ReplaceAll(base+a.text, aValue, "...")
 			state, template = r.seen(origin, pathOf(u), "", names, false)
 			routes = r.find(origin, pathOf(u), false)
 		} else {
@@ -152,7 +152,7 @@ func (r *linkReader) additions(v *Links, all []addition) {
 				}
 			}
 		}
-		if a.after {
+		if a.after && !strings.HasSuffix(shown, "...") {
 			shown += "..."
 		}
 		if r.seenTexts[" "+shown] {

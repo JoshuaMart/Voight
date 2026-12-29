@@ -81,7 +81,7 @@ La commande affiche la ligne à lancer pour Claude Code. Lance-la dans le dossie
 | --- | --- |
 | `voight search admin --status 4xx` | Cherche un texte dans les échanges, avec des filtres |
 | `voight read e12` | Montre un échange. `--body`, `--grep TEXTE` ou `--json-path user.role` pour une partie, `--raw` pour les octets exacts. `--body --out FICHIER` enregistre le corps décodé en entier |
-| `voight read e12 --links` | Liste les liens d'une page ou d'un script et les formulaires, [ceux que personne n'a demandés](briques/sitemap.md#ce-que-les-pages-citent) d'abord |
+| `voight read e12 --links` | Liste les liens d'une page, d'un script, d'un XML ou d'un texte Markdown et les formulaires, [ceux que personne n'a demandés](briques/sitemap.md#ce-que-les-pages-citent) d'abord |
 | `voight compare e12 e15` | Dit ce qui diffère entre deux réponses |
 | `voight sitemap` | Liste les [routes](briques/sitemap.md) et ce qui n'a pas été essayé |
 | `voight sitemap --named --host lab.test` | Liste ce que les pages d'un hôte [citent](briques/sitemap.md#ce-que-les-pages-citent) et que personne n'a demandé |
