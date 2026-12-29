@@ -1,35 +1,43 @@
 package text
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
 	"github.com/JoshuaMart/voight/internal/service"
 )
 
+// oneLine writes a text of the target on one line.
+func oneLine(s string) string { return strings.ReplaceAll(Escape([]byte(s)), "\n", `\n`) }
+
+// seenAs says what the history has of an address.
+func seenAs(s *service.Seen) string {
+	list := func(names []string) string { return oneLine(strings.Join(names, ", ")) }
+	switch {
+	case s.Hidden:
+		return "SECRET IN ITS PATH"
+	case s.Gone:
+		return s.Exchange + " NOT THERE"
+	case s.Exchange != "" && len(s.New) > 0:
+		return s.Exchange + " NEVER WITH " + list(s.New)
+	case s.Exchange != "":
+		return s.Exchange
+	case len(s.Methods) > 0:
+		return "NEVER, only by " + list(s.Methods)
+	}
+	return "NEVER"
+}
+
 // links writes where a page leads. All that names something of the target is between the
 // marks of its data, one thing a line.
 func (w *writer) links(l *service.Links, from int, more string) {
-	one := func(s string) string { return strings.ReplaceAll(Escape([]byte(s)), "\n", `\n`) }
-	list := func(names []string) string { return one(strings.Join(names, ", ")) }
+	one, seen := oneLine, seenAs
 	here := func(address string) string {
 		if rest, own := strings.CutPrefix(address, l.Origin); own && strings.HasPrefix(rest, "/") {
 			return one(rest)
 		}
 		return one(address)
-	}
-	seen := func(s *service.Seen) string {
-		switch {
-		case s.Hidden:
-			return "SECRET IN ITS PATH"
-		case s.Exchange != "" && len(s.New) > 0:
-			return s.Exchange + " NEVER WITH " + list(s.New)
-		case s.Exchange != "":
-			return s.Exchange
-		case len(s.Methods) > 0:
-			return "NEVER, only by " + list(s.Methods)
-		}
-		return "NEVER"
 	}
 	fields := func(b *strings.Builder, all []service.FormField, more int) {
 		for _, f := range all {
@@ -148,5 +156,100 @@ func (w *writer) links(l *service.Links, from int, more string) {
 	}
 	if l.CodeLeft {
 		w.line("not looked at: the end of a script, which has too many texts")
+	}
+}
+
+// named writes what the pages of the history name and that nobody requested.
+func (w *writer) named(n *service.Named) {
+	total := 0
+	for _, lines := range n.Count {
+		total += lines
+	}
+	w.line("read again: %s and %s, nothing sent", plural(n.Pages, "page"), plural(n.Scripts, "script"))
+	if n.Unread > 0 {
+		w.line("not read, for lack of time: %d more. Give a host to read fewer", n.Unread)
+	}
+	if n.Left {
+		w.line("there were too many addresses to look at all of them")
+	}
+	switch {
+	case n.Pages+n.Scripts == 0:
+		w.line("no page of these hosts is in the history: request one first")
+	case total == 0:
+		w.line("all that they name was requested")
+	case len(n.Shown) == 0:
+		w.line("%d lines match, none from %d", total, n.From)
+	}
+	titles := map[string]string{
+		service.NamedForm:    "forms that nobody sent",
+		service.NamedProgram: "addresses with a query, or of a program, that nobody requested",
+		service.NamedGone:    "named, and not there: a program may have been",
+		service.NamedText:    "texts of scripts, only likely, ... for what the script adds",
+		service.NamedFiles:   "other addresses that nobody requested, by folder",
+	}
+	for _, kind := range service.NamedKinds {
+		var b strings.Builder
+		for i := range n.Shown {
+			a := &n.Shown[i]
+			if a.Kind != kind {
+				continue
+			}
+			if kind == service.NamedFiles && a.Files > 1 {
+				fmt.Fprintf(&b, "%d %s in %s, such as %s", a.Files, cmp.Or(oneLine(a.Extension), "without extension"), oneLine(a.Folder), oneLine(a.Address))
+			} else {
+				if kind != service.NamedFiles {
+					b.WriteString(seenAs(&a.Seen) + "  ")
+				}
+				if a.Method != "" {
+					b.WriteString(oneLine(a.Method) + " ")
+				}
+				b.WriteString(oneLine(a.Address))
+			}
+			if a.Alike > 0 {
+				fmt.Fprintf(&b, "  and %d more like %s", a.Alike, oneLine(a.Path))
+			}
+			if len(a.Fields) > 0 {
+				b.WriteString("  with " + oneLine(strings.Join(a.Fields, ", ")))
+			}
+			if a.Comment {
+				b.WriteString("  in a comment")
+			}
+			b.WriteString("  named by " + a.By + "\n")
+		}
+		if b.Len() > 0 {
+			lines := fmt.Sprint(n.Count[kind])
+			if kind == service.NamedFiles {
+				lines = fmt.Sprintf("%d in %s", n.Files, plural(n.Count[kind], "line"))
+			}
+			w.line("%s (%s):", titles[kind], lines)
+			w.data([]byte(b.String()))
+		}
+	}
+	if n.Next > 0 {
+		w.line("cut: %d of %d lines left, read on with the same filters and --from %d", total-n.Next, total, n.Next)
+	}
+	if n.From > 0 {
+		return
+	}
+	if len(n.Elsewhere) > 0 {
+		var hosts []string
+		for _, h := range n.Elsewhere {
+			hosts = append(hosts, fmt.Sprintf("%s (%d)", h.Host, h.Count))
+		}
+		if n.MoreElsewhere > 0 {
+			hosts = append(hosts, fmt.Sprintf("%d more", n.MoreElsewhere))
+		}
+		w.line("other hosts in scope that they name, not listed:")
+		w.data([]byte(oneLine(strings.Join(hosts, ", ")) + "\n"))
+	}
+	var left []string
+	if n.Assets > 0 {
+		left = append(left, count(n.Assets, "image, style or font", "images, styles or fonts"))
+	}
+	if n.Outside > 0 {
+		left = append(left, plural(n.Outside, "host")+" out of scope")
+	}
+	if len(left) > 0 {
+		w.line("not listed: %s", strings.Join(left, ", "))
 	}
 }

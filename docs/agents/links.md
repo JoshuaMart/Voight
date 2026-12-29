@@ -29,6 +29,24 @@ An address is matched to the routes of the [sitemap](sitemap.md) by the most pre
 
 The links to the host of the page come first, then those to other hosts in scope. Hosts out of scope are only counted, and so are images, styles, and fonts.
 
+## All the pages of a host
+
+`sitemap --named` reads the pages and scripts of the history again, and tells what they name and nobody requested (`named.go`). It answers "is there a program that I missed?" without reading each list.
+
+| Kind, in this order | What it has |
+| --- | --- |
+| `form` | A form that nobody sent, or a `GET` one with a field that no request had |
+| `program` | An address with a query, an identifier, or the name of what a server runs (`program`) |
+| `gone` | A link whose route only answered 404: a guess would not be there. `NOT THERE` says it in the links of a page too |
+| `text` | A text of a script, when no link has it |
+| `files` | The rest, by folder and extension. Scripts first: nobody read them |
+
+- The first exchange that names an address is given, and an address is told once.
+- Replays are not read: a value that one sent may be in its page. Of a route, the last five addresses are, since the next ones name the same.
+- An `http` link to what was requested in `https` counts as requested, on the usual ports.
+- Without `host`, only the hosts that have a request are listed. The others in scope are counted, or a wide scope would fill the answer.
+- Nothing is kept between two calls. Past 15 seconds, what was not read is counted.
+
 ## Pitfalls
 
 | Pitfall | What is done |

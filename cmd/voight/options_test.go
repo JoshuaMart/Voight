@@ -94,7 +94,7 @@ func TestEachFieldHasAnOption(t *testing.T) {
 		"note e1 text --tag a --untag b --json",
 		"oob e1 --wait --timeout 1s --after i1 --before i9 --create 1 --ttl 7d --from 1 --length 2 --json",
 		"activity bob --kind read --before c9 --limit 2 --json",
-		"sitemap e1 --not-tried route --probed --as bob --host h --path p --method GET --type t --from 1 --limit 2 --json",
+		"sitemap e1 --not-tried route --probed --named --as bob --host h --path p --method GET --type t --from 1 --limit 2 --json",
 		"sitemap merge e1 e2", "sitemap split e1 --all", "sitemap undo e1",
 		`configure --allow h --exclude h --rate 1 --stop-after 2 --never-decrypt h --add-rule {"on":"request","part":"body","action":"add"} --remove-rule r1 --identity {"name":"bob"} --remove-identity eve --history --before 9 --json`,
 		"projects create one", "projects delete one", "projects export /out.db", "projects", "proxy --json", "proxy certificate", "rebuild --json",

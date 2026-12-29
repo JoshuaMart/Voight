@@ -43,6 +43,7 @@ Les styles, scripts, images et polices sont aussi mis à part, sauf si on filtre
 | Quelles routes une identité n'a-t-elle jamais appelées ? | `voight sitemap --not-tried identity` |
 | Qu'est-ce que bob n'a pas essayé ? | `voight sitemap --not-tried parameter --as bob` |
 | Qu'est-ce que les essais ont cherché sans rien trouver ? | `voight sitemap --probed` |
+| Qu'est-ce que les pages de cet hôte citent, et que personne n'a demandé ? | `voight sitemap --named --host lab.test` |
 | Que sait-on de la route de `e412` ? | `voight sitemap e412` |
 
 L'agent pose les mêmes questions avec son outil. Dans l'[interface](ui.md), l'écran « Sitemap » mène d'une route à ses échanges et au repeater.
@@ -57,7 +58,9 @@ Un cookie de mesure d'audience, de Google Analytics ou de Parsely, ne compte pas
 
 Voight cherche aussi dans le JavaScript, celui de la page ou un fichier à part. Ces adresses sont listées séparément, car elles sont seulement probables. La méthode est donnée quand elle est écrite, comme `POST /login`. `...` remplace ce que le script ajoute.
 
-Voight n'envoie rien pour ça : il lit la réponse déjà enregistrée.
+`voight sitemap --named` fait le même travail pour toutes les pages d'un hôte à la fois. Les formulaires et les programmes viennent d'abord, puis les liens morts, puis les fichiers, regroupés par dossier. Un lien mort compte : il montre qu'il y avait peut-être un programme.
+
+Voight n'envoie rien pour ça : il lit les réponses déjà enregistrées.
 
 ## Corriger une route
 

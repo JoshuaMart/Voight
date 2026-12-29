@@ -36,7 +36,12 @@ type Route struct {
 	// real is true when something says that the route is there, and absent when an answer
 	// said that it is not.
 	real, absent bool
+	// there is true when something answered, and missed when an answer said that nothing is.
+	there, missed bool
 }
+
+// Gone reports whether every answer was that nothing is there, whoever asked.
+func (r *Route) Gone() bool { return r.missed && !r.there }
 
 // Probed reports whether only tries made the route up, a replay or a request that somebody
 // wrote, and every answer was that the path or the method is not there.
@@ -76,6 +81,11 @@ type Changed struct {
 func (r *Route) add(at int32, c *Call, status int, path []string, original *compared) {
 	r.calls = append(r.calls, at)
 	replay := c.Original != nil
+	if status == 404 || status == 410 {
+		r.missed = true
+	} else if status != 0 {
+		r.there = true
+	}
 	if absent := status == 404 || status == 405; absent && (replay || c.Written) {
 		r.absent = true
 	} else if absent || c.Status != 0 || !replay && !c.Written {

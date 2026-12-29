@@ -14,6 +14,8 @@ func Sitemap(m *service.Sitemap) string {
 	w := newWriter()
 	if m.Route != nil {
 		w.route(m.Route, m.As)
+	} else if m.Named != nil {
+		w.named(m.Named)
 	} else {
 		w.routes(m)
 	}
@@ -47,7 +49,7 @@ func (w *writer) routes(m *service.Sitemap) {
 		w.line("cut: %d of %d routes left, read on with the same filters and --from %d", left, m.Count, m.Next)
 	}
 	if c.Probed > 0 && (len(m.Routes) == 0 || !m.Routes[0].Probed) {
-		w.line("set apart: %d that only tries made up, all answered 404, 405, or a page that says so. List them with: sitemap --probed", c.Probed)
+		w.line("set apart: %d requested only by hand or by a replay, all answered 404, 405, or a page that says so. List them with: sitemap --probed", c.Probed)
 	}
 	if c.Static > 0 {
 		w.line("set apart: %d styles, scripts, images or fonts. A filter on the path or the type lists them", c.Static)
@@ -128,7 +130,7 @@ func (w *writer) route(r *service.Route, as string) {
 	}
 	w.line("%s  %s%s", routeName(r), plural(r.Exchanges, "exchange"), corrected)
 	if r.Probed {
-		w.line("set apart: only tries made it up, all answered 404, 405, or a page that says so. Nothing is left to test there")
+		w.line("set apart: requested only by hand or by a replay, all answered 404, 405, or a page that says so. Nothing is left to test there")
 	}
 	for _, m := range r.Methods {
 		apart := ""

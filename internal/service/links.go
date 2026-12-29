@@ -80,6 +80,8 @@ type Seen struct {
 	Methods []string `json:"methods,omitempty"`
 	// New are the parameters that no request of the route had.
 	New []string `json:"new,omitempty"`
+	// Gone is true when that route only ever answered that nothing is there.
+	Gone bool `json:"gone,omitzero"`
 	// Hidden is true for an address with a secret in its path: nobody knows if it was.
 	Hidden bool `json:"hidden,omitzero"`
 }
@@ -154,25 +156,8 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 	if !m.Complete && problem == "" {
 		problem = "the response is not complete"
 	}
-	r := &linkReader{reader: p, find: view.Finder(valueWord), known: map[string]int{}}
-	content = r.hide(content)
-	doc := &document{}
-	if script {
-		doc.scripts = []string{string(content)}
-	} else {
-		doc = readPage(content)
-	}
-	r.page = &url.URL{Scheme: e.Scheme, Host: hostPort(e.Scheme, e.Host, e.Port), Path: "/"}
-	if own, err := url.Parse(string(r.hide(p.text([]byte(e.Path), false)))); err == nil {
-		r.page = r.page.ResolveReference(own)
-		r.page.Scheme, r.page.Host = e.Scheme, hostPort(e.Scheme, e.Host, e.Port) // of the connection
-	}
-	r.base = r.page
-	if doc.base != "" {
-		if base, err := r.page.Parse(clean(doc.base)); err == nil {
-			r.base = base
-		}
-	}
+	r := newLinkReader(p, view)
+	doc := r.open(e, content, script)
 	v := &Links{Origin: r.page.Scheme + "://" + r.page.Host, Shown: []Link{}, Problem: problem, Stopped: p.stopReason(e.Host)}
 	left := length
 	if from == 0 {
@@ -182,6 +167,38 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 	r.code(v, doc.scripts)
 	r.show(v, from, left)
 	return v, nil
+}
+
+func newLinkReader(p *reader, view *sitemap.View) *linkReader {
+	return &linkReader{
+		reader: p, find: view.Finder(valueWord), known: map[string]int{}, refused: map[string]int{}, elsewhere: map[string]int{},
+		links: map[groupKey]*group{}, texts: map[groupKey]*group{}, seenLinks: map[string]*group{}, seenTexts: map[string]bool{}, static: map[string]bool{},
+	}
+}
+
+// open reads the page or the script of an exchange. What is taken from it next is
+// resolved from there.
+func (r *linkReader) open(e store.Exchange, content []byte, script bool) *document {
+	content = r.hide(content)
+	doc := &document{}
+	if script {
+		doc.scripts = []string{string(content)}
+	} else {
+		doc = readPage(content)
+	}
+	r.by = exchangeID(e.ID)
+	r.page = &url.URL{Scheme: e.Scheme, Host: hostPort(e.Scheme, e.Host, e.Port), Path: "/"}
+	if own, err := url.Parse(string(r.hide(r.text([]byte(e.Path), false)))); err == nil {
+		r.page = r.page.ResolveReference(own)
+		r.page.Scheme, r.page.Host = e.Scheme, hostPort(e.Scheme, e.Host, e.Port) // of the connection
+	}
+	r.base = r.page
+	if doc.base != "" {
+		if base, err := r.page.Parse(clean(doc.base)); err == nil {
+			r.base = base
+		}
+	}
+	return doc
 }
 
 // hostPort writes a host as in a URL.
@@ -217,12 +234,39 @@ type linkReader struct {
 
 	all, inCode []*group
 	refused     map[string]int
+	// links and texts are the groups of all and inCode, and what follows the addresses
+	// that were seen, so that several pages may be read one after the other.
+	links, texts map[groupKey]*group
+	seenLinks    map[string]*group
+	seenTexts    map[string]bool
+	static       map[string]bool
+	by           string // the exchange that is read
+	// wanted keeps the addresses of some hosts, or of all when it is nil. The others in
+	// scope are counted in elsewhere.
+	wanted    func(host string) bool
+	elsewhere map[string]int
+}
+
+// passed reports whether the addresses of a host are left out, and counts them.
+func (r *linkReader) passed(host string) bool {
+	switch {
+	case r.outside(host):
+		r.refused[r.written(host, maxAddress)]++
+	case r.wanted != nil && !r.wanted(host):
+		r.elsewhere[r.written(host, maxAddress)]++
+	default:
+		return false
+	}
+	return true
 }
 
 // A group is the addresses of one template, shown as one.
 type group struct {
 	Link
 	own bool // on the host of the page
+	by  string
+	// path is the one of the first address, and query the first address that has one.
+	path, query string
 }
 
 type groupKey struct {
@@ -313,7 +357,7 @@ func (r *linkReader) seen(origin sitemap.Origin, target, method string, names []
 	if route == nil {
 		return s, template
 	}
-	s.Exchange, s.Methods = exchangeID(route.Example), nil
+	s.Exchange, s.Methods, s.Gone = exchangeID(route.Example), nil, route.Gone()
 	for _, name := range names {
 		known := slices.ContainsFunc(route.Params, func(p *sitemap.Tried) bool { return p.Part == "query" && unescape(p.Name) == name })
 		if !known && !slices.Contains(s.New, name) {
@@ -344,7 +388,7 @@ func (r *linkReader) grouped(known map[groupKey]*group, into *[]*group, at group
 	}
 	g := known[at]
 	if g == nil {
-		g = &group{Link: l, own: own}
+		g = &group{Link: l, own: own, by: r.by}
 		known[at] = g
 		*into = append(*into, g)
 		return g
@@ -360,9 +404,7 @@ func (r *linkReader) grouped(known map[groupKey]*group, into *[]*group, at group
 }
 
 func (r *linkReader) addresses(v *Links, doc *document) {
-	known := map[groupKey]*group{}
-	seen, static := map[string]*group{}, map[string]bool{}
-	r.refused = map[string]int{}
+	seen, static := r.seenLinks, r.static
 	for i, l := range doc.links {
 		if len(seen)+len(static) >= maxAddresses {
 			v.Left = len(doc.links) - i
@@ -381,8 +423,7 @@ func (r *linkReader) addresses(v *Links, doc *document) {
 			continue // mailto:, javascript:, data:
 		}
 		host := scope.Host(u.Hostname())
-		if r.outside(host) {
-			r.refused[r.written(host, maxAddress)]++
+		if r.passed(host) {
 			continue
 		}
 		full := u.Scheme + "://" + u.Host + pathOf(u) + "?" + u.RawQuery
@@ -396,8 +437,20 @@ func (r *linkReader) addresses(v *Links, doc *document) {
 		}
 		origin := originOf(u)
 		found, template := r.seen(origin, pathOf(u), "GET", queryNames(u.RawQuery), false)
-		seen[full] = r.grouped(known, &r.all, groupKey{"", origin, template},
+		if secure := (sitemap.Origin{Scheme: "https", Host: origin.Host, Port: 443}); r.wanted != nil && found.Exchange == "" && origin.Scheme == "http" && origin.Port == 80 {
+			// An old link to what was requested since in HTTPS.
+			if other, same := r.seen(secure, pathOf(u), "GET", queryNames(u.RawQuery), false); other.Exchange != "" {
+				found, template, origin = other, same, secure
+			}
+		}
+		g := r.grouped(r.links, &r.all, groupKey{"", origin, template},
 			Link{Address: r.address(u), Path: r.written(template, maxAddress), Seen: found, Comment: l.comment}, host == scope.Host(r.page.Hostname()))
+		if seen[full] = g; g.path == "" {
+			g.path = u.Path
+		}
+		if g.query == "" && u.RawQuery != "" {
+			g.query = r.address(u)
+		}
 	}
 	v.Assets = len(static)
 }
@@ -407,7 +460,7 @@ func isAsset(name string) bool { return slices.Contains(assets, strings.ToLower(
 // code finds the addresses that scripts have as texts. One that is relative, or that comes
 // after a value, is compared with the end of the routes: its start is not known.
 func (r *linkReader) code(v *Links, scripts []string) {
-	known, seen := map[groupKey]*group{}, map[string]bool{}
+	seen := r.seenTexts
 	for _, script := range scripts {
 		found, left := readScript(script)
 		v.CodeLeft = v.CodeLeft || left
@@ -426,8 +479,7 @@ func (r *linkReader) code(v *Links, scripts []string) {
 					v.Unread++
 					continue
 				}
-				if host = scope.Host(u.Hostname()); r.outside(host) {
-					r.refused[r.written(host, maxAddress)]++
+				if host = scope.Host(u.Hostname()); r.passed(host) {
 					continue
 				}
 				origin, target = originOf(u), pathOf(u)
@@ -462,7 +514,7 @@ func (r *linkReader) code(v *Links, scripts []string) {
 			if loose {
 				at.template = "..." + template
 			}
-			r.grouped(known, &r.inCode, at, Link{
+			r.grouped(r.texts, &r.inCode, at, Link{
 				Method: m.method, Address: r.written(shown, maxAddress), Path: r.written(strings.ReplaceAll(template, valueWord, "..."), maxAddress), Seen: state,
 			}, host == scope.Host(r.page.Hostname()))
 		}
@@ -522,13 +574,7 @@ func (r *linkReader) show(v *Links, from, budget int) {
 	if from > 0 {
 		return
 	}
-	for host, count := range r.refused {
-		v.Outside = append(v.Outside, OutsideHost{host, count})
-	}
-	slices.SortFunc(v.Outside, func(a, b OutsideHost) int { return cmp.Or(b.Count-a.Count, strings.Compare(a.Host, b.Host)) })
-	if more := len(v.Outside) - maxOutside; more > 0 {
-		v.Outside, v.MoreOutside = v.Outside[:maxOutside], more
-	}
+	v.Outside, v.MoreOutside = hostsOf(r.refused)
 }
 
 // forms describes those of a page, and returns the room that they take.
@@ -579,7 +625,16 @@ func (r *linkReader) forms(v *Links, doc *document, budget int) (used int) {
 		}
 		one := Form{Method: r.written(cmp.Or(f.method, "GET"), maxFieldValue), Address: r.address(to), Encoding: r.written(f.encoding, maxFieldValue), Comment: f.comment}
 		if to.Scheme == "http" || to.Scheme == "https" {
-			one.Seen, _ = r.seen(originOf(to), pathOf(to), one.Method, nil, false)
+			var names []string // a browser puts them in the query
+			if strings.EqualFold(one.Method, "GET") {
+				for _, c := range fields[i] {
+					names = append(names, c.name)
+				}
+			}
+			one.Seen, _ = r.seen(originOf(to), pathOf(to), one.Method, names, false)
+			for i, name := range one.New {
+				one.New[i] = r.written(name, maxFieldValue)
+			}
 			one.OutOfScope = r.outside(scope.Host(to.Hostname()))
 		}
 		used += len(one.Address) + 60
