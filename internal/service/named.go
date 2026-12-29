@@ -169,7 +169,7 @@ func (m *mapped) named(ctx context.Context, r SitemapRequest, host string) (*Nam
 		if script {
 			reader.given = given[scriptKey(reader.page)]
 		}
-		reader.code(page, doc.scripts)
+		reader.code(page, doc)
 		if !script {
 			reader.give(given, doc)
 		}
@@ -225,7 +225,7 @@ func (m *mapped) pages(host string) []int64 {
 			}
 			last[as][c.Target] = c.ID
 		}
-		for _, as := range []textKind{isHTML, isXML, isMarkdown, isScript} {
+		for _, as := range []textKind{isHTML, isXML, isMarkdown, isJSON, isScript} {
 			ids := slices.SortedFunc(maps.Values(last[as]), func(a, b int64) int { return cmp.Compare(b, a) })
 			if ids = ids[:min(len(ids), pagesOfRoute)]; as == isScript {
 				scripts = append(scripts, ids...)

@@ -376,10 +376,10 @@ func reflecting(t *testing.T, given string, http2 bool) string {
 // No way out of the API gives a secret to an agent: every route, in both formats,
 // every tool, and the files that an export writes. The owner makes the same calls,
 // to know that they had something to hide.
-func TestNothingLeaks(t *testing.T) {
-	t.Run("HTTP/1.1", func(t *testing.T) { nothingLeaks(t, false) })
-	t.Run("HTTP/2", func(t *testing.T) { nothingLeaks(t, true) })
-}
+func TestNothingLeaks(t *testing.T) { nothingLeaks(t, false) }
+
+// TestNothingLeaksInHTTP2 is apart so that both can run at once, each in its process.
+func TestNothingLeaksInHTTP2(t *testing.T) { nothingLeaks(t, true) }
 
 func nothingLeaks(t *testing.T, http2 bool) {
 	server := hookdtest.NewFake(t, true)

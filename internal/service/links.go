@@ -155,7 +155,7 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 		as = isHTML
 	}
 	if as == noLinks {
-		return nil, invalid("%s is no page: only HTML, JavaScript, XML and Markdown have links to list, and this is %s. Look for its addresses with a text to find", exchangeID(e.ID), kind)
+		return nil, invalid("%s is no page: only HTML, JavaScript, JSON, XML and Markdown have links to list, and this is %s. Look for its addresses with a text to find", exchangeID(e.ID), kind)
 	}
 	view, _, err := p.routes(ctx)
 	if err != nil {
@@ -172,7 +172,7 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 		left -= r.forms(v, doc, length/2)
 	}
 	r.addresses(v, doc)
-	r.code(v, doc.scripts)
+	r.code(v, doc)
 	r.show(v, from, left)
 	return v, nil
 }
@@ -506,17 +506,18 @@ func (r *linkReader) addresses(v *Links, doc *document) {
 
 func isAsset(name string) bool { return slices.Contains(assets, strings.ToLower(path.Ext(name))) }
 
-// code finds the addresses that scripts have as texts. One that is relative, or that comes
+// code finds the addresses that scripts and data have as texts. One that is relative, or that comes
 // after a value, is compared with the end of the routes: its start is not known.
-func (r *linkReader) code(v *Links, scripts []string) {
+func (r *linkReader) code(v *Links, doc *document) {
 	seen := r.seenTexts
 	var added []addition
 	r.bases, r.names = map[string]string{}, map[string]string{}
 	for name, address := range r.given {
 		r.bases[name], r.names[name] = address, address
 	}
-	var all [][]mention
-	for _, script := range scripts {
+	all := [][]mention{doc.texts}
+	v.CodeLeft = v.CodeLeft || doc.left
+	for _, script := range doc.scripts {
 		read := readScript(script)
 		v.CodeLeft = v.CodeLeft || read.left
 		added, all = append(added, read.added...), append(all, read.found)

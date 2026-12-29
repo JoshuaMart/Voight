@@ -423,6 +423,27 @@ func TestTriesAgainstASecondSend(t *testing.T) {
 	}
 }
 
+// An ETag that changes at each answer says nothing that the body does not.
+func TestTriesWithATagForEachAnswer(t *testing.T) {
+	s := newTest(t)
+	visits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visits++
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, visits))
+		if r.URL.Query().Get("q") == "7" {
+			fmt.Fprint(w, "seven")
+		} else {
+			fmt.Fprint(w, "nothing")
+		}
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/?q=1"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Against: "e1", Tries: []Try{values("query", "q", "2", "3", "7", "8")}})
+	if got := groupsOf(r.Tries); got != "same q=2 q=3 q=8 | 200 q=7" || visits != 5 {
+		t.Errorf("got %s, with %d sent", got, visits)
+	}
+}
+
 // What names its own parameter makes no page that changes: no advice for one value each.
 func TestTriesThatNameTheirPlace(t *testing.T) {
 	s := newTest(t)

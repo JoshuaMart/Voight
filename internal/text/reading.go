@@ -19,8 +19,13 @@ func Search(r *service.SearchResult) string {
 	if len(r.Exchanges) == 0 {
 		w.line("no exchange matches")
 	}
-	if r.Before != "" {
+	switch {
+	case r.Before != "" && r.Total > 0:
+		w.line("%s in all, more: add --before %s", plural(r.Total, "exchange"), r.Before)
+	case r.Before != "":
 		w.line("more: add --before %s", r.Before)
+	case r.Total > 0:
+		w.line("%s in all", plural(r.Total, "exchange"))
 	}
 	if len(r.Unwritten) > 0 {
 		w.line("not here: the exchanges of %s, which cannot be written yet", strings.Join(r.Unwritten, ", "))

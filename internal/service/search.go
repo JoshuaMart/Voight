@@ -98,11 +98,16 @@ const (
 	// searchPart is how many exchanges of a list are looked at together: a list can have
 	// most of the history.
 	searchPart = 500
+	// maxCounted is how many exchanges are looked at one by one to count them.
+	maxCounted = 5000
 )
 
 // A SearchResult is the exchanges found, the last ones first.
 type SearchResult struct {
 	Exchanges []Exchange `json:"exchanges"`
+	// Total is how many match in all, those before and after these ones included. It is
+	// absent when only reading more would tell it, as for a text.
+	Total int `json:"total,omitzero"`
 	// Before is what to give to read on, when there are more.
 	Before string `json:"before,omitzero" mask:"-"`
 	// Unwritten are the sequences that are over and whose exchanges are not here,
@@ -217,6 +222,11 @@ func (s *Service) Search(ctx context.Context, actor string, r SearchRequest) (an
 		}
 		result.Exchanges = append(result.Exchanges, newExchange(e))
 	}
+	if result.Total = len(result.Exchanges); result.Before != "" || filter.Before != 0 {
+		if result.Total, err = p.total(ctx, filter, r); err != nil {
+			return nil, p.failure(ctx, err)
+		}
+	}
 	var from time.Time
 	if result.Before != "" {
 		from = found[limit-1].At
@@ -270,6 +280,35 @@ func (p *reader) search(ctx context.Context, filter store.Filter, r SearchReques
 	return found, nil
 }
 
+// total counts the exchanges that match, wherever the reader is in them, or returns 0 when
+// they are too many to look at, or have to be read for a text.
+func (p *reader) total(ctx context.Context, filter store.Filter, r SearchRequest) (int, error) {
+	if r.Text != "" {
+		return 0, nil
+	}
+	only, err := p.only(ctx, r)
+	if err != nil {
+		return 0, err
+	}
+	filter.Before, filter.Only = 0, only
+	count, err := p.store.Count(ctx, filter)
+	if err != nil || !p.hides(filter) || count > maxCounted {
+		if p.hides(filter) {
+			count = 0
+		}
+		return count, err
+	}
+	// What is hidden from the reader may match.
+	t := &textSearch{reader: p}
+	found, err := t.search(ctx, filter, maxCounted)
+	return len(found), err
+}
+
+// hides reports whether the filter may match something that the reader does not see.
+func (p *reader) hides(f store.Filter) bool {
+	return p.secrets != nil && f.Path+f.Type+f.Method+f.Tag != ""
+}
+
 // only returns the exchanges of the route and of the identity asked for, in order, or nil
 // when the search asks for neither.
 func (p *reader) only(ctx context.Context, r SearchRequest) (only []int64, err error) {
@@ -305,7 +344,7 @@ func (p *reader) only(ctx context.Context, r SearchRequest) (only []int64, err e
 // search looks for the text, if any, in the exchanges that the filter keeps.
 func (t *textSearch) search(ctx context.Context, filter store.Filter, limit int) ([]store.Exchange, error) {
 	p := t.reader
-	if len(t.text) == 0 && (p.secrets == nil || filter.Path+filter.Type+filter.Method+filter.Tag == "") {
+	if len(t.text) == 0 && !p.hides(filter) {
 		return p.store.Search(ctx, filter, limit)
 	}
 	var found []store.Exchange

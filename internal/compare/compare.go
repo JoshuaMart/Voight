@@ -29,7 +29,8 @@ const (
 // A Difference is a place where the second body is not like the first one.
 type Difference struct {
 	// Where is a JSON path, a line of the first body or of its text, or "markup line" for a
-	// tag, a script, a style, or a comment on that line of the first body.
+	// tag, a script, a style, or a comment on that line of the first body. In a long line, it
+	// has the byte too, from 1.
 	Where string `json:"where"`
 	// Before and After are what is there, with "..." where they were cut. An
 	// absent one was added or removed.
@@ -39,16 +40,16 @@ type Difference struct {
 	path []jsonpath.Step
 	// The lines, and where they start in the first body. A JSON value has itself.
 	start       int
-	first, then []string
-	markup      *pieces // of the first body, when the lines are its markup
+	first, then []line
+	from        *places // of the first body
 }
 
 // InMarkup is true for what the text of a page does not show.
-func (d *Difference) InMarkup() bool { return d.markup != nil }
+func (d *Difference) InMarkup() bool { return d.from != nil && d.from.markup }
 
 // Sides are what differs, whole.
 func (d *Difference) Sides() (before, after string) {
-	return strings.Join(d.first, "\n"), strings.Join(d.then, "\n")
+	return join(d.first), join(d.then)
 }
 
 // A Result is all that differs.
@@ -101,7 +102,7 @@ func Bodies(a, b Body, mask Mask) Result {
 	first, second := mask(a).Text(0, len(a.Content)), mask(b).Text(0, len(b.Content))
 	if strings.Contains(a.Type, "html") && strings.Contains(b.Type, "html") {
 		one, two := split(first), split(second)
-		text, markup := byLine(one.text, two.text, nil), byLine(one.markup, two.markup, one)
+		text, markup := byLine(whole(one.text), whole(two.text), &places{}), byLine(one.markup, two.markup, &one.at)
 		r.How = ByMarkup
 		if len(text) > 0 {
 			r.How = ByText
@@ -114,11 +115,83 @@ func Bodies(a, b Body, mask Mask) Result {
 		r.How = ByLine
 	}
 	before, after := strings.Split(string(first), "\n"), strings.Split(string(second), "\n")
-	r.Differences = byLine(before, after, nil)
-	if len(before)+len(after) > fewLines && len(r.Differences) == 1 && r.Differences[0].whole(len(before)) {
-		r.How, r.Differences = Unlike, nil
+	one, at := inParts(before)
+	two, _ := inParts(after)
+	r.Differences = byLine(one, two, at)
+	if len(r.Differences) == 1 && r.Differences[0].whole(len(one)) {
+		if len(before)+len(after) > fewLines {
+			r.How, r.Differences = Unlike, nil
+		} else {
+			r.Differences = byLine(whole(before), whole(after), &places{})
+		}
 	}
 	return r
+}
+
+// A line is one of a body, or a part of a long one.
+type line struct {
+	text string
+	more bool // the line goes on in the next part
+}
+
+// whole makes lines that are not cut.
+func whole(texts []string) []line {
+	all := make([]line, len(texts))
+	for i, text := range texts {
+		all[i].text = text
+	}
+	return all
+}
+
+func join(lines []line) string {
+	var b strings.Builder
+	for i, l := range lines {
+		b.WriteString(l.text)
+		if !l.more && i < len(lines)-1 {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+// places say where the lines of a body are. A body whose lines are all whole needs none.
+type places struct {
+	markup bool
+	at     []int // the number of each one, from 1
+	column []int // where a part starts in its line, from 1, or 0 for a whole line
+}
+
+// longLine is from where a line is cut to compare its parts: a script that a tool wrote on
+// one line would else differ as a whole.
+const longLine = 500
+
+// inParts cuts the long lines after each character that ends something in a script, a style
+// or data, so that the same text is cut at the same places in both bodies.
+func inParts(texts []string) ([]line, *places) {
+	at := &places{}
+	var all []line
+	for i, text := range texts {
+		all = at.add(all, text, i+1)
+	}
+	return all, at
+}
+
+// add gives a line to a list, in parts when it is long.
+func (p *places) add(all []line, text string, number int) []line {
+	if len(text) <= longLine {
+		p.at, p.column = append(p.at, number), append(p.column, 0)
+		return append(all, line{text: text})
+	}
+	for from := 0; from < len(text); {
+		end := strings.IndexAny(text[from:], ";,{}")
+		if end++; end == 0 {
+			end = len(text) - from
+		}
+		p.at, p.column = append(p.at, number), append(p.column, from+1)
+		from += end
+		all = append(all, line{text[from-end : from], from < len(text)})
+	}
+	return all
 }
 
 // fewLines are worth showing even when they have nothing in common.
@@ -167,9 +240,9 @@ func (r Result) Numbers() (numbers, rest Result) {
 		for i := range d.first {
 			one, to := d, &rest
 			if len(d.first) > 1 {
-				one = lines(d.start+i, d.first[i:i+1], d.then[i:i+1], d.markup)
+				one = lines(d.start+i, d.first[i:i+1], d.then[i:i+1], d.from)
 			}
-			if plain(d.first[i]) == plain(d.then[i]) {
+			if plain(d.first[i].text) == plain(d.then[i].text) {
 				to = &numbers
 			}
 			to.Differences = append(to.Differences, one)
@@ -238,7 +311,7 @@ func (d Difference) withoutLines(noise []Difference) (kept []Difference, masked 
 		for to < end && changes(to) == noisy {
 			to++
 		}
-		part := lines(from, d.first[from-d.start:to-d.start], d.then[from-d.start:to-d.start], d.markup)
+		part := lines(from, d.first[from-d.start:to-d.start], d.then[from-d.start:to-d.start], d.from)
 		if noisy {
 			masked = append(masked, part.Where)
 		} else {
@@ -288,7 +361,7 @@ func (c *comparison) values(path []jsonpath.Step, a, b jsonpath.Place, depth int
 			before, after := around(one, two)
 			c.add(path, &before, &after)
 			d := &c.all[len(c.all)-1]
-			d.first, d.then = []string{one}, []string{two}
+			d.first, d.then = []line{{text: one}}, []line{{text: two}}
 		}
 		return
 	}
@@ -398,30 +471,35 @@ func compact(value []byte) []byte {
 // pieces are the two sides of a page: the text that is read, one line for each piece, and
 // the rest, which is its tags, comments, and the lines of its scripts and styles.
 type pieces struct {
-	text, markup []string
-	at           []int // the line of each piece of markup, from 1
+	text   []string
+	markup []line
+	at     places // of the markup
 }
 
 func split(page []byte) *pieces {
-	p := &pieces{}
+	p := &pieces{at: places{markup: true}}
+	tag := func(raw string, number int) {
+		p.markup = append(p.markup, line{text: raw})
+		p.at.at, p.at.column = append(p.at.at, number), append(p.at.column, 0)
+	}
 	z := html.NewTokenizer(bytes.NewReader(page))
-	hidden, line := "", 1
+	hidden, number := "", 1
 	for {
 		kind := z.Next()
 		raw := string(z.Raw()) // before the name of the tag, which is put in lower case there
-		first := line
-		line += strings.Count(raw, "\n")
+		first := number
+		number += strings.Count(raw, "\n")
 		switch kind {
 		case html.ErrorToken:
 			if raw != "" { // a tag without its end
-				p.markup, p.at = append(p.markup, raw), append(p.at, first)
+				tag(raw, first)
 			}
 			return p
 		case html.TextToken:
 			if hidden != "" {
 				for i, one := range strings.Split(raw, "\n") {
 					if one = strings.TrimSpace(one); one != "" {
-						p.markup, p.at = append(p.markup, one), append(p.at, first+i)
+						p.markup = p.at.add(p.markup, one, first+i)
 					}
 				}
 			} else if text := strings.Join(strings.Fields(string(z.Text())), " "); text != "" {
@@ -437,12 +515,12 @@ func split(page []byte) *pieces {
 				hidden = ""
 			}
 		}
-		p.markup, p.at = append(p.markup, raw), append(p.at, first)
+		tag(raw, first)
 	}
 }
 
-// byLine compares two lists of lines, which are markup when it is given.
-func byLine(a, b []string, markup *pieces) []Difference {
+// byLine compares two lists of lines. from says where those of the first one are.
+func byLine(a, b []line, from *places) []Difference {
 	start, end := 0, 0
 	for start < min(len(a), len(b)) && a[start] == b[start] {
 		start++
@@ -452,37 +530,50 @@ func byLine(a, b []string, markup *pieces) []Difference {
 	}
 	var all []Difference
 	for _, h := range hunks(a[start:len(a)-end], b[start:len(b)-end]) {
-		all = append(all, lines(start+h.a0, a[start+h.a0:start+h.a1], b[start+h.b0:start+h.b1], markup))
+		all = append(all, lines(start+h.a0, a[start+h.a0:start+h.a1], b[start+h.b0:start+h.b1], from))
 	}
 	return all
 }
 
 // lines is the difference between lines of the first body, from start, and those
 // that take their place.
-func lines(start int, first, then []string, markup *pieces) Difference {
-	what, where, from, to := "line", "before", start+1, start+len(first)
-	if markup != nil {
+func lines(start int, first, then []line, at *places) Difference {
+	what, where := "line", "before"
+	if at.markup {
 		what = "markup line"
-		if start >= len(markup.at) {
-			where = "after" // the last piece
-		}
-		line := func(i int) int {
-			if len(markup.at) == 0 {
-				return 1
-			}
-			return markup.at[min(i, len(markup.at)-1)]
-		}
-		from, to = line(start), line(max(start, start+len(first)-1))
 	}
-	d := Difference{start: start, first: first, then: then, markup: markup, Where: fmt.Sprintf("%s %d", what, from)}
+	if at.markup && start >= len(at.at) {
+		where = "after" // the last one
+	}
+	place := func(i int) (number, column int) {
+		switch last := len(at.at) - 1; {
+		case i <= last:
+			return at.at[i], at.column[i]
+		case last < 0 && !at.markup:
+			return i + 1, 0
+		case last < 0:
+			return 1, 0
+		case at.markup:
+			return at.at[last], at.column[last]
+		default:
+			return at.at[last] + 1, 0
+		}
+	}
+	from, column := place(start)
+	to, _ := place(max(start, start+len(first)-1))
+	one := fmt.Sprintf("%s %d", what, from)
+	if column > 0 {
+		one += fmt.Sprintf(", byte %d", column)
+	}
+	d := Difference{start: start, first: first, then: then, from: at, Where: one}
 	if to > from {
 		d.Where = fmt.Sprintf("%ss %d to %d", what, from, to)
 	}
-	before, after := strings.Join(first, "\n"), strings.Join(then, "\n")
+	before, after := join(first), join(then)
 	switch {
 	case len(first) == 0:
 		after = cut(after, 0)
-		d.Where = fmt.Sprintf("%s %s %d", where, what, from)
+		d.Where = where + " " + one
 		d.After = &after
 	case len(then) == 0:
 		before = cut(before, 0)
@@ -541,7 +632,7 @@ const maxEdits = 1000
 
 // hunks finds the smallest difference between two lists of lines, with the
 // algorithm of Myers.
-func hunks(a, b []string) []hunk {
+func hunks[Line comparable](a, b []Line) []hunk {
 	if len(a) == 0 && len(b) == 0 {
 		return nil
 	}

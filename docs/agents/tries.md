@@ -28,7 +28,7 @@ In a body in chunks, the place is not known. `{}` is refused there, and a value 
 
 ## Groups
 
-Two answers are alike when they have the same status, type, headers, and body. Headers that come and go by themselves are left out (`unsteady`), and so are the values made for each answer (`ownValue`).
+Two answers are alike when they have the same status, type, headers, and body. Headers that come and go by themselves are left out (`unsteady`), and so are the values made for each answer (`ownValue`), an `ETag` included: the body is compared, and says more.
 
 | Case | Rule |
 | --- | --- |

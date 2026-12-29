@@ -1,6 +1,6 @@
 # Links of a page
 
-Where a page, a script, an XML answer or a Markdown text leads, and what of it nobody requested. Owner page: [Sitemap](../briques/sitemap.md#ce-que-les-pages-citent).
+Where a page, a script, a JSON or XML answer, or a Markdown text leads, and what of it nobody requested. Owner page: [Sitemap](../briques/sitemap.md#ce-que-les-pages-citent).
 
 `read e412 --links`, or `"view":"links"`. `internal/service/page.go` reads the page, `script.go` the scripts, `linking.go` the rest, and `links.go` beside them says what each address is. Nothing is sent and nothing is stored: the body is read again at each call, in about 10 ms for a page and 70 ms for a script of 4.5 MB.
 
@@ -58,6 +58,7 @@ An address on `localhost`, or on another machine that only the server reaches, i
 | A page may be broken, or huge | Tags are read without making a tree. The number of addresses is bounded, and what is left out is counted |
 | Links in comments and in `<noscript>` | Both are read, and the first ones are marked |
 | XML has addresses that are no links | Namespaces and schemas are left out. `href`, `xlink:href`, `src` and an element that is one address, such as `<loc>`, are read |
+| JSON has texts of any kind | A whole URL and a path from the root are links, names of members included, as in the description of an API. One with a place for a value, `/users/{id}`, and a relative one with a name such as `url`, are only likely (`readJSON`) |
 | Markdown is often sent as plain text | A `text/plain` is read as Markdown when its path ends with `.md` |
 
 ## Scripts

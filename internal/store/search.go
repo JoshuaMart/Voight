@@ -108,3 +108,10 @@ func (s *Store) Search(ctx context.Context, filter Filter, limit int) ([]Exchang
 	}
 	return all, rows.Err()
 }
+
+// Count returns how many exchanges match.
+func (s *Store) Count(ctx context.Context, filter Filter) (count int, err error) {
+	where, args := filter.where()
+	err = s.reads.QueryRowContext(ctx, "SELECT count(*) FROM exchange e WHERE "+where, args...).Scan(&count)
+	return count, err
+}

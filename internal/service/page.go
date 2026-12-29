@@ -18,6 +18,9 @@ type document struct {
 	forms    []docForm
 	controls []control
 	scripts  []string // what the page holds itself, the handlers of its tags included
+	// texts are likely addresses that no script has, and left is true when there are more.
+	texts []mention
+	left  bool
 }
 
 type docLink struct {

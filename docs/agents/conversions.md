@@ -69,7 +69,7 @@ An XML element with both a text and children keeps the text as `#text`. A name t
 ## Comparing
 
 1. Status, headers, size, time.
-2. For JSON, the paths added, removed, or changed. For HTML, the text, or the tags when only they differ. Otherwise lines, unless nothing is common. An agent's text and lines are compared once masked.
+2. For JSON, the paths added, removed, or changed. For HTML, the text, or the tags when only they differ. Otherwise lines, unless nothing is common. A line of more than 500 bytes, as in a script that a tool made small, is cut after each `;`, `,`, `{` and `}`, and its parts are compared as lines are: `line 1, byte 3247000`. What changes by itself then hides its part, not the line. An agent's text and lines are compared once masked.
 3. Noise is what differs between two sends of the original. It is masked only when the second send was asked for, and the answer says what was masked. Never guess noise by name: a field called `token` can be the finding.
 
 | Noise | Rule |
