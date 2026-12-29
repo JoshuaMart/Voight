@@ -222,6 +222,16 @@ func TestDialErrors(t *testing.T) {
 		t.Errorf("got %v, want a failed handshake", err)
 	}
 	p.received(1) // it is closed
+	if failed.After != 0 {
+		t.Errorf("got %v, for a failure that is no timeout", failed)
+	}
+	mute := newPeer(t, func(c *peerConn) { c.drain() })
+	https.Port = mute.target.Port
+	short, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
+	defer cancel()
+	if _, err = engine.Dial(short, dial, https); !errors.As(err, &failed) || failed.After < 50*time.Millisecond || !strings.Contains(err.Error(), "exceeded, after ") {
+		t.Errorf("got %v, want how long the handshake was waited for", err)
+	}
 	refused := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("refused by policy") }
 	_, err = engine.Dial(ctx, refused, p.target)
 	if !errors.As(err, &failed) || failed.Handshake || failed.Err.Error() != "refused by policy" {

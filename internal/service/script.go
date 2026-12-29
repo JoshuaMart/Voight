@@ -72,7 +72,9 @@ var (
 	fetched  = regexp.MustCompile(`\b(?:fetch|axios|ajax|request)\s*\(\s*` + base)
 	option   = regexp.MustCompile(`(?i)\b(?:url|uri|endpoint|action)["']?\s*[:=]\s*` + base)
 	// loads is a call that runs another script.
-	loads     = regexp.MustCompile(`(?:\bnew\s+(?:Shared)?Worker|\bimportScripts|\bserviceWorker\.register)\s*\(\s*(?:new\s+URL\s*\(\s*)?` + base)
+	loads = regexp.MustCompile(`(?:\bnew\s+(?:Shared)?Worker|\bimportScripts|\bserviceWorker\.register)\s*\(\s*(?:new\s+URL\s*\(\s*)?` + base)
+	// opens is a call, or a value, that sends the browser somewhere.
+	opens     = regexp.MustCompile(`(?:\bwindow\.open\s*\(|\blocation\.(?:assign|replace)\s*\(|\blocation(?:\.href)?\s*=)\s*` + base)
 	methodFor = regexp.MustCompile(`(?i)\b(?:method|type)["']?\s*:\s*["'](get|post|put|patch|delete|head|options)["']`)
 	joined    = regexp.MustCompile(`(?:\+|\.concat\([^()]*,)\s*$`)
 	joins     = regexp.MustCompile(`^\s*(?:\+[^+]|\.concat\()`)
@@ -100,8 +102,9 @@ const base = `(?:(?:(?:[\w$.]+\s*\+\s*)+|["']{2}\.concat\([\w$.]+,)\s*)?$`
 var unescapeScript = strings.NewReplacer(`\/`, `/`, `\u002F`, `/`, `\u002f`, `/`, `\u0026`, `&`, `\u003D`, `=`, `\u003d`, `=`)
 
 // readScript finds the addresses that a script has as texts, each one once for a method. It
-// does not run nor understand the script: these are likely ones.
-func readScript(script string) (r scriptRead) {
+// does not run nor understand the script: these are likely ones. handler is true for the code
+// of an attribute such as onclick.
+func readScript(script string, handler bool) (r scriptRead) {
 	known, adds, seen := map[mention]bool{}, map[addition]bool{}, 0
 	r.bases, r.names = map[string]string{}, map[string]string{}
 	used := map[int]bool{} // the texts that a longer one has
@@ -135,7 +138,7 @@ func readScript(script string) (r scriptRead) {
 			}
 			continue
 		}
-		m, ok := mentioned(text, before, after)
+		m, ok := mentioned(text, before, after, handler)
 		m.after = m.after || open
 		if ends := strings.TrimRight(before, " \t\r\n"); text == alone && !m.after && strings.HasSuffix(ends, "=") && strings.Contains(text, "/") {
 			if name := assigned.FindStringSubmatch(ends); name != nil {
@@ -506,7 +509,7 @@ func stringAt(script string, from int) (text string, end int) {
 }
 
 // mentioned tells an address from any other text, by its form and by what is around it.
-func mentioned(text, before, after string) (m mention, ok bool) {
+func mentioned(text, before, after string, handler bool) (m mention, ok bool) {
 	// A look at the closest character spares most of the expressions: there may be as many
 	// texts as the target wants.
 	before = strings.TrimRight(before, " \t\r\n")
@@ -543,6 +546,8 @@ func mentioned(text, before, after string) (m mention, ok bool) {
 		}
 	} else if (last == "(" || last == "+" || last == ",") && (strings.Contains(before, "orker") || strings.Contains(before, "importScripts")) && loads.MatchString(before) {
 		m.method, call, script = "GET", true, true
+	} else if (strings.Contains(before, "open") || strings.Contains(before, "location")) && opens.MatchString(before) {
+		m.method, call = "GET", true
 	}
 	m.text = text
 	switch {
@@ -556,7 +561,8 @@ func mentioned(text, before, after string) (m mention, ok bool) {
 	case strings.HasPrefix(text, "/"):
 		return m, rooted.MatchString(text) && !system.MatchString(text)
 	case strings.HasPrefix(text, "./"), strings.HasPrefix(text, "../"):
-		return m, call || dynamic.MatchString(text) // else the name of a module
+		// Else the name of a module, which has no variable part and is in no handler.
+		return m, call || dynamic.MatchString(text) || (handler || m.before || m.after || bare != text) && (exposed.MatchString(bare) || handler && isAsset(bare))
 	case strings.ContainsAny(bare, ":,()*@;[]\"") && !strings.Contains(bare, "?"), strings.HasPrefix(text, "?"), strings.HasPrefix(text, "#"), strings.HasPrefix(text, "."):
 		return m, false
 	case strings.Contains(strings.SplitN(bare, "?", 2)[0], ":"):

@@ -6,6 +6,7 @@ test('a status is that of the answer, or why there is none', () => {
 	const of = (e: Partial<Exchange>) => status(e as Exchange);
 	expect(of({ status: 200, outcome: 'complete' })).toEqual({ text: '200', tone: '', why: undefined });
 	expect(of({ status: 200, outcome: 'timeout' }).why).toBe('ended by: timeout');
+	expect(of({ outcome: 'timeout', gave_up_ms: 10001.2 }).why).toBe('ended by: timeout, 10001 ms after the request');
 	expect(of({ status: 200, outcome: 'closed', reset: 'CANCEL' }).why).toBe('stream reset: CANCEL');
 	expect(of({ outcome: 'client-closed' })).toEqual({ text: 'no answer', tone: 'wait', why: 'given up by the browser' });
 	expect(of({ open: true }).text).toBe('open');

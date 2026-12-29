@@ -174,6 +174,25 @@ func changes(e *service.Exchange) string {
 	return " with " + strings.Join(all, ", ")
 }
 
+// gaveUp says how long an answer was waited for, and how long the connection took to open:
+// a slow program is not a host that does not answer.
+func gaveUp(e *service.Exchange) string {
+	if e.GaveUpMS == nil {
+		return ""
+	}
+	what := ", "
+	if e.Status == 0 && e.ResponseSize == 0 {
+		what += "nothing in "
+	} else {
+		what += "not whole "
+	}
+	what += millis(*e.GaveUpMS) + " after the request"
+	if e.OpenedMS != nil {
+		what += ", connected in " + millis(*e.OpenedMS)
+	}
+	return what
+}
+
 // Exchange writes the line of an exchange.
 func Exchange(e *service.Exchange) string {
 	method := inline(e.Method)
@@ -208,7 +227,7 @@ func Exchange(e *service.Exchange) string {
 	case e.Outcome == "client-closed":
 		parts = append(parts, "given up by the browser")
 	default:
-		parts = append(parts, "ended by: "+e.Outcome)
+		parts = append(parts, "ended by: "+e.Outcome+gaveUp(e))
 	}
 	if e.Reset != "" {
 		parts = append(parts, "stream reset: "+e.Reset)

@@ -112,7 +112,9 @@ type DialError struct {
 	Address string
 	// Handshake is true when TLS failed, false when the connection did.
 	Handshake bool
-	Err       error
+	// After is how long the opening lasted, for one that ended by timeout.
+	After time.Duration
+	Err   error
 }
 
 // Error implements error.
@@ -121,14 +123,26 @@ func (e *DialError) Error() string {
 	if e.Handshake {
 		what = "TLS handshake with"
 	}
-	if e.Connection != "" {
-		return fmt.Sprintf("engine: connection %q: %s %s: %v", e.Connection, what, e.Address, e.Err)
+	after := ""
+	if e.After > 0 {
+		after = fmt.Sprintf(", after %d ms", e.After.Milliseconds())
 	}
-	return fmt.Sprintf("engine: %s %s: %v", what, e.Address, e.Err)
+	if e.Connection != "" {
+		return fmt.Sprintf("engine: connection %q: %s %s: %v%s", e.Connection, what, e.Address, e.Err, after)
+	}
+	return fmt.Sprintf("engine: %s %s: %v%s", what, e.Address, e.Err, after)
 }
 
 // Unwrap returns the cause.
 func (e *DialError) Unwrap() error { return e.Err }
+
+// lasted is the time since start for an error that is a timeout, else zero.
+func lasted(err error, start time.Time) time.Duration {
+	if !isTimeout(err) {
+		return 0
+	}
+	return time.Since(start)
+}
 
 // ConnInfo describes how a connection was opened.
 type ConnInfo struct {
@@ -177,7 +191,7 @@ func Dial(ctx context.Context, dial DialFunc, target Target) (*Conn, error) {
 	info := ConnInfo{DialStart: time.Now()}
 	transport, err := dial(ctx, "tcp", address)
 	if err != nil {
-		return nil, &DialError{Address: address, Err: err}
+		return nil, &DialError{Address: address, After: lasted(err, info.DialStart), Err: err}
 	}
 	info.Connected = time.Now()
 	info.Ready = info.Connected
@@ -190,7 +204,7 @@ func Dial(ctx context.Context, dial DialFunc, target Target) (*Conn, error) {
 		secured := tls.Client(transport, config)
 		if err := secured.HandshakeContext(ctx); err != nil {
 			transport.Close()
-			return nil, &DialError{Address: address, Handshake: true, Err: err}
+			return nil, &DialError{Address: address, Handshake: true, After: lasted(err, info.DialStart), Err: err}
 		}
 		info.Ready = time.Now()
 		state := secured.ConnectionState()

@@ -11,7 +11,7 @@ import (
 
 func mentionsOf(script string) string {
 	var all []string
-	for _, m := range readScript(script).found {
+	for _, m := range readScript(script, false).found {
 		text := strings.ReplaceAll(m.text, aValue, "+")
 		if m.before {
 			text = "+" + text
@@ -28,37 +28,40 @@ func mentionsOf(script string) string {
 // call when it is written there.
 func TestReadScript(t *testing.T) {
 	for script, want := range map[string]string{
-		`const cgi = "/cgi-bin/live/Data.py"`:                                                                  "/cgi-bin/live/Data.py",
-		`document.forms[0].action = "ChangeLocale.do";`:                                                        "ChangeLocale.do",
-		`h='<a href="EditMenu.do?action=del&name=' + id + '">Delete</a>'`:                                      "EditMenu.do?action=del&name=+",
-		`u=cut(a,0,b.length-2)+'/svc/directoryService'`:                                                        "+/svc/directoryService",
-		`A.post("/user/login",e),A.get("/user/logout"),A.delete("/event",{data:{id:e}})`:                       "POST /user/login | GET /user/logout | DELETE /event",
-		`A.get("/date/".concat(e)),A.post("/page?n=".concat(e,"&size=").concat(a))`:                            "GET /date/+ | POST /page?n=+&size=+",
-		`x.open("PUT", "/files/1"); fetch("/a/b"); fetch("/a/c", {headers:{a:"b"},method:"POST"})`:             "PUT /files/1 | GET /a/b | POST /a/c",
-		`$.ajax({type:"POST",url:"save.php"}); $.ajax({url:"/list", method: 'PATCH'})`:                         "POST save.php | PATCH /list",
-		"fetch(`${API}/users/${id}/orders?all=${x}`)":                                                          "GET +/users/${id}/orders?all=${x}",
-		"load(`config/${n}.json`); m=`report-${n}`; g.get(\"\".concat(b,\"/x/y\"))":                            "config/${n}.json | GET +/x/y",
-		`{"url":"https:\/\/lab.test\/api\u0026x","next":"\/v2\/items"}`:                                        "https://lab.test/api&x | /v2/items",
-		`"<a href=\"/quoted/one\">"`:                                                                           "/quoted/one",
-		`var r=/["']/g; go("/after/regexp")`:                                                                   "/after/regexp",
-		`a("/same"); b.get("/same"); c("/same")`:                                                               "GET /same",
-		`fetch("../up/users"); require("../up/users"); require("./locale/fr.js")`:                              "GET ../up/users",
-		`t.match("/usr/share/gdal/x.csv","/dev/null","/tmp","/g","/","//","/*")`:                               "",
-		`["application/json","text/csv;charset=utf-8","image/svg+xml","DD/MM/YYYY","LAYERS/ADD"]`:              "",
-		`x="http://www.w3.org/2000/svg"; y="and/or"; z="menu.action"; w="a.b.c"; v="mailto:a@b.do"`:            "",
-		"t.test(h)?\"mock/short.json\":`service/link/shorten${n}?url=${encodeURIComponent(t)}`":                "mock/short.json | service/link/shorten${n}?url=${encodeURIComponent(t)}",
-		`x="api/v2/list?page=2"; y="is it a/b?no"; z="either/or?"; w="a/b?c:d"; v="n/m?x==y"`:                  "api/v2/list?page=2",
-		`g.get(E+_+"find/item/"+e+"/"+t+"?kinds="+a).then(f)`:                                                  "GET +find/item/+/+?kinds=+",
-		`g.get(E+"sum?from="+C+" "+v+"&to="+w.x(1,"(")+" "+F+"&at="+e)`:                                        "GET +sum?from=+&to=+&at=+",
-		`u="".concat(E,"api/x/").concat(id,"/y?z=").concat(f(a,b)[0])`:                                         "+api/x/+/y?z=+",
-		`h='<a href="/go.php?id='+id+'&x='+x+'">Go</a>'; i="/a/b"+(c?"d":"e")+'/f'; j="/a/c"+ -1`:              "/go.php?id=+&x=+ | /a/b+/f | /a/c+",
-		"k=`/m/${n}`+`/${o}/p`+\"/q/r\"; l=\"/s/t\"; l+=\"/u/v\"":                                              "/m/${n}/+/p/q/r | /s/t | /u/v",
-		"u=`tiles/${n}/x?id=${t.id}&${h.filter(e=>!e.split(\"=\").includes(\"no\")).join(\"&\")}`; v=\"/a/b\"": "tiles/${n}/x?id=${t.id}&+ | /a/b",
-		"get(`/a/${b({c:1})}/d`); x.get(z+`/e/${f(\"g\")}`+`/h`)":                                              "/a/+/d | GET +/e/+/h",
-		"x=`/a/${\"b`; y=\"/c/d\"; z=`/e/${f`":                                                                 "/a/${ | /c/d | /e/${f",
-		`w=new Worker("js/one.worker.js");x=new SharedWorker('/two.js');importScripts("three.js")`:             "GET js/one.worker.js | GET /two.js | GET three.js",
-		`navigator.serviceWorker.register("sw.js");new Worker(new URL("./four.js",import.meta.url))`:           "GET sw.js | GET ./four.js",
-		`new Worker("blob:x/y");new Worker(e);register("five.js");new Workers("six.js")`:                       "",
+		`const cgi = "/cgi-bin/live/Data.py"`:                                                                        "/cgi-bin/live/Data.py",
+		`document.forms[0].action = "ChangeLocale.do";`:                                                              "ChangeLocale.do",
+		`h='<a href="EditMenu.do?action=del&name=' + id + '">Delete</a>'`:                                            "EditMenu.do?action=del&name=+",
+		`u=cut(a,0,b.length-2)+'/svc/directoryService'`:                                                              "+/svc/directoryService",
+		`A.post("/user/login",e),A.get("/user/logout"),A.delete("/event",{data:{id:e}})`:                             "POST /user/login | GET /user/logout | DELETE /event",
+		`A.get("/date/".concat(e)),A.post("/page?n=".concat(e,"&size=").concat(a))`:                                  "GET /date/+ | POST /page?n=+&size=+",
+		`x.open("PUT", "/files/1"); fetch("/a/b"); fetch("/a/c", {headers:{a:"b"},method:"POST"})`:                   "PUT /files/1 | GET /a/b | POST /a/c",
+		`$.ajax({type:"POST",url:"save.php"}); $.ajax({url:"/list", method: 'PATCH'})`:                               "POST save.php | PATCH /list",
+		"fetch(`${API}/users/${id}/orders?all=${x}`)":                                                                "GET +/users/${id}/orders?all=${x}",
+		"load(`config/${n}.json`); m=`report-${n}`; g.get(\"\".concat(b,\"/x/y\"))":                                  "config/${n}.json | GET +/x/y",
+		`{"url":"https:\/\/lab.test\/api\u0026x","next":"\/v2\/items"}`:                                              "https://lab.test/api&x | /v2/items",
+		`"<a href=\"/quoted/one\">"`:                                                                                 "/quoted/one",
+		`var r=/["']/g; go("/after/regexp")`:                                                                         "/after/regexp",
+		`a("/same"); b.get("/same"); c("/same")`:                                                                     "GET /same",
+		`fetch("../up/users"); require("../up/users"); require("./locale/fr.js")`:                                    "GET ../up/users",
+		`t.match("/usr/share/gdal/x.csv","/dev/null","/tmp","/g","/","//","/*")`:                                     "",
+		`["application/json","text/csv;charset=utf-8","image/svg+xml","DD/MM/YYYY","LAYERS/ADD"]`:                    "",
+		`x="http://www.w3.org/2000/svg"; y="and/or"; z="menu.action"; w="a.b.c"; v="mailto:a@b.do"`:                  "",
+		"t.test(h)?\"mock/short.json\":`service/link/shorten${n}?url=${encodeURIComponent(t)}`":                      "mock/short.json | service/link/shorten${n}?url=${encodeURIComponent(t)}",
+		`x="api/v2/list?page=2"; y="is it a/b?no"; z="either/or?"; w="a/b?c:d"; v="n/m?x==y"`:                        "api/v2/list?page=2",
+		`g.get(E+_+"find/item/"+e+"/"+t+"?kinds="+a).then(f)`:                                                        "GET +find/item/+/+?kinds=+",
+		`g.get(E+"sum?from="+C+" "+v+"&to="+w.x(1,"(")+" "+F+"&at="+e)`:                                              "GET +sum?from=+&to=+&at=+",
+		`u="".concat(E,"api/x/").concat(id,"/y?z=").concat(f(a,b)[0])`:                                               "+api/x/+/y?z=+",
+		`h='<a href="/go.php?id='+id+'&x='+x+'">Go</a>'; i="/a/b"+(c?"d":"e")+'/f'; j="/a/c"+ -1`:                    "/go.php?id=+&x=+ | /a/b+/f | /a/c+",
+		"k=`/m/${n}`+`/${o}/p`+\"/q/r\"; l=\"/s/t\"; l+=\"/u/v\"":                                                    "/m/${n}/+/p/q/r | /s/t | /u/v",
+		"u=`tiles/${n}/x?id=${t.id}&${h.filter(e=>!e.split(\"=\").includes(\"no\")).join(\"&\")}`; v=\"/a/b\"":       "tiles/${n}/x?id=${t.id}&+ | /a/b",
+		"get(`/a/${b({c:1})}/d`); x.get(z+`/e/${f(\"g\")}`+`/h`)":                                                    "/a/+/d | GET +/e/+/h",
+		"x=`/a/${\"b`; y=\"/c/d\"; z=`/e/${f`":                                                                       "/a/${ | /c/d | /e/${f",
+		`w=new Worker("js/one.worker.js");x=new SharedWorker('/two.js');importScripts("three.js")`:                   "GET js/one.worker.js | GET /two.js | GET three.js",
+		`navigator.serviceWorker.register("sw.js");new Worker(new URL("./four.js",import.meta.url))`:                 "GET sw.js | GET ./four.js",
+		`window.open("./data/log/" + month + year + ".htm", "_blank"); require("./data/" + name)`:                    "GET ./data/log/+.htm",
+		`var u = "./data/" + d + ".csv"; import("./lang/" + l + ".js"); x = {"./a/fr.json":1}`:                       "./data/+.csv",
+		`location.href="cart/show?id=1"; location = "/start"; window.location.assign("/end"); allocation = "/other"`: "GET cart/show?id=1 | GET /start | GET /end | /other",
+		`new Worker("blob:x/y");new Worker(e);register("five.js");new Workers("six.js")`:                             "",
 		`"unfinished /a/b`:   "",
 		"`${a}${b}`+`${c}/`": "",
 	} {
@@ -78,7 +81,7 @@ func TestReadScriptAdditions(t *testing.T) {
 		`"&nbsp;" + "&copy=" ; x("?q=1"); y(z + "a&b=1"); w(z + "& c=1")`:          "",
 		`if (a == "/x/y") {} if (a != "/x/y") {} a >= "/x/y"; "/x/y" = 3; a: "/v"`: "",
 	} {
-		r := readScript(script)
+		r := readScript(script, false)
 		var all []string
 		for _, a := range r.added {
 			text := a.name + " " + strings.ReplaceAll(a.text, aValue, "+")
@@ -152,8 +155,21 @@ func TestLinksAndScriptsOfAPage(t *testing.T) {
 			break
 		}
 	}
-	if got := strings.Join(all, " "); got != "/one /two /four.js /three /five?x=..." {
+	if got := strings.Join(all, " "); got != "/one /two /four.js /five?x=... /three" {
 		t.Errorf("got %s", got)
+	}
+}
+
+// The attributes of a page have no names of modules: a file there is an address, and an
+// image is counted like that of a link, once.
+func TestAddressesOfHandlers(t *testing.T) {
+	s := newTest(t)
+	server := newPages(t, `<img src="./data/one.gif"><a onclick="fill('./data/one.gif','One')">1</a> <a onclick="fill('./data/two.jpg','Two')">2</a>
+<a onclick="fill('./data/jan.htm','January')">3</a> <a onclick="go('./module')">4</a><script>show("./data/three.htm", "/img/" + n + ".png")</script>`)
+	mustSend(t, s, SendRequest{URL: server.URL + "/docs/index"})
+	l := mustLinks(t, s, agent, ReadRequest{ID: "e1"})
+	if len(l.Code) != 1 || l.Code[0].Address != "./data/jan.htm" || l.Assets != 3 {
+		t.Errorf("got %+v, %d images", l.Code, l.Assets)
 	}
 }
 
@@ -172,7 +188,7 @@ func TestReadHostileScript(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
-			left := readScript(script).left
+			left := readScript(script, false).left
 			if took := time.Since(start); took > 10*time.Second {
 				t.Errorf("it took %s", took)
 			}

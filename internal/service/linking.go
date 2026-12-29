@@ -45,7 +45,7 @@ func textKindOf(contentType, target string) textKind {
 func readLinks(content []byte, kind textKind) *document {
 	switch kind {
 	case isScript:
-		return &document{scripts: []string{string(content)}}
+		return &document{scripts: []docScript{{code: string(content)}}}
 	case isXML:
 		d := &document{}
 		d.readXML(content, false)
