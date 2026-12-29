@@ -382,6 +382,112 @@ func TestTriesAgainstAPageThatChanges(t *testing.T) {
 	}
 }
 
+// What names its own parameter makes no page that changes: no advice for one value each.
+func TestTriesThatNameTheirPlace(t *testing.T) {
+	s := newTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		for _, name := range []string{"a", "b", "c", "d"} {
+			if q.Get(name) != "1" {
+				fmt.Fprintf(w, "%s is wrong: %d signs", name, len(q.Get(name)))
+				return
+			}
+		}
+		fmt.Fprint(w, "all is well")
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/?a=1&b=1&c=1&d=1"})
+	for _, test := range []struct {
+		tries []Try
+		want  bool
+	}{
+		{[]Try{values("query", "a", "2"), values("query", "b", "2"), values("query", "c", "2"), values("query", "d", "2")}, false},
+		{[]Try{values("query", "a", "2", "22"), values("query", "b", "2")}, true},
+		{[]Try{values("query", "a", "2", "22")}, false},
+	} {
+		if r := mustReplay(t, s, ReplayRequest{ID: "e1", Against: "e1", Tries: test.tries}); r.Tries.Unsure != test.want {
+			t.Errorf("got %t, %s", r.Tries.Unsure, groupsOf(r.Tries))
+		}
+	}
+}
+
+// The answer says which signs of a value it has encoded, whatever its way to do it.
+func TestTriesSayWhatIsEncoded(t *testing.T) {
+	s := newTest(t)
+	quot := strings.NewReplacer("<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		q := r.URL.Query()
+		v := q.Get("v")
+		switch q.Get("how") {
+		case "quot":
+			v = quot.Replace(v)
+		case "php":
+			v = strings.ReplaceAll(quot.Replace(v), "&#39;", "&#039;")
+		case "text":
+			v = strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(v)
+		case "both":
+			v = quot.Replace(v) + " then " + v
+		}
+		fmt.Fprintf(w, "<p>it&#39;s %s</p>", v)
+	}))
+	t.Cleanup(server.Close)
+	for how, want := range map[string]string{
+		"quot": `(< " ' encoded)`, "php": `(< " ' encoded)`, "text": `(< encoded, " ' as is)`, "both": `(< " ' as is)`, "none": `(< " ' as is)`,
+	} {
+		id := mustSend(t, s, SendRequest{URL: server.URL + "/?how=" + how + "&v=abc"}).Exchanges[0].ID
+		r := mustReplay(t, s, ReplayRequest{ID: id, Against: id, Tries: []Try{values("query", "v", `zq<b>"'`, "plain", "", "'")}})
+		var all []string
+		for _, g := range r.Tries.Groups {
+			for _, one := range g.Tries {
+				all = append(all, fmt.Sprint(one.Shown))
+			}
+		}
+		if got := strings.Join(all, " "); got != "[the page "+want+"] [the page] [] [the page]" {
+			t.Errorf("%s: got %s", how, got)
+		}
+	}
+}
+
+// An answer that has nothing of the reference is read at its message, not at its head.
+func TestTriesShowTheMessage(t *testing.T) {
+	s := newTest(t)
+	head := "<HTML>\n<HEAD><TITLE>Message</TITLE></HEAD>\n<!-- version 7 " + strings.Repeat("SUPPORTS=ALL ", 40) + "-->\n<BODY BGCOLOR=\"#FFFFFF\">\n"
+	menu := strings.Repeat("<a href=/x>a menu</a>\n", 40)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		w.Header().Set("Content-Type", "text/html")
+		switch q {
+		case "1":
+			w.Header().Set("Content-Type", "text/plain")
+			fmt.Fprint(w, "all is well")
+		case "2", "3":
+			fmt.Fprintf(w, "%sparse(): no such %s\n</BODY></HTML>", head, map[string]string{"2": "name", "3": "place"}[q])
+		case "4", "5":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, "%s%s<p>nothing is %s</p></BODY></HTML>", head, menu, map[string]string{"4": "here", "5": "there"}[q])
+		case "6":
+			w.Header().Set("Content-Type", "text/xml")
+			fmt.Fprintf(w, "<?xml version='1.0'?>\n<!DOCTYPE Report SYSTEM \"%s\">\n<Report>\n<Exception>\n<![CDATA[not a number]]></Exception></Report>", strings.Repeat("http://a.test/", 40))
+		case "7":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"error":"seven"}`)
+		}
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/?q=1"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Tries: []Try{values("query", "q", "2", "3", "4", "5", "6", "7")}})
+	want := []string{"parse(): no such name", "parse(): no such place", "nothing is here", "nothing is there", "<![CDATA[not a number", `{"error":"seven"}`}
+	if len(r.Tries.Groups) != len(want)+1 {
+		t.Fatalf("got %s", groupsOf(r.Tries))
+	}
+	for i, start := range want {
+		if body := r.Tries.Groups[i+1].Body; body == nil || !strings.HasPrefix(*body.Content.Text, start) {
+			t.Errorf("group %d is not read from %s", i+1, start)
+		}
+	}
+}
+
 // With an exchange to compare with, only the values leave.
 func TestTriesAgainst(t *testing.T) {
 	s := newTest(t)
@@ -501,7 +607,7 @@ func TestTriesInHeaders(t *testing.T) {
 	if got, want := groupsOf(r.Tries), "same header Origin=https://evil.test* q=b | 200 header Origin=https://closed.test | 200 q=<script>* q={{e1.cookie.session}}*"; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
-	if got := fmt.Sprint(r.Tries.Groups[0].Tries[0].Shown, r.Tries.Groups[1].Headers, r.Tries.Groups[2].Tries[0].Shown); got != "[the header access-control-allow-origin] [{access-control-allow-origin null}] [the page]" {
+	if got := fmt.Sprint(r.Tries.Groups[0].Tries[0].Shown, r.Tries.Groups[1].Headers, r.Tries.Groups[2].Tries[0].Shown); got != "[the header access-control-allow-origin] [{access-control-allow-origin null}] [the page (< encoded)]" {
 		t.Errorf("got %s", got)
 	}
 }
