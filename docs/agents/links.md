@@ -29,6 +29,8 @@ An address is matched to the routes of the [sitemap](sitemap.md) by the most pre
 
 The links to the host of the page come first, then those to other hosts in scope. Hosts out of scope are only counted, and so are images, styles, and fonts.
 
+An address on `localhost`, or on another machine that only the server reaches, is listed even out of scope (`inner`): it is often a route of the program itself, left by its author. What the history has of it is that of its path on the host of the page.
+
 ## All the pages of a host
 
 `sitemap --named` reads the pages and scripts of the history again, and tells what they name and nobody requested (`named.go`). It answers "is there a program that I missed?" without reading each list.
@@ -44,7 +46,7 @@ The links to the host of the page come first, then those to other hosts in scope
 - The first exchange that names an address is given, and an address is told once.
 - Replays are not read: a value that one sent may be in its page. Of a route, the last five addresses of each kind are, since the next ones name the same.
 - An `http` link to what was requested in `https` counts as requested, on the usual ports.
-- Without `host`, only the hosts that have a request are listed. The others in scope are counted, or a wide scope would fill the answer.
+- Without `host`, only the hosts that have a request are listed. The others in scope are counted, or a wide scope would fill the answer. Three programs of each are shown, those of scripts first: a test server often has the ones of the real one.
 - Nothing is kept between two calls. Past 15 seconds, what was not read is counted.
 
 ## Pitfalls
@@ -60,27 +62,7 @@ The links to the host of the page come first, then those to other hosts in scope
 
 ## Scripts
 
-A script is searched, not understood: `readScript` keeps the texts that look like an address, by their form and by the call around them. They are a list apart, only likely. A folder, a name and a query with a value is an address without any call (`queried`).
-
-| Case | What is done |
-| --- | --- |
-| `A.post("/login")`, `x.open("PUT", ...)`, `fetch(url, {method})`, `{type:"POST",url:...}` | The method is given. Without a call, there is none, and any method counts as requested |
-| `base + "/users/" + id + "/orders?all=" + x` | `.../users/.../orders?all=...`: the dots are what the script adds. The parts are read to the end of the sum, or of its `concat` (`chain`) |
-| `HOST + API + "users/"`, where both hold a text with a slash | They are put in front, from the last one to the first that is not known (`lead`). A name with two texts is not known, since a minified script uses the same names again. One that is given anything else elsewhere is not seen: the start may be wrong |
-| The start is not known, or the address is relative | A route that ends the same is enough |
-| A value stands for a segment | Only a parameter of a route takes it, so a route seen once may still read `NEVER` |
-| `'<a href="/x?id=' + id` | A text ends at any quote. The parts between two strings are tried too, since a quote in a regular expression would shift all that follows |
-| `./module`, `/usr/share/...`, `text/css`, `LAYERS/ADD`, XML namespaces | Left out: in a large bundle, most texts with a slash are one of these |
-
-### An address in two parts
-
-Many programs have one address and do something else for each value of a parameter: `PAGE + "&c=list"` (`added.go`). The route is then known, and says nothing.
-
-- The variable is that of the page, or, in `sitemap --named`, that of a page that has the script. One with two addresses is not known.
-- The address is compared by its values, with the queries and the forms of the last requests of the route (`closest`): `e12 NEVER WITH c=list`. A replay is compared by its query only.
-- When the variable is not known, the query is listed as `...&c=list`, and only when it starts an argument of a call. The other ones are most often the fields of one form, added one by one.
-
-What the call sends is not read. A syntax tree gives it, at the cost of seconds and gigabytes on a large bundle: for that, save the body with `--body --out` and give it to a tool made for it.
+They are searched for texts that look like an address: see [Addresses in scripts](scripts.md).
 
 ## Fields
 

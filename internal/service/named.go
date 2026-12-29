@@ -36,6 +36,10 @@ type Named struct {
 	Elsewhere     []OutsideHost `json:"elsewhere,omitempty"`
 	MoreElsewhere int           `json:"more_elsewhere,omitzero"`
 	Outside       int           `json:"outside,omitzero"`
+	// Others are programs of the hosts of Elsewhere that nobody requested, a few for each,
+	// and MoreOthers how many more there are.
+	Others     []NamedAddress `json:"others,omitempty"`
+	MoreOthers int            `json:"more_others,omitzero"`
 	// Left is true when there were too many addresses to look at all of them.
 	Left bool `json:"left,omitzero"`
 }
@@ -80,6 +84,9 @@ const (
 	defaultNamed = 60
 	// maxNamedFields bounds the fields of a form that are named.
 	maxNamedFields = 20
+	// maxOthers bounds the programs of other hosts, and othersOfHost those of one.
+	maxOthers    = 12
+	othersOfHost = 3
 )
 
 // program matches the path of what a server runs.
@@ -172,7 +179,30 @@ func (m *mapped) named(ctx context.Context, r SitemapRequest, host string) (*Nam
 	v.show(slices.Concat(forms, reader.unasked()), r)
 	v.Elsewhere, v.MoreElsewhere = hostsOf(reader.elsewhere)
 	v.Outside = len(reader.refused)
+	v.Others, v.MoreOthers = reader.programs(r.Path)
 	return v, nil
+}
+
+// programs are those of the hosts that are only counted. The ones of scripts come first:
+// they are what an application calls.
+func (r *linkReader) programs(path string) (some []NamedAddress, more int) {
+	groups := slices.DeleteFunc(slices.Clone(r.apart), func(g *group) bool {
+		return g.Exchange != "" && len(g.New) == 0 || !strings.Contains(strings.ToLower(g.Address), strings.ToLower(path))
+	})
+	groups = slices.Concat(slices.DeleteFunc(slices.Clone(groups), func(g *group) bool { return !g.script }), slices.DeleteFunc(slices.Clone(groups), func(g *group) bool { return g.script }))
+	of := map[string]int{}
+	for key, g := range r.each(groups, r.others) {
+		if of[key.origin.Host]++; of[key.origin.Host] > othersOfHost || len(some) == maxOthers {
+			more++
+			continue
+		}
+		one := NamedAddress{Kind: NamedProgram, Link: g.Link, By: g.by}
+		if one.Alike == 0 {
+			one.Path = ""
+		}
+		some = append(some, one)
+	}
+	return some, more
 }
 
 // pages are the exchanges to read, the pages before the scripts: the last successes of each
@@ -252,8 +282,8 @@ func (r *linkReader) unasked() (all []NamedAddress) {
 		all = append(all, one)
 	}
 	for key, g := range r.each(r.inCode, r.texts) {
-		if !left(g) || g.Gone {
-			continue
+		if !left(g) || g.Gone && !g.Inner {
+			continue // a guess of the script, but for an inner one: another host may have it
 		}
 		if key.method == "GET" {
 			key.method = ""
@@ -264,6 +294,8 @@ func (r *linkReader) unasked() (all []NamedAddress) {
 		one := NamedAddress{Kind: NamedText, Link: g.Link, By: g.by}
 		if g.completed {
 			one.Kind, one.Completed = NamedProgram, true
+		} else if g.Gone {
+			one.Kind = NamedGone
 		}
 		if one.Alike == 0 {
 			one.Path = ""

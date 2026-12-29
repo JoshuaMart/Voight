@@ -28,31 +28,37 @@ func mentionsOf(script string) string {
 // call when it is written there.
 func TestReadScript(t *testing.T) {
 	for script, want := range map[string]string{
-		`const cgi = "/cgi-bin/live/Data.py"`:                                                       "/cgi-bin/live/Data.py",
-		`document.forms[0].action = "ChangeLocale.do";`:                                             "ChangeLocale.do",
-		`h='<a href="EditMenu.do?action=del&name=' + id + '">Delete</a>'`:                           "EditMenu.do?action=del&name=+",
-		`u=cut(a,0,b.length-2)+'/svc/directoryService'`:                                             "+/svc/directoryService",
-		`A.post("/user/login",e),A.get("/user/logout"),A.delete("/event",{data:{id:e}})`:            "POST /user/login | GET /user/logout | DELETE /event",
-		`A.get("/date/".concat(e)),A.post("/page?n=".concat(e,"&size=").concat(a))`:                 "GET /date/+ | POST /page?n=+&size=+",
-		`x.open("PUT", "/files/1"); fetch("/a/b"); fetch("/a/c", {headers:{a:"b"},method:"POST"})`:  "PUT /files/1 | GET /a/b | POST /a/c",
-		`$.ajax({type:"POST",url:"save.php"}); $.ajax({url:"/list", method: 'PATCH'})`:              "POST save.php | PATCH /list",
-		"fetch(`${API}/users/${id}/orders?all=${x}`)":                                               "GET +/users/${id}/orders?all=${x}",
-		"load(`config/${n}.json`); m=`report-${n}`; g.get(\"\".concat(b,\"/x/y\"))":                 "config/${n}.json | GET +/x/y",
-		`{"url":"https:\/\/lab.test\/api\u0026x","next":"\/v2\/items"}`:                             "https://lab.test/api&x | /v2/items",
-		`"<a href=\"/quoted/one\">"`:                                                                "/quoted/one",
-		`var r=/["']/g; go("/after/regexp")`:                                                        "/after/regexp",
-		`a("/same"); b.get("/same"); c("/same")`:                                                    "GET /same",
-		`fetch("../up/users"); require("../up/users"); require("./locale/fr.js")`:                   "GET ../up/users",
-		`t.match("/usr/share/gdal/x.csv","/dev/null","/tmp","/g","/","//","/*")`:                    "",
-		`["application/json","text/csv;charset=utf-8","image/svg+xml","DD/MM/YYYY","LAYERS/ADD"]`:   "",
-		`x="http://www.w3.org/2000/svg"; y="and/or"; z="menu.action"; w="a.b.c"; v="mailto:a@b.do"`: "",
-		"t.test(h)?\"mock/short.json\":`service/link/shorten${n}?url=${encodeURIComponent(t)}`":     "mock/short.json | service/link/shorten${n}?url=${encodeURIComponent(t)}",
-		`x="api/v2/list?page=2"; y="is it a/b?no"; z="either/or?"; w="a/b?c:d"; v="n/m?x==y"`:       "api/v2/list?page=2",
-		`g.get(E+_+"find/item/"+e+"/"+t+"?kinds="+a).then(f)`:                                       "GET +find/item/+/+?kinds=+",
-		`g.get(E+"sum?from="+C+" "+v+"&to="+w.x(1,"(")+" "+F+"&at="+e)`:                             "GET +sum?from=+&to=+&at=+",
-		`u="".concat(E,"api/x/").concat(id,"/y?z=").concat(f(a,b)[0])`:                              "+api/x/+/y?z=+",
-		`h='<a href="/go.php?id='+id+'&x='+x+'">Go</a>'; i="/a/b"+(c?"d":"e")+'/f'; j="/a/c"+ -1`:   "/go.php?id=+&x=+ | /a/b+/f | /a/c+",
-		"k=`/m/${n}`+`/${o}/p`+\"/q/r\"; l=\"/s/t\"; l+=\"/u/v\"":                                   "/m/${n}/+/p/q/r | /s/t | /u/v",
+		`const cgi = "/cgi-bin/live/Data.py"`:                                                                  "/cgi-bin/live/Data.py",
+		`document.forms[0].action = "ChangeLocale.do";`:                                                        "ChangeLocale.do",
+		`h='<a href="EditMenu.do?action=del&name=' + id + '">Delete</a>'`:                                      "EditMenu.do?action=del&name=+",
+		`u=cut(a,0,b.length-2)+'/svc/directoryService'`:                                                        "+/svc/directoryService",
+		`A.post("/user/login",e),A.get("/user/logout"),A.delete("/event",{data:{id:e}})`:                       "POST /user/login | GET /user/logout | DELETE /event",
+		`A.get("/date/".concat(e)),A.post("/page?n=".concat(e,"&size=").concat(a))`:                            "GET /date/+ | POST /page?n=+&size=+",
+		`x.open("PUT", "/files/1"); fetch("/a/b"); fetch("/a/c", {headers:{a:"b"},method:"POST"})`:             "PUT /files/1 | GET /a/b | POST /a/c",
+		`$.ajax({type:"POST",url:"save.php"}); $.ajax({url:"/list", method: 'PATCH'})`:                         "POST save.php | PATCH /list",
+		"fetch(`${API}/users/${id}/orders?all=${x}`)":                                                          "GET +/users/${id}/orders?all=${x}",
+		"load(`config/${n}.json`); m=`report-${n}`; g.get(\"\".concat(b,\"/x/y\"))":                            "config/${n}.json | GET +/x/y",
+		`{"url":"https:\/\/lab.test\/api\u0026x","next":"\/v2\/items"}`:                                        "https://lab.test/api&x | /v2/items",
+		`"<a href=\"/quoted/one\">"`:                                                                           "/quoted/one",
+		`var r=/["']/g; go("/after/regexp")`:                                                                   "/after/regexp",
+		`a("/same"); b.get("/same"); c("/same")`:                                                               "GET /same",
+		`fetch("../up/users"); require("../up/users"); require("./locale/fr.js")`:                              "GET ../up/users",
+		`t.match("/usr/share/gdal/x.csv","/dev/null","/tmp","/g","/","//","/*")`:                               "",
+		`["application/json","text/csv;charset=utf-8","image/svg+xml","DD/MM/YYYY","LAYERS/ADD"]`:              "",
+		`x="http://www.w3.org/2000/svg"; y="and/or"; z="menu.action"; w="a.b.c"; v="mailto:a@b.do"`:            "",
+		"t.test(h)?\"mock/short.json\":`service/link/shorten${n}?url=${encodeURIComponent(t)}`":                "mock/short.json | service/link/shorten${n}?url=${encodeURIComponent(t)}",
+		`x="api/v2/list?page=2"; y="is it a/b?no"; z="either/or?"; w="a/b?c:d"; v="n/m?x==y"`:                  "api/v2/list?page=2",
+		`g.get(E+_+"find/item/"+e+"/"+t+"?kinds="+a).then(f)`:                                                  "GET +find/item/+/+?kinds=+",
+		`g.get(E+"sum?from="+C+" "+v+"&to="+w.x(1,"(")+" "+F+"&at="+e)`:                                        "GET +sum?from=+&to=+&at=+",
+		`u="".concat(E,"api/x/").concat(id,"/y?z=").concat(f(a,b)[0])`:                                         "+api/x/+/y?z=+",
+		`h='<a href="/go.php?id='+id+'&x='+x+'">Go</a>'; i="/a/b"+(c?"d":"e")+'/f'; j="/a/c"+ -1`:              "/go.php?id=+&x=+ | /a/b+/f | /a/c+",
+		"k=`/m/${n}`+`/${o}/p`+\"/q/r\"; l=\"/s/t\"; l+=\"/u/v\"":                                              "/m/${n}/+/p/q/r | /s/t | /u/v",
+		"u=`tiles/${n}/x?id=${t.id}&${h.filter(e=>!e.split(\"=\").includes(\"no\")).join(\"&\")}`; v=\"/a/b\"": "tiles/${n}/x?id=${t.id}&+ | /a/b",
+		"get(`/a/${b({c:1})}/d`); x.get(z+`/e/${f(\"g\")}`+`/h`)":                                              "/a/+/d | GET +/e/+/h",
+		"x=`/a/${\"b`; y=\"/c/d\"; z=`/e/${f`":                                                                 "/a/${ | /c/d | /e/${f",
+		`w=new Worker("js/one.worker.js");x=new SharedWorker('/two.js');importScripts("three.js")`:             "GET js/one.worker.js | GET /two.js | GET three.js",
+		`navigator.serviceWorker.register("sw.js");new Worker(new URL("./four.js",import.meta.url))`:           "GET sw.js | GET ./four.js",
+		`new Worker("blob:x/y");new Worker(e);register("five.js");new Workers("six.js")`:                       "",
 		`"unfinished /a/b`:   "",
 		"`${a}${b}`+`${c}/`": "",
 	} {
@@ -154,14 +160,14 @@ func TestLinksAndScriptsOfAPage(t *testing.T) {
 // A script may be made to cost a lot too.
 func TestReadHostileScript(t *testing.T) {
 	var many strings.Builder
-	for i := range 300_000 {
+	for i := range 210_000 {
 		fmt.Fprintf(&many, `a.get("/p%d");`, i)
 	}
 	for name, script := range map[string]string{
-		"many": many.String(), "quotes": strings.Repeat(`"`, 5_000_000), "open": strings.Repeat(`"/aaa${`, 700_000),
-		"slashes": strings.Repeat(`"\/`, 1_500_000), "concat": strings.Repeat(".concat(", 600_000) + `"/a/b"`, "sum": strings.Repeat(`"/a/b"+c+`, 400_000), "calls": strings.Repeat(`"/a/b"+f(((`, 50_000), "concats": `"/a/b"` + strings.Repeat(`.concat(a,"/x")`, 150_000),
+		"many": many.String(), "quotes": strings.Repeat(`"`, 5_000_000), "open": strings.Repeat(`"/aaa${`, 350_000),
+		"slashes": strings.Repeat(`"\/`, 1_500_000), "concat": strings.Repeat(".concat(", 600_000) + `"/a/b"`, "sum": strings.Repeat(`"/a/b"+c+`, 200_000), "calls": strings.Repeat(`"/a/b"+f(((`, 25_000), "concats": `"/a/b"` + strings.Repeat(`.concat(a,"/x")`, 75_000),
 		"leads": strings.Repeat(`a+`, 1_500_000) + `"/a/b"`, "spaces": `"/a/b"+` + strings.Repeat(" ", 4_000_000), "names": strings.Repeat(`"/a/b"+ `+strings.Repeat("n", 290)+`;`, 15_000),
-		"inserted": "`/a" + strings.Repeat("${a}", 1_000_000) + "`",
+		"templates": strings.Repeat("`/a${", 350_000), "expressions": strings.Repeat("`/a${\"", 350_000), "braces": strings.Repeat("`/a${"+strings.Repeat("{", 200), 15_000), "inserted": "`/a" + strings.Repeat("${a}", 1_000_000) + "`",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

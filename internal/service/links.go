@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"path"
 	"regexp"
@@ -45,7 +46,7 @@ type Links struct {
 	Next      int    `json:"next,omitzero"`
 	// Assets counts the images, the styles and the fonts, which are not listed.
 	Assets int `json:"assets,omitzero"`
-	// Outside are the hosts out of scope, which are only counted.
+	// Outside are the hosts out of scope, which are only counted, but for the inner ones.
 	Outside     []OutsideHost `json:"outside,omitempty"`
 	MoreOutside int           `json:"more_outside,omitzero"`
 	// Stopped is why nothing goes to the host of the page for now, although it is in scope.
@@ -70,6 +71,10 @@ type Link struct {
 	Seen
 	// Comment is true when only comments of the page have it.
 	Comment bool `json:"comment,omitzero"`
+	// Inner is true for one of a machine that only the server reaches, such as localhost. It
+	// is often a route of the program itself: what Seen says is of its path on the host of
+	// the page.
+	Inner bool `json:"inner,omitzero"`
 }
 
 // Seen is what the history has of an address.
@@ -174,7 +179,7 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 
 func newLinkReader(p *reader, view *sitemap.View) *linkReader {
 	return &linkReader{
-		reader: p, view: view, calls: map[*sitemap.Route][]call{}, find: view.Finder(valueWord), known: map[string]int{}, refused: map[string]int{}, elsewhere: map[string]int{},
+		reader: p, view: view, calls: map[*sitemap.Route][]call{}, find: view.Finder(valueWord), known: map[string]int{}, refused: map[string]int{}, elsewhere: map[string]int{}, others: map[groupKey]*group{}, seenApart: map[string]bool{},
 		links: map[groupKey]*group{}, texts: map[groupKey]*group{}, seenLinks: map[string]*group{}, seenTexts: map[string]bool{}, static: map[string]bool{},
 	}
 }
@@ -248,6 +253,37 @@ type linkReader struct {
 	// scope are counted in elsewhere.
 	wanted    func(host string) bool
 	elsewhere map[string]int
+	// apart are the programs of the hosts of elsewhere.
+	apart     []*group
+	others    map[groupKey]*group
+	seenApart map[string]bool
+}
+
+// inner reports whether an address out of scope is one that only the server reaches, with a
+// path that is worth a look on the host of the page.
+func (r *linkReader) inner(host, target, query string) bool {
+	if target == "/" && query == "" || !r.outside(host) {
+		return false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
+	}
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal")
+}
+
+// aside keeps a program of a host that is only counted, since the host of the page may have
+// the same: a test server and the real one often do.
+func (r *linkReader) aside(origin sitemap.Origin, target, query string, l Link, script bool) {
+	extension := strings.ToLower(path.Ext(target))
+	if r.wanted == nil || r.outside(origin.Host) || r.seenApart[l.Method+" "+l.Address] || len(r.seenApart) == maxAddresses ||
+		query == "" && !program.MatchString(target) || isAsset(target) || extension == ".js" || extension == ".mjs" {
+		return
+	}
+	r.seenApart[l.Method+" "+l.Address] = true
+	var template string
+	l.Seen, template = r.seen(origin, target, cmp.Or(l.Method, "GET"), queryNames(query), false)
+	l.Path = r.written(strings.ReplaceAll(template, valueWord, "..."), maxAddress)
+	r.grouped(r.others, &r.apart, groupKey{l.Method, origin, template}, l, false).script = script
 }
 
 // passed reports whether the addresses of a host are left out, and counts them.
@@ -272,6 +308,8 @@ type group struct {
 	path, query string
 	// completed is true for an address that a script puts together from two known parts.
 	completed bool
+	// script is true for a program of another host that a script names.
+	script bool
 }
 
 type groupKey struct {
@@ -428,7 +466,9 @@ func (r *linkReader) addresses(v *Links, doc *document) {
 			continue // mailto:, javascript:, data:
 		}
 		host := scope.Host(u.Hostname())
-		if r.passed(host) {
+		inner := r.inner(host, pathOf(u), u.RawQuery)
+		if !inner && r.passed(host) {
+			r.aside(originOf(u), pathOf(u), u.RawQuery, Link{Address: r.address(u), Comment: l.comment}, false)
 			continue
 		}
 		full := u.Scheme + "://" + u.Host + pathOf(u) + "?" + u.RawQuery
@@ -441,15 +481,19 @@ func (r *linkReader) addresses(v *Links, doc *document) {
 			continue
 		}
 		origin := originOf(u)
-		found, template := r.seen(origin, pathOf(u), "GET", queryNames(u.RawQuery), false)
-		if secure := (sitemap.Origin{Scheme: "https", Host: origin.Host, Port: 443}); r.wanted != nil && found.Exchange == "" && origin.Scheme == "http" && origin.Port == 80 {
+		asked := origin
+		if inner {
+			asked = originOf(r.page)
+		}
+		found, template := r.seen(asked, pathOf(u), "GET", queryNames(u.RawQuery), false)
+		if secure := (sitemap.Origin{Scheme: "https", Host: origin.Host, Port: 443}); r.wanted != nil && !inner && found.Exchange == "" && origin.Scheme == "http" && origin.Port == 80 {
 			// An old link to what was requested since in HTTPS.
 			if other, same := r.seen(secure, pathOf(u), "GET", queryNames(u.RawQuery), false); other.Exchange != "" {
 				found, template, origin = other, same, secure
 			}
 		}
 		g := r.grouped(r.links, &r.all, groupKey{"", origin, template},
-			Link{Address: r.address(u), Path: r.written(template, maxAddress), Seen: found, Comment: l.comment}, host == scope.Host(r.page.Hostname()))
+			Link{Address: r.address(u), Path: r.written(template, maxAddress), Seen: found, Comment: l.comment, Inner: inner}, inner || host == scope.Host(r.page.Hostname()))
 		if seen[full] = g; g.path == "" {
 			g.path = u.Path
 		}
@@ -494,7 +538,14 @@ func (r *linkReader) code(v *Links, scripts []string) {
 			target, query, _ := strings.Cut(inserted.ReplaceAllString(text, valueWord), "?")
 			target, _, _ = strings.Cut(target, "#")
 			query, _, _ = strings.Cut(query, "#")
-			origin, loose := originOf(r.page), m.before
+			if m.before && !strings.HasPrefix(shown, "...") {
+				shown = "..." + shown
+			}
+			if m.after && !strings.HasSuffix(shown, "...") {
+				shown += "..."
+			}
+			origin, loose, inner := originOf(r.page), m.before, false
+			asked := origin
 			switch {
 			case strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//"):
 			case strings.Contains(target, "//"):
@@ -503,10 +554,15 @@ func (r *linkReader) code(v *Links, scripts []string) {
 					v.Unread++
 					continue
 				}
-				if host = scope.Host(u.Hostname()); r.passed(host) {
+				host = scope.Host(u.Hostname())
+				origin, target = originOf(u), pathOf(u)
+				if inner = r.inner(host, target, query); !inner && r.passed(host) {
+					r.aside(origin, target, query, Link{Method: m.method, Address: r.written(shown, maxAddress)}, true)
 					continue
 				}
-				origin, target = originOf(u), pathOf(u)
+				if !inner {
+					asked = origin
+				}
 			default:
 				for strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") {
 					_, target, _ = strings.Cut(target, "/")
@@ -519,12 +575,6 @@ func (r *linkReader) code(v *Links, scripts []string) {
 			if m.after && query == "" && strings.ContainsRune("/-_.", rune(target[len(target)-1])) {
 				target += valueWord // the end of the path
 			}
-			if m.before && !strings.HasPrefix(shown, "...") {
-				shown = "..." + shown
-			}
-			if m.after && !strings.HasSuffix(shown, "...") {
-				shown += "..."
-			}
 			if seen[m.method+" "+shown] {
 				continue
 			}
@@ -533,14 +583,14 @@ func (r *linkReader) code(v *Links, scripts []string) {
 				break
 			}
 			seen[m.method+" "+shown] = true
-			state, template := r.seen(origin, target, m.method, queryNames(query), loose)
+			state, template := r.seen(asked, target, m.method, queryNames(query), loose)
 			at := groupKey{m.method, origin, template}
 			if loose {
 				at.template = "..." + template
 			}
 			r.grouped(r.texts, &r.inCode, at, Link{
-				Method: m.method, Address: r.written(shown, maxAddress), Path: r.written(strings.ReplaceAll(template, valueWord, "..."), maxAddress), Seen: state,
-			}, host == scope.Host(r.page.Hostname()))
+				Method: m.method, Address: r.written(shown, maxAddress), Path: r.written(strings.ReplaceAll(template, valueWord, "..."), maxAddress), Seen: state, Inner: inner,
+			}, inner || host == scope.Host(r.page.Hostname()))
 		}
 	}
 	r.additions(v, added)
