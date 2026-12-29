@@ -10,8 +10,11 @@ import (
 type mention struct {
 	text   string
 	method string // of the call that has it, or empty
-	// before and after are true when the script puts a value there: base + "/users/" + id.
+	// before and after are true when the script puts a value there that is not in text.
 	before, after bool
+	// lead are the variables before the text, with a + between two: BASE + API + "users/".
+	// One that is no plain name is empty.
+	lead string
 }
 
 // An addition is a query that a script puts after a variable: PAGE + "&c=list".
@@ -29,6 +32,8 @@ type scriptRead struct {
 	// bases are the variables that hold an address, each with it, or with nothing when it
 	// is not always the same.
 	bases map[string]string
+	// names are the variables that hold a part of an address, the bases included.
+	names map[string]string
 	left  bool // there was too much to read
 }
 
@@ -69,6 +74,11 @@ var (
 	joins     = regexp.MustCompile(`^\s*(?:\+[^+]|\.concat\()`)
 	inserted  = regexp.MustCompile(`\$\{[^{}]*\}`)
 
+	// inConcat is before a text that concat adds, and leads are the variables before one.
+	inConcat = regexp.MustCompile(`\.concat\((?:[^()]*,)?\s*$`)
+	leads    = regexp.MustCompile(`(?:[\w$.]+\s*\+\s*)+$`)
+	leadOf   = regexp.MustCompile(`(?:^|[^"'\x60])["']{2}\.concat\(\s*([\w$.]+)\s*,\s*$`)
+
 	queryPart = regexp.MustCompile(`^[?&][A-Za-z_][\w.\[\]%-]*=`)
 	addedTo   = regexp.MustCompile(`([\w$.\])]+)\s*\+$`)
 	argument  = regexp.MustCompile(`\(\s*[\w$.]+\s*\+$`)
@@ -78,7 +88,7 @@ var (
 
 // base is what may stand between a call and its address: base + "/users", or
 // "".concat(base, "/users").
-const base = `(?:(?:[\w$.]+\s*\+|["']{2}\.concat\([\w$.]+,)\s*)?$`
+const base = `(?:(?:(?:[\w$.]+\s*\+\s*)+|["']{2}\.concat\([\w$.]+,)\s*)?$`
 
 var unescapeScript = strings.NewReplacer(`\/`, `/`, `\u002F`, `/`, `\u002f`, `/`, `\u0026`, `&`, `\u003D`, `=`, `\u003d`, `=`)
 
@@ -86,9 +96,10 @@ var unescapeScript = strings.NewReplacer(`\/`, `/`, `\u002F`, `/`, `\u002f`, `/`
 // does not run nor understand the script: these are likely ones.
 func readScript(script string) (r scriptRead) {
 	known, adds, seen := map[mention]bool{}, map[addition]bool{}, 0
-	r.bases = map[string]string{}
+	r.bases, r.names = map[string]string{}, map[string]string{}
+	used := map[int]bool{} // the texts that a longer one has
 	for i := 0; i < len(script); i++ {
-		if !isQuote(script[i]) {
+		if !isQuote(script[i]) || used[i] {
 			continue
 		}
 		text, end := stringAt(script, i+1)
@@ -102,24 +113,36 @@ func readScript(script string) (r scriptRead) {
 		if strings.Contains(text, `\`) {
 			text = unescapeScript.Replace(text)
 		}
-		before, after := script[max(0, i-aroundCall):i], script[end:min(len(script), end+aroundOptions)]
+		before := script[max(0, i-aroundCall):i]
+		alone := text
+		text, end, open, parts := chain(script, end, text, inConcat.MatchString(before))
+		after := script[end:min(len(script), end+aroundOptions)]
 		if queryPart.MatchString(text) {
-			if a, ok := added(text, before, after); ok && !adds[a] && len(adds) < maxAdded {
+			if a, ok := added(text, before); ok && !adds[a] && len(adds) < maxAdded {
+				a.after = open
 				adds[a] = true
 				r.added = append(r.added, a)
 			}
 			continue
 		}
 		m, ok := mentioned(text, before, after)
-		if !ok {
-			continue
-		}
-		if !m.before && !m.after {
-			if before = strings.TrimRight(before, " \t\r\n"); strings.HasSuffix(before, "=") {
-				if name := assigned.FindStringSubmatch(before); name != nil {
+		m.after = m.after || open
+		if ends := strings.TrimRight(before, " \t\r\n"); text == alone && !m.after && strings.HasSuffix(ends, "=") && strings.Contains(text, "/") {
+			if name := assigned.FindStringSubmatch(ends); name != nil {
+				keepBase(r.names, name[1], text)
+				if ok {
 					keepBase(r.bases, name[1], text)
 				}
 			}
+		}
+		if !ok {
+			continue
+		}
+		if m.before {
+			m.lead = leading(before, i > aroundCall)
+		}
+		for _, at := range parts {
+			used[at] = true
 		}
 		if !known[m] {
 			known[m] = true
@@ -152,7 +175,7 @@ func keepBase(bases map[string]string, name, address string) {
 }
 
 // added tells a query that is added to something.
-func added(text, before, after string) (a addition, ok bool) {
+func added(text, before string) (a addition, ok bool) {
 	before = strings.TrimRight(before, " \t\r\n")
 	if !strings.HasSuffix(before, "+") {
 		return a, false
@@ -161,11 +184,186 @@ func added(text, before, after string) (a addition, ok bool) {
 	if to == nil {
 		return a, false
 	}
-	a = addition{text: text, after: joins.MatchString(after), called: argument.MatchString(before)}
+	a = addition{text: text, called: argument.MatchString(before)}
 	if plainName.MatchString(to[1]) {
 		a.name = to[1]
 	}
 	return a, true
+}
+
+// leading names the variables before a text, as in [mention]. cut is true when before is not
+// all that comes before it.
+func leading(before string, cut bool) string {
+	if one := leadOf.FindStringSubmatch(before); one != nil {
+		return plainOnly(one[1])
+	}
+	run := leads.FindString(before)
+	if run == "" {
+		return ""
+	}
+	names := strings.Split(strings.TrimRight(run, "+ \t\r\n"), "+")
+	for i := range names {
+		names[i] = plainOnly(strings.TrimSpace(names[i]))
+	}
+	if rest := strings.TrimRight(before[:len(before)-len(run)], " \t\r\n"); rest == "" && cut || strings.HasSuffix(rest, "+") {
+		names = append([]string{""}, names...) // something comes before
+	}
+	return strings.Join(names, "+")
+}
+
+func plainOnly(name string) string {
+	if plainName.MatchString(name) {
+		return name
+	}
+	return ""
+}
+
+const (
+	// maxParts and maxJoined bound a text in several parts, and maxOperand what is between
+	// two of them.
+	maxParts   = 40
+	maxJoined  = 600
+	maxOperand = 120
+	// aValue takes the place of what a script adds and that is no text.
+	aValue = "${}"
+)
+
+// chain reads what a script adds to a text that ends at at: "/a/" + id + "/b?c=" + d, or the
+// same with concat, whose arguments it is in when inside is true. open is true when it goes
+// on after what is read. parts are where the other texts start.
+func chain(script string, at int, text string, inside bool) (whole string, end int, open bool, parts []int) {
+	value := func() {
+		if !strings.HasSuffix(text, aValue) {
+			text += aValue
+		}
+	}
+	for range maxParts {
+		if len(text) > maxJoined {
+			return text, at, true, parts
+		}
+		next := skipBlank(script, at)
+		rest := script[next:]
+		switch {
+		case inside && strings.HasPrefix(rest, ")"):
+			inside, at = false, next+1
+			continue
+		case inside && strings.HasPrefix(rest, ","), !inside && strings.HasPrefix(rest, "+") && !strings.HasPrefix(rest, "++") && !strings.HasPrefix(rest, "+="):
+			next++
+		case !inside && strings.HasPrefix(rest, ".concat("):
+			inside, next = true, next+len(".concat(")
+		default:
+			return text, at, false, parts
+		}
+		next = skipBlank(script, next)
+		if next == len(script) {
+			return text, at, true, parts
+		}
+		if !isQuote(script[next]) {
+			if at = operand(script, next); at < 0 {
+				return text, next, true, parts
+			}
+			value()
+			continue
+		}
+		part, stop := literal(script, next)
+		if stop < 0 {
+			return text, next, true, parts
+		}
+		parts, at = append(parts, next), stop
+		if strings.TrimSpace(part) == "" {
+			value() // of a value with a space
+			continue
+		}
+		if ends := endOfAddress(part); ends >= 0 {
+			return text + part[:ends], at, false, parts // the rest is no address, such as the end of a tag
+		}
+		text += part
+	}
+	return text, at, true, parts
+}
+
+func skipBlank(script string, at int) int {
+	for at < len(script) && (script[at] == ' ' || script[at] == '\t' || script[at] == '\r' || script[at] == '\n') {
+		at++
+	}
+	return at
+}
+
+// operand returns where a variable or a call ends, or -1.
+func operand(script string, from int) int {
+	at := from
+	for at < len(script) && at-from <= maxOperand {
+		c := script[at]
+		if c == '(' || c == '[' {
+			depth := 0
+			for ; at < len(script) && at-from <= maxOperand; at++ {
+				if c = script[at]; isQuote(c) {
+					if stop := endOfLiteral(script, at); stop > 0 {
+						at = stop - 1
+					}
+				} else if c == '(' || c == '[' {
+					depth++
+				} else if c == ')' || c == ']' {
+					if depth--; depth == 0 {
+						break
+					}
+				}
+			}
+			if at >= len(script) || depth > 0 {
+				return -1
+			}
+			at++
+			continue
+		}
+		if c != '_' && c != '$' && c != '.' && (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			break
+		}
+		at++
+	}
+	if at == from || at-from > maxOperand {
+		return -1
+	}
+	return at
+}
+
+// literal returns a text whose first quote is known, and where it ends, or -1.
+func literal(script string, from int) (text string, end int) {
+	if end = endOfLiteral(script, from); end < 0 {
+		return "", -1
+	}
+	if text = script[from+1 : end-1]; strings.Contains(text, `\`) {
+		text = unescapeScript.Replace(text)
+	}
+	if script[from] == '`' {
+		text = inserted.ReplaceAllString(text, aValue)
+	}
+	return text, end
+}
+
+func endOfLiteral(script string, from int) int {
+	for i := from + 1; i < len(script) && i-from <= maxString; i++ {
+		switch script[i] {
+		case '\\':
+			i++
+		case script[from]:
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// endOfAddress is where a text has a character that no address has, or -1.
+func endOfAddress(text string) int {
+	for i := 0; i < len(text); i++ {
+		if strings.HasPrefix(text[i:], aValue) {
+			i += len(aValue) - 1
+			continue
+		}
+		if c := text[i]; c <= ' ' || strings.IndexByte("<>{}^|\"'`\\", c) >= 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 func isQuote(c byte) bool { return c == '"' || c == '\'' || c == '`' }

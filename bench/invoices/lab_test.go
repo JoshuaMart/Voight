@@ -209,6 +209,7 @@ func TestWhatIsLeft(t *testing.T) {
 	run(true, "replay", export, "--set", "json:format=xml", "--to", "http://127.0.0.1:1")
 	run(true, "replay", export, "--set", "json:format=xml", "--remove", "cookie:sid", "--to", "http://localhost:1")
 
+	// The style and the script are set apart.
 	want := []string{
 		"GET /: not replayed, never as anonymous",
 		"GET /api/invoices: not replayed, never as anonymous",
@@ -217,8 +218,6 @@ func TestWhatIsLeft(t *testing.T) {
 		"GET /api/me:",
 		"GET /api/notifications: not replayed, never as anonymous",
 		"GET /login: not replayed, never as alice, never as bob",
-		"GET /static/app.css: not replayed, never as alice, never as bob",
-		"GET /static/app.js: not replayed, never as alice, never as bob",
 		"PATCH /api/me: not replayed, never as anonymous, not tried json company",
 		"POST /api/exports: never as anonymous, not tried json format",
 		"POST /api/invoices/{id}/remind: not replayed, never as anonymous, not tried path {id}",

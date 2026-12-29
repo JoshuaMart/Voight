@@ -12,7 +12,7 @@ import (
 func mentionsOf(script string) string {
 	var all []string
 	for _, m := range readScript(script).found {
-		text := m.text
+		text := strings.ReplaceAll(m.text, aValue, "+")
 		if m.before {
 			text = "+" + text
 		}
@@ -33,7 +33,7 @@ func TestReadScript(t *testing.T) {
 		`h='<a href="EditMenu.do?action=del&name=' + id + '">Delete</a>'`:                           "EditMenu.do?action=del&name=+",
 		`u=cut(a,0,b.length-2)+'/svc/directoryService'`:                                             "+/svc/directoryService",
 		`A.post("/user/login",e),A.get("/user/logout"),A.delete("/event",{data:{id:e}})`:            "POST /user/login | GET /user/logout | DELETE /event",
-		`A.get("/date/".concat(e)),A.post("/page?n=".concat(e,"&size=").concat(a))`:                 "GET /date/+ | POST /page?n=+",
+		`A.get("/date/".concat(e)),A.post("/page?n=".concat(e,"&size=").concat(a))`:                 "GET /date/+ | POST /page?n=+&size=+",
 		`x.open("PUT", "/files/1"); fetch("/a/b"); fetch("/a/c", {headers:{a:"b"},method:"POST"})`:  "PUT /files/1 | GET /a/b | POST /a/c",
 		`$.ajax({type:"POST",url:"save.php"}); $.ajax({url:"/list", method: 'PATCH'})`:              "POST save.php | PATCH /list",
 		"fetch(`${API}/users/${id}/orders?all=${x}`)":                                               "GET +/users/${id}/orders?all=${x}",
@@ -48,6 +48,11 @@ func TestReadScript(t *testing.T) {
 		`x="http://www.w3.org/2000/svg"; y="and/or"; z="menu.action"; w="a.b.c"; v="mailto:a@b.do"`: "",
 		"t.test(h)?\"mock/short.json\":`service/link/shorten${n}?url=${encodeURIComponent(t)}`":     "mock/short.json | service/link/shorten${n}?url=${encodeURIComponent(t)}",
 		`x="api/v2/list?page=2"; y="is it a/b?no"; z="either/or?"; w="a/b?c:d"; v="n/m?x==y"`:       "api/v2/list?page=2",
+		`g.get(E+_+"find/item/"+e+"/"+t+"?kinds="+a).then(f)`:                                       "GET +find/item/+/+?kinds=+",
+		`g.get(E+"sum?from="+C+" "+v+"&to="+w.x(1,"(")+" "+F+"&at="+e)`:                             "GET +sum?from=+&to=+&at=+",
+		`u="".concat(E,"api/x/").concat(id,"/y?z=").concat(f(a,b)[0])`:                              "+api/x/+/y?z=+",
+		`h='<a href="/go.php?id='+id+'&x='+x+'">Go</a>'; i="/a/b"+(c?"d":"e")+'/f'; j="/a/c"+ -1`:   "/go.php?id=+&x=+ | /a/b+/f | /a/c+",
+		"k=`/m/${n}`+`/${o}/p`+\"/q/r\"; l=\"/s/t\"; l+=\"/u/v\"":                                   "/m/${n}/+/p/q/r | /s/t | /u/v",
 		`"unfinished /a/b`:   "",
 		"`${a}${b}`+`${c}/`": "",
 	} {
@@ -70,7 +75,7 @@ func TestReadScriptAdditions(t *testing.T) {
 		r := readScript(script)
 		var all []string
 		for _, a := range r.added {
-			text := a.name + " " + a.text
+			text := a.name + " " + strings.ReplaceAll(a.text, aValue, "+")
 			if a.after {
 				text += "+"
 			}
@@ -113,11 +118,11 @@ func TestLinksOfAScript(t *testing.T) {
 	}
 	compareText(t, "the addresses", strings.Join(got, "\n"), `POST /api/v1/users "" [GET] []
 DELETE /api/v1/users/... "" [GET] []
-GET .../refunds "" [] []
+GET /api/v1/refunds "" [] []
 /api/v1 "" [] []
 /api/v1/users?sort=up "e3" [] [sort]
 GET /api/v1/users/... "e2" [] []
-GET .../orders "e4" [] []
+GET /api/v1/orders "e4" [] []
 config/app.json "e5" [] []`)
 	if v.CodeCount != 8 || v.CodeNever != 4 || v.Count != 0 || len(v.Outside) != 1 || v.Outside[0].Host != "docs.outside.test" {
 		t.Errorf("got %+v", v)
@@ -154,15 +159,20 @@ func TestReadHostileScript(t *testing.T) {
 	}
 	for name, script := range map[string]string{
 		"many": many.String(), "quotes": strings.Repeat(`"`, 5_000_000), "open": strings.Repeat(`"/aaa${`, 700_000),
-		"slashes": strings.Repeat(`"\/`, 1_500_000), "concat": strings.Repeat(".concat(", 600_000) + `"/a/b"`, "inserted": "`/a" + strings.Repeat("${a}", 1_000_000) + "`",
+		"slashes": strings.Repeat(`"\/`, 1_500_000), "concat": strings.Repeat(".concat(", 600_000) + `"/a/b"`, "sum": strings.Repeat(`"/a/b"+c+`, 400_000), "calls": strings.Repeat(`"/a/b"+f(((`, 50_000), "concats": `"/a/b"` + strings.Repeat(`.concat(a,"/x")`, 150_000),
+		"leads": strings.Repeat(`a+`, 1_500_000) + `"/a/b"`, "spaces": `"/a/b"+` + strings.Repeat(" ", 4_000_000), "names": strings.Repeat(`"/a/b"+ `+strings.Repeat("n", 290)+`;`, 15_000),
+		"inserted": "`/a" + strings.Repeat("${a}", 1_000_000) + "`",
 	} {
-		start := time.Now()
-		left := readScript(script).left
-		if took := time.Since(start); took > 10*time.Second {
-			t.Errorf("%s: %s", name, took)
-		}
-		if name == "many" && !left {
-			t.Error("nothing is left")
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			left := readScript(script).left
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("it took %s", took)
+			}
+			if name == "many" && !left {
+				t.Error("nothing is left")
+			}
+		})
 	}
 }

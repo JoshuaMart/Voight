@@ -137,7 +137,7 @@ var assets = []string{
 	".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".bmp", ".woff", ".woff2", ".ttf", ".otf", ".eot",
 }
 
-// links reads the addresses and the forms of a page, or the addresses of a script. What the reader may not see is
+// links reads the addresses and the forms of a page, or the addresses of a script or a text. What the reader may not see is
 // masked before anything is taken from the page.
 func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, length int) (*Links, error) {
 	if m == nil {
@@ -145,9 +145,12 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 	}
 	content, _, problem := p.body(m)
 	kind := strings.ToLower(contentType(m))
-	script := strings.Contains(kind, "javascript") || strings.Contains(kind, "ecmascript")
-	if !script && !strings.Contains(kind, "html") && (kind != "x-unknown" || !strings.HasPrefix(strings.TrimSpace(string(content[:min(len(content), 512)])), "<")) {
-		return nil, invalid("%s is no page: only HTML and JavaScript have links to list, and this is %s. Look for its addresses with a text to find", exchangeID(e.ID), kind)
+	as := textKindOf(kind, e.Path)
+	if as == noLinks && kind == "x-unknown" && strings.HasPrefix(strings.TrimSpace(string(content[:min(len(content), 512)])), "<") {
+		as = isHTML
+	}
+	if as == noLinks {
+		return nil, invalid("%s is no page: only HTML, JavaScript, XML and Markdown have links to list, and this is %s. Look for its addresses with a text to find", exchangeID(e.ID), kind)
 	}
 	view, _, err := p.routes(ctx)
 	if err != nil {
@@ -157,7 +160,7 @@ func (p *reader) links(ctx context.Context, e store.Exchange, m *message, from, 
 		problem = "the response is not complete"
 	}
 	r := newLinkReader(p, view)
-	doc := r.open(e, content, script)
+	doc := r.open(e, content, as)
 	v := &Links{Origin: r.page.Scheme + "://" + r.page.Host, Shown: []Link{}, Problem: problem, Stopped: p.stopReason(e.Host)}
 	left := length
 	if from == 0 {
@@ -178,14 +181,8 @@ func newLinkReader(p *reader, view *sitemap.View) *linkReader {
 
 // open reads the page or the script of an exchange. What is taken from it next is
 // resolved from there.
-func (r *linkReader) open(e store.Exchange, content []byte, script bool) *document {
-	content = r.hide(content)
-	doc := &document{}
-	if script {
-		doc.scripts = []string{string(content)}
-	} else {
-		doc = readPage(content)
-	}
+func (r *linkReader) open(e store.Exchange, content []byte, as textKind) *document {
+	doc := readLinks(r.hide(content), as)
 	r.by = exchangeID(e.ID)
 	r.page = &url.URL{Scheme: e.Scheme, Host: hostPort(e.Scheme, e.Host, e.Port), Path: "/"}
 	if own, err := url.Parse(string(r.hide(r.text([]byte(e.Path), false)))); err == nil {
@@ -245,7 +242,8 @@ type linkReader struct {
 	// bases are the variables that hold an address in what was read last. Before a script is
 	// read, given are those of a page that has it.
 	bases, given map[string]string
-	by           string // the exchange that is read
+	names        map[string]string // those that hold a part of an address, in what is read
+	by           string            // the exchange that is read
 	// wanted keeps the addresses of some hosts, or of all when it is nil. The others in
 	// scope are counted in elsewhere.
 	wanted    func(host string) bool
@@ -381,7 +379,7 @@ func queryNames(query string) (names []string) {
 		if len(names) == maxNames {
 			break
 		}
-		if name = unescape(name); name != "" && !slices.Contains(names, name) {
+		if name = unescape(name); name != "" && !strings.Contains(name, valueWord) && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
@@ -469,24 +467,30 @@ func isAsset(name string) bool { return slices.Contains(assets, strings.ToLower(
 func (r *linkReader) code(v *Links, scripts []string) {
 	seen := r.seenTexts
 	var added []addition
-	r.bases = map[string]string{}
+	r.bases, r.names = map[string]string{}, map[string]string{}
 	for name, address := range r.given {
-		r.bases[name] = address
+		r.bases[name], r.names[name] = address, address
 	}
+	var all [][]mention
 	for _, script := range scripts {
 		read := readScript(script)
 		v.CodeLeft = v.CodeLeft || read.left
-		added = append(added, read.added...)
-		for name, address := range read.bases {
-			if former, known := r.bases[name]; address == "" && known && former != "" {
-				r.bases[name] = ""
-			} else {
-				keepBase(r.bases, name, address)
+		added, all = append(added, read.added...), append(all, read.found)
+		for to, from := range map[*map[string]string]map[string]string{&r.bases: read.bases, &r.names: read.names} {
+			for name, address := range from {
+				if former, known := (*to)[name]; address == "" && known && former != "" {
+					(*to)[name] = ""
+				} else {
+					keepBase(*to, name, address)
+				}
 			}
 		}
-		for _, m := range read.found {
+	}
+	for _, found := range all { // once all the variables are known
+		for _, m := range found {
+			m = r.lead(m)
 			text := clean(m.text)
-			shown, host := text, scope.Host(r.page.Hostname())
+			shown, host := strings.ReplaceAll(text, aValue, "..."), scope.Host(r.page.Hostname())
 			target, query, _ := strings.Cut(inserted.ReplaceAllString(text, valueWord), "?")
 			target, _, _ = strings.Cut(target, "#")
 			query, _, _ = strings.Cut(query, "#")
@@ -518,7 +522,7 @@ func (r *linkReader) code(v *Links, scripts []string) {
 			if m.before && !strings.HasPrefix(shown, "...") {
 				shown = "..." + shown
 			}
-			if m.after {
+			if m.after && !strings.HasSuffix(shown, "...") {
 				shown += "..."
 			}
 			if seen[m.method+" "+shown] {
@@ -540,6 +544,31 @@ func (r *linkReader) code(v *Links, scripts []string) {
 		}
 	}
 	r.additions(v, added)
+}
+
+// lead puts what the variables before a text hold in front of it, from the last one to the
+// first that is not known.
+func (r *linkReader) lead(m mention) mention {
+	if !m.before || m.lead == "" {
+		return m
+	}
+	names := strings.Split(m.lead, "+")
+	for i, name := range slices.Backward(names) {
+		part := r.names[name]
+		if part == "" || len(part)+len(m.text) > maxJoined {
+			return m
+		}
+		m.text = part + m.text
+		m.before = i > 0 && !strings.Contains(part, "//")
+		if at := inserted.FindStringIndex(m.text); at != nil && at[0] == 0 {
+			m.text, m.before = m.text[at[1]:], true // `${origin}/api` + "/users"
+			break
+		}
+		if !m.before {
+			break
+		}
+	}
+	return m
 }
 
 // show puts in an answer the groups that it has room for, the links first.

@@ -56,9 +56,11 @@ Un cookie de mesure d'audience, de Google Analytics ou de Parsely, ne compte pas
 
 `voight read e12 --links` liste les liens et les formulaires d'une page HTML, avec leurs champs. `NEVER` marque ce que personne n'a encore demandé, et ces adresses viennent en premier. Une route déjà vue est signalée aussi quand le lien a un paramètre qu'elle n'a jamais reçu.
 
-Voight cherche aussi dans le JavaScript, celui de la page ou un fichier à part. Ces adresses sont listées séparément, car elles sont seulement probables. La méthode est donnée quand elle est écrite, comme `POST /login`. `...` remplace ce que le script ajoute. Quand un script complète une adresse connue, comme `PAGE + "&c=liste"`, Voight compare aussi les valeurs : une page déjà vue avec un autre `c` ne cache pas celle-là.
+Voight cherche aussi dans le JavaScript, celui de la page ou un fichier à part. Ces adresses sont listées séparément, car elles sont seulement probables. La méthode est donnée quand elle est écrite, comme `POST /login`. `...` remplace ce que le script ajoute. Le début est donné quand le script le garde dans une variable, et tous les paramètres sont là, comme dans `/api/fichiers/.../...?produit=...`. Quand un script complète une adresse connue, comme `PAGE + "&c=liste"`, Voight compare aussi les valeurs : une page déjà vue avec un autre `c` ne cache pas celle-là.
 
 `voight sitemap --named` fait le même travail pour toutes les pages d'un hôte à la fois. Les formulaires et les programmes viennent d'abord, puis les liens morts, puis les fichiers, regroupés par dossier. Un lien mort compte : il montre qu'il y avait peut-être un programme.
+
+Les liens d'une réponse XML, comme un `sitemap.xml` ou la description d'un service de cartes, et ceux d'un texte Markdown sont lus aussi.
 
 Voight n'envoie rien pour ça : il lit les réponses déjà enregistrées.
 
