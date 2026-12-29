@@ -27,7 +27,7 @@ flowchart LR
 
 An address is matched to the routes of the [sitemap](sitemap.md) by the most precise template that takes it (`View.Finder`), corrections included. The addresses of one template are one line. This says what was requested, never what was tested: the sitemap does.
 
-The links to the host of the page come first, then those to other hosts in scope. Hosts out of scope are only counted, and so are images, styles, and fonts.
+The links to the host of the page come first, then those to other hosts in scope. Hosts out of scope are only counted, and so are images, styles, and fonts, those of scripts and of `onclick` included.
 
 An address on `localhost`, or on another machine that only the server reaches, is listed even out of scope (`inner`): it is often a route of the program itself, left by its author. What the history has of it is that of its path on the host of the page.
 

@@ -128,7 +128,7 @@ func newStreamPlayer(own pace, conn *Conn, sequence *Sequence, i int, limit int6
 		if own.ctx.Err() != nil {
 			err = own.ctx.Err()
 		}
-		return nil, &DialError{Address: sequence.Target.Address(), Err: fmt.Errorf("HTTP/2 did not start: %w", err)}
+		return nil, &DialError{Address: sequence.Target.Address(), After: lasted(err, conn.info.DialStart), Err: fmt.Errorf("HTTP/2 did not start: %w", err)}
 	}
 	held, most := 0, 0
 	for _, step := range plan.Steps {

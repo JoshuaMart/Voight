@@ -49,7 +49,7 @@ Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne conna
 
 - Chaque réponse, avec son heure d'arrivée.
 - Les octets reçus en trop, qui sont souvent l'indice d'un smuggling.
-- La fin de la connexion : fermée, coupée ou délai dépassé. Un délai dépassé est un résultat, pas une erreur.
+- La fin de la connexion : fermée, coupée ou délai dépassé. Un délai dépassé est un résultat, pas une erreur. La réponse dit combien de temps Voight a attendu et en combien de temps la connexion s'est ouverte : une page lente ne se confond plus avec un hôte qui ne laisse rien passer.
 - L'association entre requête et réponse, signalée quand elle n'est pas sûre.
 - Des remarques sur la requête, par exemple « saut de ligne sans `\r` » ou « longueur annoncée différente du corps ».
 

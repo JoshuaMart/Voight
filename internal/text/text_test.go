@@ -133,14 +133,16 @@ func TestCompareReadsOn(t *testing.T) {
 }
 
 func TestExchangeLines(t *testing.T) {
-	wait := 84.4
+	wait, long, fast := 84.4, 10001.2, 85.0
 	for want, e := range map[string]service.Exchange{
-		"e4  POST https://a:8443/x  403  application/json  1.8 KB  84 ms  by agent:x  [idor, todo]": {ID: "e4", Actor: "agent:x", Method: "POST", Scheme: "https", Host: "a", Port: 8443, Path: "/x", Status: 403, Type: "application/json", ResponseSize: 1800, WaitMS: &wait, Outcome: "complete", Tags: []string{"idor", "todo"}},
-		"e6  GET http://a/  499  0 B  given up by the browser":                                      {ID: "e6", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Status: 499, Outcome: "client-closed"},
-		"e5  GET http://[::1]/  no response  ended by: timeout":                                     {ID: "e5", Actor: "owner", Method: "GET", Scheme: "http", Host: "::1", Port: 80, Path: "/", Outcome: "timeout"},
-		"e8  GET http://a/  no response  not read to its end":                                       {ID: "e8", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Outcome: "unread"},
-		"e6  GET http://a http://b/  not sent: no":                                                  {ID: "e6", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "http://b/", NotSent: "no"},
-		"e7  (no request) http://a  200  0 B  pairing assumed":                                      {ID: "e7", Actor: "owner", Scheme: "http", Host: "a", Port: 80, Status: 200, Outcome: "complete", Assumed: true},
+		"e4  POST https://a:8443/x  403  application/json  1.8 KB  84 ms  by agent:x  [idor, todo]":                    {ID: "e4", Actor: "agent:x", Method: "POST", Scheme: "https", Host: "a", Port: 8443, Path: "/x", Status: 403, Type: "application/json", ResponseSize: 1800, WaitMS: &wait, Outcome: "complete", Tags: []string{"idor", "todo"}},
+		"e6  GET http://a/  499  0 B  given up by the browser":                                                         {ID: "e6", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Status: 499, Outcome: "client-closed"},
+		"e5  GET http://[::1]/  no response  ended by: timeout":                                                        {ID: "e5", Actor: "owner", Method: "GET", Scheme: "http", Host: "::1", Port: 80, Path: "/", Outcome: "timeout"},
+		"e9  GET http://a/  no response  ended by: timeout, nothing in 10001 ms after the request, connected in 85 ms": {ID: "e9", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Outcome: "timeout", GaveUpMS: &long, OpenedMS: &fast},
+		"e9  GET http://a/  200  5 B  ended by: timeout, not whole 10001 ms after the request":                         {ID: "e9", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Status: 200, ResponseSize: 5, Outcome: "timeout", GaveUpMS: &long},
+		"e8  GET http://a/  no response  not read to its end":                                                          {ID: "e8", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/", Outcome: "unread"},
+		"e6  GET http://a http://b/  not sent: no":                                                                     {ID: "e6", Actor: "owner", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "http://b/", NotSent: "no"},
+		"e7  (no request) http://a  200  0 B  pairing assumed":                                                         {ID: "e7", Actor: "owner", Scheme: "http", Host: "a", Port: 80, Status: 200, Outcome: "complete", Assumed: true},
 	} {
 		if got := Exchange(&e); got != want {
 			t.Errorf("got  %s\nwant %s", got, want)

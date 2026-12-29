@@ -549,7 +549,7 @@ func (r *linkReader) code(v *Links, doc *document) {
 	all := [][]mention{doc.texts}
 	v.CodeLeft = v.CodeLeft || doc.left
 	for _, script := range doc.scripts {
-		read := readScript(script)
+		read := readScript(script.code, script.handler)
 		v.CodeLeft = v.CodeLeft || read.left
 		added, all = append(added, read.added...), append(all, read.found)
 		for to, from := range map[*map[string]string]map[string]string{&r.bases: read.bases, &r.names: read.names} {
@@ -601,7 +601,13 @@ func (r *linkReader) code(v *Links, doc *document) {
 				}
 				target, loose = "/"+target, true
 			}
-			if isAsset(target) || target == "/" && query == "" {
+			if isAsset(target) {
+				if key := cmp.Or(r.resolved(m, text), shown); len(r.static) < maxAddresses {
+					r.static[key] = true
+				}
+				continue
+			}
+			if target == "/" && query == "" {
 				continue
 			}
 			if m.after && query == "" && strings.ContainsRune("/-_.", rune(target[len(target)-1])) {
@@ -625,7 +631,21 @@ func (r *linkReader) code(v *Links, doc *document) {
 			}, inner || host == scope.Host(r.page.Hostname()))
 		}
 	}
+	v.Assets = len(r.static)
 	r.additions(v, added)
+}
+
+// resolved is where a text of a script leads from the page, written as in seenLinks, or is
+// empty when a part of it is not known.
+func (r *linkReader) resolved(m mention, text string) string {
+	if m.before || m.after || strings.Contains(text, "${") {
+		return ""
+	}
+	u, err := r.base.Parse(text)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + pathOf(u) + "?" + u.RawQuery
 }
 
 // lead puts what the variables before a text hold in front of it, from the last one to the

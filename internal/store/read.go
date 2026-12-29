@@ -44,7 +44,10 @@ type Exchange struct {
 	Wait time.Duration
 	// Whole is from the last byte sent to the end of the response, negative when unknown.
 	Whole time.Duration
-	Tags  []string
+	// Gave is from the last byte sent to the end of the wait, for a response that ended by
+	// timeout, and Opened how long its connection took to open. Negative when unknown.
+	Gave, Opened time.Duration
+	Tags         []string
 	// Rules is what the rules of the proxy did, one sentence each.
 	Rules []string
 	// Callbacks counts by type what its hooks received.
@@ -60,15 +63,18 @@ const exchangeColumns = `e.id, coalesce(e.sequence_id, 0), coalesce(e.connection
 	(SELECT json_group_array(name) FROM (SELECT name FROM tag WHERE exchange_id = e.id ORDER BY name)), e.rules,
 	e.protocol, e.stream, e.reset,
 	(SELECT json_group_object(type, n) FROM (SELECT i.type, count(*) AS n FROM hook h JOIN interaction i ON i.hook_id = h.id
-		WHERE h.exchange_id = e.id GROUP BY i.type))`
+		WHERE h.exchange_id = e.id GROUP BY i.type)),
+	CASE e.outcome WHEN 'timeout' THEN coalesce((SELECT min(t.ended_at) - q.ended_at FROM request q JOIN step t ON t.connection_id = e.connection_id
+		WHERE q.exchange_id = e.id AND t.outcome = 'timeout' AND t.ended_at >= q.ended_at), -1) ELSE -1 END,
+	CASE e.outcome WHEN 'timeout' THEN coalesce((SELECT c.ready_at - c.dialed_at FROM connection c WHERE c.id = e.connection_id), -1) ELSE -1 END`
 
 func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
 	var e Exchange
-	var at, wait, whole int64
+	var at, wait, whole, gave, opened int64
 	var tags, rules, callbacks string
 	err := row.Scan(&e.ID, &e.Sequence, &e.Connection, &e.Base, &e.BasePath, &e.Changed, &e.Actor, &at, &e.Scheme, &e.Host, &e.Port, &e.Method, &e.Path,
 		&e.Status, &e.Type, &e.Assumed, &e.Unsent, &e.Outcome, &e.RequestSize, &e.ResponseSize, &wait, &whole, &tags, &rules,
-		&e.Protocol, &e.Stream, &e.Reset, &callbacks)
+		&e.Protocol, &e.Stream, &e.Reset, &callbacks, &gave, &opened)
 	if err != nil {
 		return e, err
 	}
@@ -78,6 +84,7 @@ func scanExchange(row interface{ Scan(...any) error }) (Exchange, error) {
 		}
 	}
 	e.At, e.Wait, e.Whole = time.Unix(0, at), time.Duration(wait), time.Duration(whole)
+	e.Gave, e.Opened = time.Duration(gave), time.Duration(opened)
 	if rules != "" {
 		if err := json.Unmarshal([]byte(rules), &e.Rules); err != nil {
 			return e, err

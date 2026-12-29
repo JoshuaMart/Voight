@@ -25,6 +25,9 @@ export interface Exchange {
 	wait_ms?: number;
 	/** To the end of the response, when it is far from `wait_ms`. */
 	whole_ms?: number;
+	/** How long the answer was waited for, and how long the connection took to open, when it ended by timeout. */
+	gave_up_ms?: number;
+	opened_ms?: number;
 	tags?: string[];
 	rules?: string[];
 	callbacks?: Record<string, number>;

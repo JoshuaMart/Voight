@@ -17,7 +17,7 @@ type document struct {
 	links    []docLink
 	forms    []docForm
 	controls []control
-	scripts  []string // what the page holds itself, the handlers of its tags included
+	scripts  []docScript // what the page holds itself, the handlers of its tags included
 	// texts are likely addresses that no script has, and left is true when there are more.
 	texts []mention
 	left  bool
@@ -26,6 +26,12 @@ type document struct {
 type docLink struct {
 	address string
 	comment bool // it is in a comment of the page
+}
+
+type docScript struct {
+	code string
+	// handler is true for an attribute such as onclick: it has no names of modules.
+	handler bool
 }
 
 type docForm struct {
@@ -109,7 +115,7 @@ func (d *document) read(content []byte, comment bool) {
 			}
 		case html.TextToken:
 			if script {
-				d.scripts = append(d.scripts, string(z.Text()))
+				d.scripts = append(d.scripts, docScript{code: string(z.Text())})
 				script = false
 			}
 			if filled < 0 {
@@ -135,7 +141,7 @@ func (d *document) read(content []byte, comment bool) {
 			script = false
 			for _, name := range handlers {
 				if code := attributes[name]; code != "" && !comment {
-					d.scripts = append(d.scripts, code)
+					d.scripts = append(d.scripts, docScript{code, true})
 				}
 			}
 			has := func(name string) bool { _, has := attributes[name]; return has }

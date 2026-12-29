@@ -90,7 +90,7 @@ func (w *writer) group(g *service.TryGroup, reference *service.Replay, most int)
 		return
 	}
 	e := &g.First
-	parts := []string{"no response, " + e.Outcome}
+	parts := []string{"no response, " + e.Outcome + gaveUp(e)}
 	if e.Status != 0 {
 		parts = []string{fmt.Sprint(e.Status)}
 		if e.Type != "" {
@@ -98,7 +98,7 @@ func (w *writer) group(g *service.TryGroup, reference *service.Replay, most int)
 		}
 		parts = append(parts, size(e.ResponseSize))
 		if e.Outcome != "complete" {
-			parts = append(parts, "ended by: "+e.Outcome)
+			parts = append(parts, "ended by: "+e.Outcome+gaveUp(e))
 		}
 	}
 	w.line("%s  %s", strings.Join(parts, "  "), tried(g.Tries, most))

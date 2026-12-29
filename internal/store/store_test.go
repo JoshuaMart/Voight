@@ -436,7 +436,7 @@ func TestEachFormatOpens(t *testing.T) {
 			t.Errorf("format %d reads as\n%s\nwant\n%s", version, got, want)
 		}
 		whole := Exchange{ID: 1, Connection: 1, Actor: "proxy", At: time.Unix(0, 1000), Scheme: "https", Host: "lab.test", Port: 443, Method: "GET", Path: "/",
-			Status: 200, Type: "text/html", Outcome: "complete", Protocol: engine.ProtocolHTTP1, ResponseSize: 2, Wait: -1, Whole: -1, Tags: []string{}}
+			Status: 200, Type: "text/html", Outcome: "complete", Protocol: engine.ProtocolHTTP1, ResponseSize: 2, Wait: -1, Whole: -1, Gave: -1, Opened: -1, Tags: []string{}}
 		if e := must[Exchange](t)(s.Exchange(t.Context(), 1)); !reflect.DeepEqual(e, whole) {
 			t.Errorf("format %d: got %+v", version, e)
 		}

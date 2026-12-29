@@ -403,6 +403,8 @@ func TestTimeout(t *testing.T) {
 	for what, a := range map[string]*Sequence{"the send": sent, "the replay": replayed.Sequence} {
 		if e := a.Exchanges[0]; e.Outcome != "timeout" || a.DurationMS < 50 || a.DurationMS > 9000 { // 10 seconds by default
 			t.Errorf("%s: got %s after %v ms", what, e.Outcome, a.DurationMS)
+		} else if e.GaveUpMS == nil || *e.GaveUpMS < 49 || *e.GaveUpMS > a.DurationMS || e.OpenedMS == nil || *e.OpenedMS > a.DurationMS {
+			t.Errorf("%s: waited for %v ms, on a connection opened in %v ms", what, e.GaveUpMS, e.OpenedMS)
 		}
 	}
 }

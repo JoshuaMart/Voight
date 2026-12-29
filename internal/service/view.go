@@ -75,7 +75,12 @@ type Exchange struct {
 	// WholeMS is from the last byte sent to the end of the response, when it is far from
 	// WaitMS: a program may write its first bytes long before it is done.
 	WholeMS *float64 `json:"whole_ms,omitzero"`
-	Tags    []string `json:"tags,omitempty"`
+	// GaveUpMS is from the last byte sent to the end of the wait, for a response that ended by
+	// timeout, and OpenedMS how long its connection took to open: a slow program has a
+	// connection that opens fast.
+	GaveUpMS *float64 `json:"gave_up_ms,omitzero"`
+	OpenedMS *float64 `json:"opened_ms,omitzero"`
+	Tags     []string `json:"tags,omitempty"`
 	// Rules is what those of the proxy did, one sentence each.
 	Rules []string `json:"rules,omitempty"`
 	// Callbacks counts by type what the hooks of the request received so far.
@@ -107,6 +112,14 @@ func newExchange(e store.Exchange) Exchange {
 		if whole := toMillis(e.Whole); whole >= wait+500 && whole >= wait*1.5 {
 			v.WholeMS = &whole
 		}
+	}
+	if e.Gave >= 0 {
+		gave := toMillis(e.Gave)
+		v.GaveUpMS = &gave
+	}
+	if e.Opened >= 0 {
+		opened := toMillis(e.Opened)
+		v.OpenedMS = &opened
 	}
 	return v
 }

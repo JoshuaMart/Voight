@@ -12,9 +12,10 @@ A script is searched, not understood: `readScript` keeps the texts that look lik
 | The start is not known, or the address is relative | A route that ends the same is enough |
 | `` `/a/${b.join("&")}/c` `` | An expression with a quote or a brace is written as dots (`templateAt`) |
 | `new Worker("x.js")`, `importScripts`, `serviceWorker.register` | A name without a folder counts too. `import()` does not: a bundle has hundreds |
+| `window.open(...)`, `location = ...`, `location.assign(...)` | A call too, a `GET` (`opens`) |
 | A value stands for a segment | Only a parameter of a route takes it, so a route seen once may still read `NEVER` |
 | `'<a href="/x?id=' + id` | A text ends at any quote. The parts between two strings are tried too, since a quote in a regular expression would shift all that follows |
-| `./module`, `/usr/share/...`, `text/css`, `LAYERS/ADD`, XML namespaces | Left out: in a large bundle, most texts with a slash are one of these |
+| `./module`, `/usr/share/...`, `text/css`, `LAYERS/ADD`, XML namespaces | Left out: in a large bundle, most texts with a slash are one of these. `./` is kept for a call, a file of a server, a data file with a value in its name (`"./data/" + day + ".csv"`), and any file in an attribute such as `onclick`, which names no module |
 
 ## An address in two parts
 

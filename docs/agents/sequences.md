@@ -75,7 +75,7 @@ A connection with `"protocol": "h2"` speaks [HTTP/2](http2.md), and has three mo
 - What a connection keeps is bounded, in bytes and in responses. Past it, reading stops with `limit`.
 - A request ends with the end of the write that has its last byte. A response that starts before it came early, and its wait is 0.
 - `OpenTimeout` bounds the opening alone, TLS and the settings of HTTP/2 included. A plain send sets it to its `timeout_ms`, with one second at least: a shorter one is there to measure the answer.
-- How the read ended is a value: `complete`, `timeout`, `closed`, `reset`, and the rest of `Outcome`. A timeout is the signal of several detection techniques, not a Go error.
+- How the read ended is a value: `complete`, `timeout`, `closed`, `reset`, and the rest of `Outcome`. A timeout is the signal of several detection techniques, not a Go error. Its line tells a slow program from a host that lets nothing in: how long the wait was, and how long the opening (`Gave`, `Opened`, `DialError.After`).
 
 ## Pairing
 
