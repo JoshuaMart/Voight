@@ -33,7 +33,7 @@ same as e413  1 try: month={}zq, sent as 12zq (e415)
 - Une valeur qui revient dans la page ou un en-tête, et une réponse très lente, sont signalées. Voight dit aussi si `<` et les guillemets y sont encodés, et ce qu'un filtre a laissé de la valeur.
 - La série s'arrête dès que l'hôte ne répond pas, ou répond 429, 502, 503 ou 504. `--keep-going` la fait continuer.
 - Un appel envoie 100 essais au plus, vise moins d'une minute, et dit comment reprendre avec `--from`. Un délai d'attente long laisse moins de temps aux essais : la réponse le dit.
-- Un nombre qui a changé depuis l'original ne sépare pas les réponses. Si autre chose change tout seul, `--noise` évite un groupe par essai.
+- Un nombre qui a changé depuis l'original ne sépare pas les réponses, ni un cookie de session que le serveur renouvelle à chaque fois. Si autre chose change tout seul, `--noise` évite un groupe par essai.
 - `--against e413` compare à un échange déjà enregistré et ne renvoie pas l'original. C'est utile quand la requête agit sur le serveur.
 
 ## Dans l'interface {#dans-l-interface}

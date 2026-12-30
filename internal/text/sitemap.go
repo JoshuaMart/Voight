@@ -87,6 +87,9 @@ func routeLine(r *service.Route) string {
 	if r.Leads != "" {
 		parts = append(parts, "always redirects to "+inline(r.Leads))
 	}
+	if r.Empty {
+		parts = append(parts, "EMPTY, maybe not there")
+	}
 	if len(r.NotCalled) > 0 {
 		parts = append(parts, "never as "+strings.Join(r.NotCalled, ", "))
 	}
@@ -150,6 +153,9 @@ func (w *writer) route(r *service.Route, as string) {
 	}
 	if r.Leads != "" {
 		w.line("every answer redirects to %s: a login, or a site that moved", inline(r.Leads))
+	}
+	if r.Empty {
+		w.line("a success without a body, for tries only: some servers answer so for any path. Send a made-up name beside it to know")
 	}
 	if len(r.NotCalled) > 0 {
 		w.line("never called as: %s", strings.Join(r.NotCalled, ", "))

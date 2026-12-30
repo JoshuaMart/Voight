@@ -113,7 +113,10 @@ type Route struct {
 	// Probed is true when only tries made it up, and every answer was a 404, a 405, or a page that
 	// says so.
 	// Nothing is left to test there, and it has no NotCalled.
-	Probed    bool `json:"probed,omitzero"`
+	Probed bool `json:"probed,omitzero"`
+	// Empty is true when only tries made it up, and none got more than a success without a
+	// body: some servers answer so for any path. It counts as any other route.
+	Empty     bool `json:"empty,omitzero"`
 	Exchanges int  `json:"exchanges"`
 	// Called counts the exchanges by identity and status, and NotCalled has the
 	// identities of the host that made none. "undeclared" is somebody that no identity

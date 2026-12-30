@@ -19,6 +19,7 @@ import (
 
 	"github.com/JoshuaMart/voight/internal/compare"
 	"github.com/JoshuaMart/voight/internal/edit"
+	"github.com/JoshuaMart/voight/internal/mask"
 	"github.com/JoshuaMart/voight/internal/store"
 
 	"golang.org/x/net/html"
@@ -444,7 +445,10 @@ var (
 	}
 )
 
-const locationHeader = "location"
+const (
+	locationHeader = "location"
+	between        = " | " // the values of a header that is there several times
+)
 
 func steadyHeaders(m *message) map[string]string {
 	all := map[string]string{}
@@ -454,7 +458,7 @@ func steadyHeaders(m *message) map[string]string {
 			continue
 		}
 		if former, found := all[name]; found {
-			value = former + " | " + value
+			value = former + between + value
 		}
 		all[name] = value
 	}
@@ -626,8 +630,11 @@ const (
 
 // changes reports whether two values of a header only differ where it changes by itself, as
 // two sends of the same request show. The original may be old: it says nothing of where a
-// redirection leads.
+// redirection leads. A session that each answer opens needs no second send to be known.
 func (g *grouper) changes(name, a, b string) bool {
+	if name == mask.SetCookie && renewed(a, b) {
+		return true
+	}
 	like := func(again *sample) bool {
 		if again == nil {
 			return false
@@ -636,6 +643,61 @@ func (g *grouper) changes(name, a, b string) bool {
 		return one != two && two != "" && steadyParts(one, two, a, name) && steadyParts(one, two, b, name)
 	}
 	return like(g.noise) || name != locationHeader && like(g.before)
+}
+
+// renewed reports whether two answers set the same cookies in the same way, but for values
+// made at random. Any other value may be what a try changed.
+func renewed(a, b string) bool {
+	first, second := strings.Split(a, between), strings.Split(b, between)
+	if len(first) != len(second) {
+		return false
+	}
+	for i := range first {
+		one, attributes, _ := strings.Cut(first[i], ";")
+		two, others, _ := strings.Cut(second[i], ";")
+		if undated(attributes) != undated(others) {
+			return false
+		}
+		name, value, _ := strings.Cut(one, "=")
+		other, again, _ := strings.Cut(two, "=")
+		if one != two && (name != other || !random(value) || !random(again)) {
+			return false
+		}
+	}
+	return true
+}
+
+var expires = regexp.MustCompile(`(?i)expires\s*=[^;]*`)
+
+// undated is the attributes of a cookie without the moment that it lasts until.
+func undated(attributes string) string { return expires.ReplaceAllString(attributes, "expires") }
+
+// random reports whether the value of a cookie looks drawn, as a session is: long, with
+// letters and digits, and no sign that parts a text, such as those of theme=dark&size=2. A
+// JSON object in base64, as in a JWT, can be read: what it says may be what a try changed.
+// Only the one of Laravel is encrypted, and starts with its "iv".
+func random(value string) bool {
+	if plain, err := url.PathUnescape(value); err == nil {
+		value = plain
+	}
+	value = strings.TrimRight(strings.TrimPrefix(value, "s:"), "=") // of Express, and of base64
+	if strings.HasPrefix(value, "eyJ") && !strings.HasPrefix(value, "eyJpdiI6") {
+		return false
+	}
+	seen, letters, digits := map[rune]bool{}, 0, 0
+	for _, c := range value {
+		switch {
+		case c >= '0' && c <= '9':
+			digits++
+		case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
+			letters++
+		case !strings.ContainsRune("._+/-", c):
+			return false
+		}
+		seen[c] = true
+	}
+	const drawn, distinct = 16, 8
+	return len(value) >= drawn && digits > 1 && letters > 0 && len(seen) >= distinct
 }
 
 // steadyParts reports whether a value has the parts that two others have both. When these

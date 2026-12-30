@@ -443,6 +443,8 @@ export interface Route {
 	corrected?: boolean;
 	/** Only tries made it up, and every answer was a 404, a 405, or a page that says so. */
 	probed?: boolean;
+	/** Only tries made it up, and none got more than a success without a body. */
+	empty?: boolean;
 	exchanges: number;
 	called: { as: string; statuses: Record<string, number> }[];
 	not_called?: string[];

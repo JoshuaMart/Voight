@@ -106,18 +106,18 @@ Any other MCP client can run `voight mcp --agent claude`. Without an agent, all 
 
 <!-- loc:start -->
 <details>
-<summary>41,464 lines of code, by part</summary>
+<summary>41,535 lines of code, by part</summary>
 
 | Part | Lines |
 | --- | ---: |
-| Shared: daemon, API, command line | 7,375 |
-| [History](docs/briques/historique.md) | 6,074 |
+| Shared: daemon, API, command line | 7,426 |
+| [History](docs/briques/historique.md) | 6,077 |
 | [Raw engine](docs/briques/moteur.md) | 4,850 |
-| [Web interface](docs/briques/ui.md) | 4,837 |
+| [Web interface](docs/briques/ui.md) | 4,839 |
 | [Repeater](docs/briques/repeater.md) | 4,729 |
 | [Live proxy](docs/briques/proxy.md) | 4,290 |
 | [Identities and masking](docs/briques/identites.md) | 3,363 |
-| [Sitemap](docs/briques/sitemap.md) | 2,434 |
+| [Sitemap](docs/briques/sitemap.md) | 2,449 |
 | [Callbacks](docs/briques/oob.md) | 1,918 |
 | [Agent interface](docs/briques/interface-agent.md) | 1,403 |
 | [Scope and rate](docs/briques/scope.md) | 191 |

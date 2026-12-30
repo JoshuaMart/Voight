@@ -210,7 +210,7 @@ func (m *mapped) route(ctx context.Context, r *sitemap.Route, accounts []string,
 	path := m.path(r)
 	line := &Route{
 		Example: exchangeID(r.Example), Scheme: r.Origin.Scheme, Host: r.Origin.Host, Port: r.Origin.Port, Method: r.Method,
-		Path: strings.Join(path, "/"), Corrected: r.Fix != 0, Exchanges: r.Exchanges(), NotCalled: r.Uncalled(accounts),
+		Path: strings.Join(path, "/"), Corrected: r.Fix != 0, Empty: r.Empty(), Exchanges: r.Exchanges(), NotCalled: r.Uncalled(accounts),
 		Replays: m.replays(r), Called: []Called{}, Parameters: []Parameter{}, ParameterCount: len(r.Params), NotTried: len(r.Untried(m.as)),
 	}
 	if to := r.Leads(); to != "" {

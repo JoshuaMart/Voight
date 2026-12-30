@@ -32,6 +32,7 @@
 	<span class="truncate font-mono text-xs" title={origin(r) + r.path}>{r.path}</span>
 	<span class="truncate">
 		{#each r.called as who (who.as)}<span class="mr-3" title={countsOf(who.statuses)}>{who.as} <span class="text-muted-foreground">{statusesOf(who.statuses).join(' ')}</span></span>{/each}
+		{#if r.empty}<span class="text-wait mr-3" title="A success without a body: some servers answer so for any path">empty</span>{/if}
 		{#if r.not_called}<span class="text-muted-foreground">never {r.not_called.join(', ')}</span>{/if}
 	</span>
 	<span class={['text-right', !r.replays && 'text-muted-foreground']}>{r.replays || (r.probed ? '' : 'none')}</span>

@@ -34,6 +34,8 @@ Un chemin ou une méthode que seuls des essais ont inventés, et qui n'a répond
 
 Une route qui renvoie toujours vers un autre hôte est signalée avec le nom de cet hôte : c'est une page de connexion, ou un site qui a déménagé.
 
+Une route que seuls des essais ont trouvée, et qui n'a donné qu'un succès sans contenu, est notée `EMPTY` : certains serveurs répondent ainsi à n'importe quelle adresse. Elle reste dans la liste, car un programme à qui il manque un paramètre peut répondre pareil.
+
 Les styles, scripts, images et polices sont aussi mis à part, sauf si on filtre par chemin ou par type.
 
 ## Demander ce qui reste
