@@ -28,6 +28,7 @@ test('changes say what they did', () => {
 	expect(words('scope', {})).toBe('Scope: every host');
 	expect(words('rate', 0)).toBe('Rate: no limit');
 	expect([words('stop after', 1), words('stop after', 2), words('stop after', 0)]).toEqual(['Stop a host after 1 failure in a row', 'Stop a host after 2 failures in a row', 'Never stop a host that fails']);
+	expect([words('headers', ['default', 'X-A: 1']), words('headers', [])]).toEqual(['Headers added to a URL: default, X-A: 1', 'Headers added to a URL: none']);
 	expect(words('route 3', { id: 3, host: 'a.test', template: { path: '/users/{id}', values: { 2: 'id' } } })).toBe('Route corrected: /users/{id}');
 	expect(words('route 3', null)).toBe('Correction 3 of a route removed');
 	expect(words('rule r2', null)).toBe('Rule r2 removed');

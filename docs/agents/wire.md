@@ -25,6 +25,8 @@ A part of a message is a `Part`: bytes that alias the message, and their offset.
 
 An ordered list of raw lines, each with its name, separator, value, and line ending. No map, at any layer, including the API's JSON. A lookup by name ignores case and returns every match.
 
+Only `send` with a URL adds headers, those of the project (`internal/service/headers.go`). One that the request names replaces the default, even empty; raw bytes get none. The setting keeps the word `default` as such, so that Voight can raise the version of Chrome. It refuses the headers of an identity, which must stay on its hosts.
+
 ## Parsing
 
 The parser accepts anything and never fails on malformed input: it returns what it understood and a list of notices. The kinds are in `engine/notice.go`:

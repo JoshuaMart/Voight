@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
 
 	"encoding/json/v2"
@@ -45,6 +46,8 @@ func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string)
 	sending := hosts(flags)
 	never := &list{commas: true}
 	flags.Var(never, "never-decrypt", "`hosts` that the proxy lets through unread; empty for none")
+	headers := &list{}
+	flags.Var(headers, "header", "`header` as \"Name: value\" that a request made from a URL gets when it has none of that name; may be repeated.\nThose given replace those in force. The word default stands for those of Chrome; empty for none")
 	added, removed := &list{}, &list{commas: true}
 	flags.Var(added, "add-rule", "`rule` of the proxy in JSON, or @file; may be repeated. See voight configure --help")
 	flags.Var(removed, "remove-rule", "`rules` to remove, such as r1")
@@ -63,6 +66,9 @@ func (c *cli) configure(ctx context.Context, flags *flag.FlagSet, args []string)
 	}
 	r := sending.settings()
 	r.History, r.Before = *history, *before
+	if r.Headers = headers.optional(); r.Headers != nil {
+		*r.Headers = slices.DeleteFunc(*r.Headers, func(h string) bool { return h == "" })
+	}
 	r.NeverDecrypt, r.RemoveRules, r.RemoveIdentities = never.optional(), removed.values, forgotten.values
 	read := func(what, text string, into any) error {
 		content, err := c.textOr(text)

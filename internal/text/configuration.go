@@ -36,6 +36,7 @@ func Configuration(c *service.Configuration) string {
 	} else if c.StopAfter > 0 {
 		w.line("stopped now: none")
 	}
+	w.defaultHeaders(c.Headers)
 	w.line("never decrypted by the proxy: %s", list(c.NeverDecrypt, "none"))
 	w.rules(c.Rules)
 	for i := range c.Identities {
@@ -49,6 +50,20 @@ func Configuration(c *service.Configuration) string {
 		w.line("cut: %d older changes left, read on with: configure --history --before %d", c.ChangesLeft, c.Changes[len(c.Changes)-1].ID)
 	}
 	return w.String()
+}
+
+// defaultHeaders writes what a request made from a URL gets, one a line: a value may have
+// commas.
+func (w *writer) defaultHeaders(list []string) {
+	all, err := service.DefaultHeaders(list)
+	if err != nil || len(all) == 0 {
+		w.line("headers added to a URL: none")
+		return
+	}
+	w.line("headers added to a URL, unless the request has its own:")
+	for _, h := range all {
+		w.line("  %s: %s", inline(h.Name), inline(h.Value))
+	}
 }
 
 func (w *writer) rules(all []proxy.Rule) {

@@ -26,6 +26,10 @@ type Settings struct {
 	Rate float64 `json:"rate"`
 	// StopAfter is how many failures in a row stop a host, 0 for never. See [failure].
 	StopAfter int `json:"stop_after,omitzero"`
+	// Headers are those that a request made from a URL gets when it has none of the
+	// same name, as "Name: value". See [DefaultHeaders]. Exact bytes, a replay and a
+	// sequence get none.
+	Headers []string `json:"headers"`
 	// NeverDecrypt are the hosts whose tunnels the proxy lets through unread, even
 	// in scope.
 	NeverDecrypt []string `json:"never_decrypt"`
@@ -43,6 +47,7 @@ const (
 	settingRate  = "rate"
 	settingStop  = "stop after"
 	settingNever = "never decrypt"
+	settingHeads = "headers"
 	// settingRule comes before the identifier of a rule. Each has its own setting,
 	// so that the history of the changes reads well.
 	settingRule = "rule "
@@ -61,7 +66,14 @@ func (p *project) loadSettings() error {
 	if err := p.store.Setting(p.ctx, settingStop, &after); err != nil {
 		return err
 	}
-	p.settings = Settings{Allowed: hosts.Allowed, Excluded: hosts.Excluded, Rate: rate, StopAfter: after}
+	var headers []string
+	if err := p.store.Setting(p.ctx, settingHeads, &headers); err != nil {
+		return err
+	}
+	if headers == nil { // never set: an empty list is one that was emptied
+		headers = []string{browserHeaders}
+	}
+	p.settings = Settings{Allowed: hosts.Allowed, Excluded: hosts.Excluded, Rate: rate, StopAfter: after, Headers: headers}
 	p.limiter.SetRate(rate)
 	p.stopper.SetAfter(after)
 	if err := p.store.Setting(p.ctx, settingNever, &p.settings.NeverDecrypt); err != nil {
@@ -127,6 +139,9 @@ type ConfigureRequest struct {
 	Rate     *float64  `json:"rate,omitzero"`
 	// StopAfter also lifts the stops there are, even when it is the number in force.
 	StopAfter *int `json:"stop_after,omitzero"`
+	// Headers replaces the list too. An empty one leaves none, and the word "default"
+	// stands for those of a browser.
+	Headers *[]string `json:"headers,omitzero"`
 	// NeverDecrypt replaces the list too.
 	NeverDecrypt *[]string `json:"never_decrypt,omitzero"`
 	// AddRules come after those in force, and get their identifiers. RemoveRules
@@ -158,6 +173,7 @@ func (r ConfigureRequest) Asks() (about, what string) {
 	hosts("allowed", r.Allowed)
 	hosts("excluded", r.Excluded)
 	hosts("never decrypt", r.NeverDecrypt)
+	hosts("headers", r.Headers)
 	if r.Rate != nil {
 		w.add("rate %v", *r.Rate)
 	}
@@ -307,6 +323,15 @@ func (p *project) configure(actor string, r ConfigureRequest) error {
 		if !slices.Equal(never.Allowed, next.NeverDecrypt) {
 			next.NeverDecrypt = never.Allowed
 			changed[settingNever] = never.Allowed
+		}
+	}
+	if r.Headers != nil {
+		if _, err := DefaultHeaders(*r.Headers); err != nil {
+			return err
+		}
+		if !slices.Equal(*r.Headers, next.Headers) {
+			next.Headers = append([]string{}, *r.Headers...)
+			changed[settingHeads] = next.Headers
 		}
 	}
 	compiled, lastRule := p.compiled, p.lastRule

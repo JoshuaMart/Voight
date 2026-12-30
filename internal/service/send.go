@@ -168,8 +168,20 @@ const maxTimeout = int64(24 * time.Hour / time.Millisecond)
 func millis(ms int64) time.Duration { return time.Duration(min(ms, maxTimeout)) * time.Millisecond }
 
 // Send sends one request, or the bytes given for one, and reads the answer.
-func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (*Sequence, error) {
-	target, step, err := r.build()
+//
+// A request made from a URL gets the headers of the project, those of a browser until the
+// owner says otherwise: with a Host alone, some sites refuse what they give to anybody.
+func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (answer *Sequence, err error) {
+	inside, p, done, err := enter(ctx, s, actor, &answer, &err)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	defaults, err := DefaultHeaders(p.currentSettings().Headers)
+	if err != nil {
+		return nil, err
+	}
+	target, step, err := r.build(defaults)
 	if err != nil {
 		return nil, err
 	}
@@ -178,10 +190,10 @@ func (s *Service) Send(ctx context.Context, actor string, r SendRequest) (*Seque
 	}
 	// In HTTP/2, a length is written beside a Transfer-Encoding too.
 	framed := named(r.Headers, "Content-Length") || r.Protocol != engine.ProtocolHTTP2 && named(r.Headers, "Transfer-Encoding")
-	return s.run(ctx, actor, plan{literal: r.Literal, fit: r.Raw == nil && !framed}, readOnce(target.engine(), r.Protocol, step, r.Responses, r.TimeoutMS))
+	return s.play(inside, ctx, p, actor, plan{literal: r.Literal, fit: r.Raw == nil && !framed}, readOnce(target.engine(), r.Protocol, step, r.Responses, r.TimeoutMS))
 }
 
-func (r *SendRequest) build() (Target, engine.Step, error) {
+func (r *SendRequest) build(defaults []Field) (Target, engine.Step, error) {
 	structured := r.Method != "" || r.URL != "" || len(r.Headers) > 0 || r.Body != nil
 	switch {
 	case !knownProtocol(r.Protocol):
@@ -222,14 +234,15 @@ func (r *SendRequest) build() (Target, engine.Step, error) {
 			method = "POST"
 		}
 	}
+	headers := withDefaults(defaults, r.Headers)
 	if r.Protocol == engine.ProtocolHTTP2 {
-		return target, engine.Submit{Fields: streamFields(method, target.Scheme, authority, path, r.Headers, body), Body: body}, nil
+		return target, engine.Submit{Fields: streamFields(method, target.Scheme, authority, path, headers, body), Body: body}, nil
 	}
 	var fields []engine.Field
-	if !slices.ContainsFunc(r.Headers, func(h Field) bool { return strings.EqualFold(h.Name, "Host") }) {
+	if !named(headers, "Host") {
 		fields = append(fields, engine.Field{Name: "Host", Value: authority})
 	}
-	for _, h := range r.Headers {
+	for _, h := range headers {
 		fields = append(fields, engine.Field(h))
 	}
 	return target, engine.Send{Data: engine.BuildRequest(method, path, fields, body)}, nil

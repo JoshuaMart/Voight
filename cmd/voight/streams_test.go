@@ -212,6 +212,7 @@ func killDuringStreams(t *testing.T, home string, round int) {
 func TestCommandsInHTTP2(t *testing.T) {
 	d := start(t, t.TempDir())
 	target := streamTarget(t, func(string, string) {})
+	d.voight(0, "", "configure", "--header", "")
 	out, _ := d.voight(0, "", "send", "https://"+target+"/a?id=1", "--http2", "-H", "X-A: 1", "-d", "b=2")
 	contains(t, out, "e1  POST https://"+target+"/a?id=1  200", "HTTP/2")
 	out, notes := d.voight(0, "", "read", "e1", "--request", "--raw")
