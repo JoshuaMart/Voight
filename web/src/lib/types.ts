@@ -250,6 +250,8 @@ export interface Configuration {
 	/** Failures in a row that stop a host, absent for never. */
 	stop_after?: number;
 	stopped?: string[];
+	/** What a request made from a URL gets, "default" standing for those of Chrome. */
+	headers?: string[] | null;
 	never_decrypt: string[] | null;
 	rules: Rule[] | null;
 	kept_connections?: number;

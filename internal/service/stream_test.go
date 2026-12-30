@@ -97,6 +97,7 @@ func (l *streamLab) request(listing string) SendRequest {
 
 func TestSendInHTTP2(t *testing.T) {
 	s, l := newTest(t), newStreamLab(t, say("hello", "content-type", "text/plain", "x-a", "b"))
+	configure(t, s, ConfigureRequest{Headers: &[]string{}})
 	body := NewBytes([]byte("a=1"))
 	answer := mustSend(t, s, SendRequest{
 		URL: fmt.Sprintf("http://127.0.0.1:%d/a?b=1", l.Port), Protocol: "h2",
@@ -272,6 +273,7 @@ func TestSequenceInHTTP2(t *testing.T) {
 // What a caller names twice leaves twice: it is the test.
 func TestRepeatedFieldsInHTTP2(t *testing.T) {
 	s, l := newTest(t), newStreamLab(t, say("ok"))
+	configure(t, s, ConfigureRequest{Headers: &[]string{}})
 	start := "HTTP/2\n:method: GET\n:scheme: http\n"
 	own := fmt.Sprintf("127.0.0.1:%d", l.Port)
 	for name, test := range map[string]struct {

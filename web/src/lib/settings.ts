@@ -59,6 +59,7 @@ export function changeWords(c: Change): string {
 	}
 	if (c.name === 'rate') return c.value ? `Rate: ${c.value} per second` : 'Rate: no limit';
 	if (c.name === 'stop after') return c.value ? `Stop a host after ${c.value} failure${c.value === 1 ? '' : 's'} in a row` : 'Never stop a host that fails';
+	if (c.name === 'headers') return 'Headers added to a URL: ' + hosts(c.value, 'none');
 	if (c.name === 'never decrypt') return 'Never decrypted: ' + hosts(c.value, 'none');
 	const [kind, name] = c.name.split(/ (.*)/s);
 	if (kind === 'rule') return c.value ? `Rule ${name}: ${ruleWords(c.value as Rule)}` : `Rule ${name} removed`;

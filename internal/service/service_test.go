@@ -157,6 +157,7 @@ func TestRawSendIsExact(t *testing.T) {
 
 func TestStructuredSend(t *testing.T) {
 	s, l := newTest(t), newLab(t, response("", "ok"))
+	configure(t, s, ConfigureRequest{Headers: &[]string{}})
 	body := NewBytes([]byte("a=1"))
 	mustSend(t, s, SendRequest{URL: l.url("/a/../b//%2e?x=é#f"), Headers: []Field{{"X", "1"}}, Body: &body})
 	want := fmt.Sprintf("POST /a/../b//%%2e?x=é#f HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX: 1\r\nContent-Length: 3\r\n\r\na=1", l.Port)

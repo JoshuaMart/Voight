@@ -34,16 +34,21 @@ En HTTP/2, une étape ouvre une requête et peut retenir sa fin, une autre libè
 
 Le [live proxy](proxy.md) utilise le même moteur, mais en continu : il ne connaît pas à l'avance ce que le navigateur va envoyer.
 
-## Ce qui se règle
+## Ce qui se règle {#ce-qui-se-regle}
 
 | Réglage | Par défaut |
 | --- | --- |
 | Envoi simple ou rejeu | 10 secondes pour ouvrir la connexion, puis 10 pour la réponse, et Voight rend ce qu'il a reçu. `--timeout` change les deux, avec au moins une seconde pour l'ouverture |
+| En-têtes d'une simple adresse | Quatre de ceux de Chrome : `User-Agent`, `Accept`, `Accept-Encoding`, `Accept-Language`. Un en-tête que tu donnes remplace le sien. Une requête brute, un rejeu et une séquence n'en reçoivent aucun |
 | Lecture ou attente dans une séquence | Le délai de la séquence |
 | Séquence entière, ouverture comprise | 30 secondes |
 | Octets gardés par connexion | 64 Mo, puis la lecture s'arrête et le dit |
 | En-têtes détaillés | 2 000 par message. Le reste est compté, et ses octets sont gardés |
 | TLS | Tout est accepté, même un certificat invalide. Il est dans le résultat |
+
+Les en-têtes se changent par projet, dans les réglages ou avec `voight configure --header default --header 'User-Agent: moi'`. La liste donnée remplace l'autre, `default` y reprend ceux de Chrome, et `--header ''` les enlève tous. `Cookie` et `Authorization` y sont refusés : c'est le rôle d'une [identité](identites.md).
+
+Voight n'imite pas pour autant Chrome : la connexion chiffrée garde sa propre empreinte.
 
 ## Ce qu'il renvoie
 

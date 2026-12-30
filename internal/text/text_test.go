@@ -59,9 +59,10 @@ func TestNothing(t *testing.T) {
 		"no sequence with more than one request and one read\n":                                               Sequences(&service.Sequences{}),
 		"no agent made a call in this project\n":                                                              Activity(&service.Activity{}),
 		"no hook yet: write {{oob.http}} in a request where a URL goes, or {{oob}} for the host name alone\n": OOB(&service.OOB{}),
-		"project: a\nallowed hosts: all\nexcluded hosts: none\nrate: no limit\nstop a host that fails: never\nnever decrypted by the proxy: none\nrules of the proxy: none\n": Configuration(&service.Configuration{Project: "a"}),
-		"the live proxy does not run: start Voight without --proxy off\nrules of the proxy: none\n":                                                                           ProxyStatus(&service.ProxyStatus{}),
-		"s1  no request found in the bytes  ended by: closed\n":                                                                                                               Send(&service.Sequence{ID: "s1", Connections: []service.Connection{{Outcome: "closed"}}}),
+		"project: a\nallowed hosts: all\nexcluded hosts: none\nrate: no limit\nstop a host that fails: never\nheaders added to a URL: none\nnever decrypted by the proxy: none\nrules of the proxy: none\n":                                      Configuration(&service.Configuration{Project: "a"}),
+		"project: a\nallowed hosts: all\nexcluded hosts: none\nrate: no limit\nstop a host that fails: never\nheaders added to a URL, unless the request has its own:\n  X-A: 1\nnever decrypted by the proxy: none\nrules of the proxy: none\n": Configuration(&service.Configuration{Project: "a", Settings: service.Settings{Headers: []string{"X-A: 1"}}}),
+		"the live proxy does not run: start Voight without --proxy off\nrules of the proxy: none\n":                                                                                                                                              ProxyStatus(&service.ProxyStatus{}),
+		"s1  no request found in the bytes  ended by: closed\n": Send(&service.Sequence{ID: "s1", Connections: []service.Connection{{Outcome: "closed"}}}),
 	} {
 		if got != want {
 			t.Errorf("got %q, want %q", got, want)

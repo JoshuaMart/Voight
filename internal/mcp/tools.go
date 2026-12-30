@@ -94,7 +94,7 @@ var tools = []tool{
 "types":{"type":"boolean","description":"to json: numbers and booleans get their type"},
 "nested":{"type":"boolean","description":"to json: a[b] makes an object"},
 "dots":{"type":"boolean","description":"to form: a.b and not a[b]"}}}},
-"raw":{"type":"string","description":"the whole request instead, as is, no length fixed"},
+"raw":{"type":"string","description":"the whole request, as is, no length fixed"},
 "base64":{"type":"boolean"},
 "target":{"type":"string","description":"https://host:port"},
 "protocol":{"enum":["h2","http/1.1"],"description":"the original's by default, else converted"},
@@ -114,7 +114,7 @@ var tools = []tool{
 "timeout_ms":{"type":"integer"},
 "literal":{"type":"boolean","description":"send {{oob}} as text"}}}`},
 
-	{"send", "Send a new request: url with method, headers and body for a well-formed one, or target and raw for exact bytes.", `{"type":"object","additionalProperties":false,"properties":{
+	{"send", "Send a new request: url, method, headers (some of Chrome's are added) and body, or target and raw for exact bytes.", `{"type":"object","additionalProperties":false,"properties":{
 "url":{"type":"string"},
 "method":{"type":"string"},
 "headers":{"type":"array","items":{"type":"string"},"description":"\"Name: value\""},
@@ -128,7 +128,7 @@ var tools = []tool{
 "literal":{"type":"boolean"}}}`},
 
 	{"sequence", `Play steps over one or several connections, for races, smuggling and timing. A step has one key: {"send":{"text":"GET / HTTP/1.1\r\n...","split":[10],"gap_ms":5}}, {"read":{"responses":1,"timeout_ms":5000}}, {"sleep":100}, {"signal":"x"}, {"wait":"x"}, {"barrier":"go"}, {"close":true}. Connections run together; those at the same barrier leave it at once.
-A connection with "protocol":"h2" has {"request":{"method":"POST","path":"/pay","headers":["Name: value"],"body":"a=1","times":20,"hold":true}} (or its "raw" listing, and "ignore_window"), {"release":true}, which ends all held requests in one packet: the best way to win a race, with 20 to 30 of them, then {"read":{"responses":20}}; and {"frames":[{"type":"HEADERS","flags":["END_HEADERS"],"stream":1,"headers":["x: y"],"payload":{"base64":""},"length":9}]} for malformed ones.`, `{"type":"object","additionalProperties":false,"required":["target","connections"],"properties":{
+A connection with "protocol":"h2" has {"request":{"method":"POST","path":"/pay","headers":["Name: value"],"body":"a=1","times":20,"hold":true}} (or its "raw" listing, and "ignore_window"), {"release":true}, which ends all held requests in one packet: the best way to win a race, with 20 to 30, then {"read":{"responses":20}}; and {"frames":[{"type":"HEADERS","flags":["END_HEADERS"],"stream":1,"headers":["x: y"],"payload":{"base64":""},"length":9}]} for malformed ones.`, `{"type":"object","additionalProperties":false,"required":["target","connections"],"properties":{
 "target":{"type":"string"},
 "connections":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","steps"],"properties":{
 "id":{"type":"string"},
@@ -144,22 +144,23 @@ A connection with "protocol":"h2" has {"request":{"method":"POST","path":"/pay",
 "noise_from":{"type":"string","description":"the exchange that did it, to read on"},
 "from":{"type":"integer","description":"first difference, to read on"}}}`},
 
-	{"oob", "Read what the {{oob}} of your requests received, or wait for it. Without an id, the last ones of the project. A callback may come hours later: look again.", `{"type":"object","additionalProperties":false,"properties":{
-"id":{"type":"string","description":"an exchange e412, a sequence s7, a hook h3, or i5 for one callback"},
-"wait":{"type":"boolean","description":"until the first callback of id, or the timeout"},
+	{"oob", "Read what the {{oob}} of your requests received, or wait for it. Without an id, the last ones. A callback may come hours later: look again.", `{"type":"object","additionalProperties":false,"properties":{
+"id":{"type":"string","description":"e412, s7, a hook h3, or i5 for one callback"},
+"wait":{"type":"boolean","description":"for the first callback of id"},
 "timeout_ms":{"type":"integer"},
-"after":{"type":"string","description":"i5: only callbacks after this one"},
-"create":{"type":"integer","description":"make hooks for a payload that Voight does not send"},
+"after":{"type":"string","description":"i5: only later callbacks"},
+"create":{"type":"integer","description":"make hooks for a payload sent elsewhere"},
 "ttl":{"type":"string","description":"their life: 7d"},
 "before":{"type":"string","description":"h3 or i5, to read on"},
 "from":{"type":"integer"},
 "length":{"type":"integer"}}}`},
 
 	{"configure", "Show or change the settings: scope, rate, proxy rules, identities.", `{"type":"object","additionalProperties":false,"properties":{
-"allowed":{"type":"array","items":{"type":"string"},"description":"replaces the hosts in scope: lab.test, *.lab.test; empty for all"},
+"allowed":{"type":"array","items":{"type":"string"},"description":"hosts in scope: lab.test, *.lab.test; empty for all"},
 "excluded":{"type":"array","items":{"type":"string"}},
 "rate":{"type":"number","description":"requests per second and host, 0 for no limit"},
 "stop_after":{"type":"integer","description":"N failures in a row stop a host, 0 never; set again to go on, if the owner agrees"},
+"headers":{"type":"array","items":{"type":"string"},"description":"added to a url; \"default\" is Chrome's"},
 "never_decrypt":{"type":"array","items":{"type":"string"}},
 "add_rules":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["on","part","action"],"properties":{
 "on":{"enum":["request","response"]},
@@ -181,7 +182,7 @@ A connection with "protocol":"h2" has {"request":{"method":"POST","path":"/pay",
 "tokens":{"type":"array","items":{"type":"string"},"description":"name=value, a parameter"},
 "remove":{"type":"array","items":{"type":"string"},"description":"cookie.session"}}}},
 "remove_identities":{"type":"array","items":{"type":"string"}},
-"history":{"type":"boolean","description":"show the last changes"},
+"history":{"type":"boolean","description":"the last changes"},
 "before":{"type":"integer"}}}`},
 
 	{"note", "Comment or tag an exchange, to find it later or tell the owner.", `{"type":"object","additionalProperties":false,"required":["id"],"properties":{
