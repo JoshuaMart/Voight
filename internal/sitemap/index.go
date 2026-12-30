@@ -70,6 +70,8 @@ type Call struct {
 	Written bool
 	// Page tells the pages of an origin apart, and is 0 when nothing does.
 	Page int64
+	// Empty is true for a success without a body.
+	Empty bool
 	// To is the host that a redirection leads to, when it is another one.
 	To string
 }

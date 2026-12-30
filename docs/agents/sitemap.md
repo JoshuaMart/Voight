@@ -53,6 +53,8 @@ Siblings counted at one place, with one method, status, and type:
 
 A route that only tries made up, and that answered nothing but 404 or 405, is set apart (`Route.Probed`): a `DELETE` on an invoice, a guessed path. Else each guess would add to what is left to test. No number of the coverage has it but `probed`, no question lists it, and `--probed` does. A dead link of the target may be among them: `--named` tells it from a guess, see [Links](links.md#all-the-pages-of-a-host). A server may say it with a 200: a page that two paths got, and whose title says that nothing is there, counts as a 404 (`surface.look`). The same page alone is not enough, since one that asks to log in is the same for real routes. Such a route goes back among the others by itself once the browser asks for it or once something else answers, a 403 included. A try without an answer says nothing either way.
 
+A route that only tries made up, and that got nothing more than a success without a body, is marked `EMPTY` (`Route.Empty`). Some servers answer so for any path, but so does a program that lacks a parameter: it stays in the list and in the coverage. A made-up name beside it tells which.
+
 Styles, scripts, images and fonts are set apart too (`Route.Static`), by their extension and the type of every answer. A filter on the path or the type lists them. One with an identifier in its path, or a parameter that does not name a version, stays in the list: `/users/7.png` is a test of access. So does one that somebody replayed.
 
 A route whose every answer redirects to one other host says which (`Route.Leads`), and the coverage counts them. It is a login, or a site that moved: nothing tells one from the other, so they stay in the list.

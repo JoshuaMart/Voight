@@ -178,7 +178,7 @@ func (s *surface) add(ctx context.Context, from *store.Store, a *store.Asked) er
 	}
 	c := sitemap.Call{
 		ID: a.ID, Origin: sitemap.Origin{Scheme: a.Scheme, Host: a.Host, Port: a.Port}, Method: a.Method, Target: a.Path,
-		Status: a.Status, Type: a.Type, Actor: a.Actor, As: as, Written: !a.Alone && a.Base == 0, Page: a.Page,
+		Status: a.Status, Type: a.Type, Actor: a.Actor, As: as, Written: !a.Alone && a.Base == 0, Page: a.Page, Empty: a.Empty,
 	}
 	err := s.look(ctx, from, a, c.Origin)
 	if err != nil {

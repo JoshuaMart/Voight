@@ -764,6 +764,39 @@ func TestSitemapSetsApartPagesThatAreNotThere(t *testing.T) {
 	}
 }
 
+// A success without a body says little of a guess: some servers give it for any path. It
+// stays in the list, since a program that lacks a parameter may answer so.
+func TestSitemapSaysThatAnAnswerIsEmpty(t *testing.T) {
+	s := newTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/page", r.URL.Query().Get("id") == "1":
+			fmt.Fprint(w, "some text")
+		case r.URL.Path == "/done":
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/later":
+			w.WriteHeader(http.StatusForbidden)
+		case r.URL.Path == "/mixed" && r.URL.RawQuery == "":
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	for _, path := range []string{"/page", "/guess.cfm", "/done", "/later", "/mixed", "/mixed?a=1", "/tool", "/tool?id=1"} {
+		mustSend(t, s, SendRequest{URL: server.URL + path})
+	}
+	mustSend(t, s, SendRequest{URL: server.URL + "/head", Method: "HEAD"})
+	m := mustMap(t, s, agent, SitemapRequest{})
+	var empty []string
+	for _, r := range m.Routes {
+		if r.Empty {
+			empty = append(empty, r.Path)
+		}
+	}
+	if got := strings.Join(empty, " "); got != "/guess.cfm /mixed" || m.Coverage.Routes != 7 || m.Coverage.Probed != 0 {
+		t.Errorf("empty: %s, %+v", got, m.Coverage)
+	}
+}
+
 // Who made a request goes by what tells an identity best, and is said when it is not known.
 func TestWhoMadeARequest(t *testing.T) {
 	s := newTest(t)

@@ -444,6 +444,63 @@ func TestTriesWithATagForEachAnswer(t *testing.T) {
 	}
 }
 
+// A session opened by each answer does not part them, an edited reference included, which no
+// second send tells of. What a try changes in a cookie does.
+func TestTriesWithASessionForEachAnswer(t *testing.T) {
+	s := newTest(t)
+	visits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visits++
+		q := r.URL.Query().Get("q")
+		w.Header().Add("Set-Cookie", fmt.Sprintf("JSESSIONID=8F03AB5C%d1E7D2B9A4C6.lab; Path=/; Expires=Wed, 30 Dec 2026 08:38:%02d GMT; HttpOnly", 1000+visits, visits))
+		switch q {
+		case "admin":
+			w.Header().Add("Set-Cookie", "role=admin")
+		case "open":
+			w.Header().Set("Set-Cookie", "JSESSIONID=8F03AB5C99991E7D2B9A4C6.lab; Path=/")
+			w.Header().Add("Set-Cookie", "role=guest")
+		default:
+			w.Header().Add("Set-Cookie", "role=guest")
+		}
+		fmt.Fprint(w, "nothing")
+	}))
+	t.Cleanup(server.Close)
+	mustSend(t, s, SendRequest{URL: server.URL + "/"})
+	r := mustReplay(t, s, ReplayRequest{ID: "e1", Edits: edits(t, `{"op":"add","part":"query","name":"q","value":"1"}`), Tries: []Try{values("query", "q", "2", "admin", "3", "open")}})
+	if got := groupsOf(r.Tries); got != "same q=2 q=3 | 200 q=admin* | 200 q=open" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestRenewed(t *testing.T) {
+	const one, two = "s=8f03ab5c1e7d2b9a", "s=77d0c2e4b1a95f36"
+	for name, test := range map[string]struct {
+		a, b string
+		want bool
+	}{
+		"the same":            {"a=1; Path=/", "a=1; Path=/", true},
+		"a session":           {one + "; Path=/", two + "; Path=/", true},
+		"with a word alone":   {one + "; Secure | HttpOnly", two + "; Secure | HttpOnly", true},
+		"another end":         {one + "; expires=Wed, 30 Dec 2026", two + "; Expires=Thu, 31 Dec 2026", true},
+		"of Laravel":          {"s=eyJpdiI6IjFhMmIzYzRkNWU2%3D%3D", "s=eyJpdiI6Ijk4NzZmZTU0%3D", true},
+		"that can be read":    {"s=eyJ1c2VyIjoiYm9iIiwibiI6MTIzfQ", "s=eyJ1c2VyIjoicm9vdCIsIm4iOjEyM30", false},
+		"of Express":          {"s=s%3Ab1Qx9TzK4mW7nR2c.pL0", "s=s%3Az8Hy3VdN6jF5gS1e.kM4", true},
+		"another path":        {one + "; Path=/", two + "; Path=/admin", false},
+		"less protected":      {one + "; HttpOnly", two, false},
+		"another name":        {one, "t=77d0c2e4b1a95f36", false},
+		"one more":            {one, two + " | role=admin", false},
+		"a word":              {"role=guest", "role=admin", false},
+		"a number":            {"uid=1000000000000002", "uid=1000000000000003", false},
+		"a text with parts":   {"p=theme:dark:123456789", "p=theme:blue:123456789", false},
+		"removed":             {one, "s=", false},
+		"a session to a word": {one, "s=deleted", false},
+	} {
+		if got := renewed(test.a, test.b); got != test.want {
+			t.Errorf("%s: got %t", name, got)
+		}
+	}
+}
+
 // What names its own parameter makes no page that changes: no advice for one value each.
 func TestTriesThatNameTheirPlace(t *testing.T) {
 	s := newTest(t)

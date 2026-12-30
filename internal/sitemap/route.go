@@ -36,6 +36,9 @@ type Route struct {
 	// real is true when something says that the route is there, and absent when an answer
 	// said that it is not.
 	real, absent bool
+	// empty is true when a try got a success without a body, and full when something says
+	// more: another answer, or the browser that asked.
+	empty, full bool
 	// there is true when something answered, and missed when an answer said that nothing is.
 	there, missed bool
 	// to is the host of the redirections, and stays true when something else answered.
@@ -57,6 +60,10 @@ func (r *Route) Gone() bool { return r.missed && !r.there }
 // Probed reports whether only tries made the route up, a replay or a request that somebody
 // wrote, and every answer was that the path or the method is not there.
 func (r *Route) Probed() bool { return r.absent && !r.real }
+
+// Empty reports whether only tries made the route up, and none got more than a success
+// without a body. Some servers answer so for any path: it may not be there.
+func (r *Route) Empty() bool { return r.empty && !r.full }
 
 // Exchanges is how many calls the route has.
 func (r *Route) Exchanges() int { return len(r.calls) }
@@ -105,6 +112,11 @@ func (r *Route) add(at int32, c *Call, status int, path []string, original *comp
 		r.absent = true
 	} else if absent || c.Status != 0 || !replay && !c.Written {
 		r.real = true
+	}
+	if made := replay || c.Written; made && c.Empty {
+		r.empty = true
+	} else if !made || c.Status != 0 && status != 404 && status != 405 {
+		r.full = true
 	}
 	success := c.Status >= 200 && c.Status < 300
 	rank := 1

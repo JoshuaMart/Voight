@@ -41,6 +41,13 @@ not counted: 1 request that did not leave
 	if got := Sitemap(&service.Sitemap{Route: &probed}); !strings.Contains(got, "set apart: requested only by hand or by a replay") || strings.Contains(got, "NOT") {
 		t.Errorf("got\n%s", got)
 	}
+	empty := service.Route{Example: "e1", Method: "GET", Scheme: "http", Host: "a", Port: 80, Path: "/x", Empty: true}
+	if got := routeLine(&empty); got != "e1  GET http://a/x    EMPTY, maybe not there  NOT REPLAYED" {
+		t.Errorf("got %q", got)
+	}
+	if got := Sitemap(&service.Sitemap{Route: &empty}); !strings.Contains(got, "Send a made-up name beside it to know\n") {
+		t.Errorf("got\n%s", got)
+	}
 	route.Methods = []service.MethodSeen{{Method: "PUT", Example: "e9", Probed: true}, {Method: "POST", Example: "e5"}}
 	route.Replayed = []service.Replayed{{Actor: "agent:a", Count: 3, Same: 1, Changed: []service.Changed{{Part: "path", Name: "{id}", Count: 2}, {Part: "body", Count: 1}}}}
 	route.Written = []service.Written{{Actor: "owner", Count: 1}}
