@@ -227,10 +227,17 @@ func header(name, value string, watched bool, add func(name, value string, other
 	}
 }
 
+// attributes are the words that a header of a cookie has beside its value. A target may
+// send one alone, as in "Set-Cookie: HttpOnly": learned as a value, it would be hidden in
+// every other cookie, and with it whether the cookie is protected.
+var attributes = []string{"HttpOnly", "Secure", "SameSite", "Partitioned", "Path", "Domain", "Expires", "Max-Age"}
+
 func cookie(pair string, add func(name, value string, others ...string)) {
 	name, value, found := strings.Cut(strings.TrimSpace(pair), "=")
 	if !found {
-		add(Cookie, name)
+		if !slices.ContainsFunc(attributes, func(a string) bool { return strings.EqualFold(a, name) }) {
+			add(Cookie, name)
+		}
 		return
 	}
 	add(Cookie+"."+readable(strings.TrimSpace(name)), strings.TrimSpace(value))

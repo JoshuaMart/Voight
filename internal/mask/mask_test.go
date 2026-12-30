@@ -116,6 +116,9 @@ func TestWhatIsLearned(t *testing.T) {
 		"Set-Cookie: e\x1b]v\r=stolen-value\r\n":                                    "=stolen-value =stolen-value",
 		"Set-Cookie: e v]l=stolen-value\r\n":                                        "stolen-value [secret:cookie.e_v_l]",
 		"Cookie: a=s%3Aencoded%2Bvalue\r\n":                                         "s:encoded+value [secret:cookie.a]|s%253Aencoded%252Bvalue [secret:cookie.a]",
+		"Set-Cookie: HttpOnly;Secure\r\n":                                           "HttpOnly HttpOnly|Secure Secure",
+		"Set-Cookie: httponly\r\nSet-Cookie: a=value-here; HttpOnly\r\n":            "HttpOnly HttpOnly|value-here [secret:cookie.a]",
+		"Set-Cookie: just-a-value; HttpOnly\r\n":                                    "just-a-value [secret:cookie]",
 		"Cookie: a={{e1.cookie.a}}\r\n":                                             "{{e1.cookie.a}} {{e1.cookie.a}}",
 	} {
 		x := New()
