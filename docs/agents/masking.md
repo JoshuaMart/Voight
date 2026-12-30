@@ -14,6 +14,7 @@ Every byte that goes to an agent passes one function, on the service's way out: 
 - Masking shifts offsets. Those given to an agent refer to the masked text, and those that it gives back are taken the same way.
 - Values under 6 bytes are not masked: they would match everywhere.
 - A cookie may hold a common word or a small number: `theme=default`, `uid=100002`. From 6 to 11 bytes, letters only or digits only, it is hidden in the lines of `Cookie` and `Set-Cookie` and nowhere else (`internal/mask/common.go`). Hidden everywhere, it would take away the identifier that a test of access control needs. It is a secret like the others when the name of the cookie is that of a session or a key, when an identity declares a cookie of that name, or when the same value is one elsewhere.
+- A cookie without a name is hidden whole, but for a word such as `HttpOnly` sent alone (`attributes` in `mask.go`): hidden in every cookie, it would take away whether they are protected.
 - Two values of one name have two labels, `[secret:cookie.session]` and `[secret:cookie.session#2]`: an agent has to tell two sessions apart. The numbers hold while the project stays open, and may change when it opens again. So does the name of an identity on a value that renewed its cookie.
 
 ## An agent in clear
