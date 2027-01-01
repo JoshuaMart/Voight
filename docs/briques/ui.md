@@ -71,9 +71,18 @@ Une règle modifiée prend un nouveau numéro et passe après les autres. L'adre
 | --- | --- |
 | Vert d'eau | Où tu es, ce qui se lance, un agent au travail, le proxy qui écoute |
 | Sable | Un texte dans un JSON, et ce qu'un rejeu a changé |
-| Ambre | Refusé par la cible, retenu, ou à regarder |
+| Ambre | Retenu, ou à regarder |
 | Rouge | Pas parti, ou en panne |
 | Violet | Un callback |
+
+Le statut d'une réponse a ses propres couleurs :
+
+| Statut | Couleur |
+| --- | --- |
+| 2xx | Vert |
+| 3xx | Bleu |
+| 401, 403 et 5xx | Rouge |
+| 404 et les autres 4xx | Ambre |
 
 ## Garde-fous
 

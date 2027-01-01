@@ -14,8 +14,8 @@
 
 /* The greys carry the page, so that what is in colour is what to look at. Primary is where
    you are, what to press, and an agent at work; value is a text of the target, and mark
-   behind it is what changed. The rest are states: wait is held, open or refused by the
-   target, fail did not leave, and back is what called back. */
+   behind it is what changed. The rest are states: wait is held or to look at, fail did not
+   leave or is broken, and back is what called back. A status has its own: see `toneOf`. */
 :root {
 	--radius: 0px;
 	--background: #100f0e;
@@ -39,6 +39,8 @@
 	--wait: #e2ac5e;
 	--fail: #e47c72;
 	--back: #b5a4d7;
+	--ok: #8fc07a;
+	--moved: #7fa8dc;
 	--value: #dac9a6;
 	--mark: #45391e;
 	color-scheme: dark;
@@ -74,6 +76,8 @@
 	--color-wait: var(--wait);
 	--color-fail: var(--fail);
 	--color-back: var(--back);
+	--color-ok: var(--ok);
+	--color-moved: var(--moved);
 	--color-value: var(--value);
 	--color-mark: var(--mark);
 }
