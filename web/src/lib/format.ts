@@ -49,16 +49,22 @@ export const url = (e: Exchange) => origin(e) + e.path;
 
 export interface Status {
 	text: string;
-	tone: '' | 'dim' | 'wait' | 'fail';
+	tone: 'dim' | 'ok' | 'moved' | 'wait' | 'fail';
 	why?: string;
 }
 
 const ends: Record<string, string> = { unread: 'not read to its end', 'client-closed': 'given up by the browser' };
 
+/** A refusal of access and an error of the server stand out from the other 4xx, mostly pages that do not exist. */
+function toneOf(status: number): Status['tone'] {
+	if (status >= 500 || status === 401 || status === 403) return 'fail';
+	return status >= 400 ? 'wait' : status >= 300 ? 'moved' : 'ok';
+}
+
 export function status(e: Exchange): Status {
 	if (e.not_sent) return { text: 'not sent', tone: 'fail', why: e.not_sent };
 	const why = e.reset ? 'stream reset: ' + e.reset : e.outcome && e.outcome !== 'complete' ? (ends[e.outcome] ?? 'ended by: ' + e.outcome + (e.gave_up_ms === undefined ? '' : `, ${millis(e.gave_up_ms)} after the request`)) : undefined;
-	if (e.status) return { text: String(e.status), tone: e.status >= 400 ? 'wait' : e.status >= 300 ? 'dim' : '', why };
+	if (e.status) return { text: String(e.status), tone: toneOf(e.status), why };
 	if (e.open) return { text: 'open', tone: 'dim' };
 	return { text: 'no answer', tone: 'wait', why };
 }
